@@ -159,6 +159,82 @@ def main():
         ok('postgres', f'ALTER ROLE {R} NOINHERIT;', '', 'restore test role')
         ok(R, pair(4, 2), '2', 'reader recovered after role repair')
         print(f'IDENTITY BINDING POSTGRES PASS: {count} checks; disposable DB only', flush=True)
+        baseline_count = count
+        stepup = (HERE / 'sql' / 'step-up-lab.sql').read_text()
+        proc = raw('postgres', stepup, single_transaction=True)
+        if proc.returncode:
+            raise AssertionError('Step-up migration failed: ' + proc.stderr)
+        S = 'safeai_stepup_lab'
+        context = 'a' * 64
+
+        def digest(n):
+            return format(n, '064x')
+
+        def start(i, op, actor, nonce, epoch=5, ctx=context):
+            return ("SELECT step_up_lab.start_challenge(" + ','.join(q(v) for v in
+                    (ident(i), ident(op), ctx, ident(4), ident(2), actor, digest(nonce)))
+                    + f",{epoch});")
+
+        def event(i, sub, nonce, token, auth="date_trunc('second',clock_timestamp())"):
+            return ("SELECT step_up_lab.record_event(" + ','.join(q(v) for v in
+                    (ident(i), ident(sub), digest(nonce), digest(token))) + f",{auth});")
+
+        def consume(op, owner, approver, ctx=context):
+            return ("SELECT registry_epoch FROM step_up_lab.consume_pair(" + ','.join(q(v) for v in
+                    (ident(op),ctx,ident(owner),ident(approver))) + ");")
+
+        ok('postgres', f"SELECT rolcanlogin FROM pg_roles WHERE rolname='{S}';", 'f', 'step-up role NOLOGIN')
+        ok('postgres', f'ALTER ROLE {S} LOGIN;', '', 'enable disposable step-up role')
+        deny(R, start(601,701,'OWNER',801), '42501', 'binding reader cannot create challenge')
+        deny(S, 'SELECT * FROM identity_binding.bindings;', '42501', 'step-up cannot read raw bindings')
+        deny(S, 'SELECT * FROM step_up_lab.events;', '42501', 'step-up cannot read raw events')
+        deny(S, propose(9,109,201,309,499), '42501', 'step-up cannot enroll actors')
+        deny(S, start(602,701,'APPROVER',802), '23514', 'approver cannot start before owner')
+        deny(S, start(601,701,'OWNER',801,4), '23514', 'stale registry epoch rejected')
+        ok(S, start(601,701,'OWNER',801), label='owner challenge committed')
+        deny(S, start(603,701,'OWNER',803), '23505', 'duplicate owner challenge')
+        deny(S, start(603,703,'OWNER',801), '23505', 'nonce reuse')
+        deny(S, start(602,701,'APPROVER',802), '23514', 'owner challenge without auth is insufficient')
+        deny(S, event(601,102,801,901), '23514', 'wrong subject')
+        deny(S, event(601,104,802,901), '23514', 'wrong nonce')
+        deny(S, event(601,104,801,901,"clock_timestamp()-interval '10 minutes'"), '23514', 'stale auth')
+        deny(S, event(601,104,801,901,"clock_timestamp()+interval '10 minutes'"), '23514', 'future auth')
+        ok(S, event(601,104,801,901), '', 'owner event committed')
+        deny(S, event(601,104,801,902), '23505', 'event replay')
+        deny(S, start(602,701,'APPROVER',802,ctx='b'*64), '23514', 'context substitution')
+        ok(S, start(602,701,'APPROVER',802), label='approver challenge committed')
+        deny(S, event(602,102,802,901), '23505', 'same token digest cannot form two events')
+        ok(S, event(602,102,802,902), '', 'approver event committed')
+        deny(S, consume(701,602,601), '23514', 'swapped event roles')
+        deny(S, consume(701,601,602,'b'*64), '23514', 'wrong consumption context')
+        deny(R, consume(701,601,602), '42501', 'reader cannot consume')
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda _: raw(S, consume(701,601,602)), range(2)))
+        if sum(p.returncode == 0 and p.stdout.strip() == '5' for p in outcomes) != 1 or \
+                sum(p.returncode != 0 and '23505:' in p.stderr for p in outcomes) != 1:
+            raise AssertionError('Concurrent consumption failed')
+        count += 1
+        print('PASS concurrent consumption: exactly one winner', flush=True)
+        deny(S, consume(701,601,602), '23505', 'consumption replay')
+        ok('postgres','SELECT count(*) FROM step_up_lab.consumptions;', '1', 'durable consumption')
+        deny('postgres','SET ROLE safeai_idbind_owner; DELETE FROM step_up_lab.events;', '42501', 'append-only events')
+        # A disposable admin fixture simulates an expired immutable challenge without sleeping.
+        ok('postgres', "INSERT INTO step_up_lab.challenges VALUES ("
+           + ','.join(q(v) for v in (ident(606),ident(706),context,ident(4),ident(2),'OWNER',digest(806)))
+           + ",5,statement_timestamp()-interval '121 seconds',statement_timestamp()-interval '1 second');",
+           '', 'expired challenge fixture')
+        deny(S, event(606,104,806,906), '23514', 'expired challenge denied')
+        deny(S, 'DELETE FROM step_up_lab.consumptions;', '42501', 'step-up cannot delete consumption')
+        ok(S, start(604,704,'OWNER',804), label='second operation challenge')
+        ok(S, event(604,104,804,904), '', 'second operation owner event')
+        ok(S, start(605,704,'APPROVER',805), label='second operation approver challenge')
+        ok(S, event(605,102,805,905), '', 'second operation approver event')
+        ok(A, revoke(4,499), '6', 'revoke while events exist')
+        deny(S, consume(704,604,605), '23514', 'revocation invalidates unconsumed pair')
+        ok('postgres',f'ALTER ROLE {S} INHERIT;', '', 'simulate step-up role drift')
+        deny(S, consume(701,601,602), '42501', 'unsafe step-up role denied')
+        ok('postgres', f'ALTER ROLE {S} NOLOGIN NOINHERIT;', '', 'disable disposable actor')
+        print(f'STEP-UP POSTGRES PASS: {count-baseline_count} checks; disposable DB only', flush=True)
     finally:
         subprocess.run(['docker', 'rm', '-f', '-v', container], capture_output=True, timeout=30)
 

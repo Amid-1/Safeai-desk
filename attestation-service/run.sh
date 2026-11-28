@@ -14,10 +14,16 @@ javac --release 21 -Xlint:all -Werror -d "$work" \
   "${sources[@]}"
 if [[ "${1:-}" == test ]]; then
   java -cp "$work" ru.safeai.attestation.IdentityBindingServiceTest
+  java -cp "$work" ru.safeai.attestation.StepUpLabTest
 elif [[ "${1:-}" == --help ]]; then
   java -cp "$work" ru.safeai.attestation.AttestationLabMain --help
 else
   driver="${SAFEAI_ATTESTATION_JDBC_JAR:-$HOME/.m2/repository/org/postgresql/postgresql/42.7.14/postgresql-42.7.14.jar}"
   [[ -f "$driver" ]] || { echo 'Reviewed PostgreSQL JDBC jar not found; use existing Maven cache' >&2; exit 2; }
-  java -cp "$work:$driver" ru.safeai.attestation.AttestationLabMain "$@"
+  if [[ "${1:-}" == stepup-live ]]; then
+    shift
+    java -cp "$work:$driver" ru.safeai.attestation.StepUpLabMain "$@"
+  else
+    java -cp "$work:$driver" ru.safeai.attestation.AttestationLabMain "$@"
+  fi
 fi
