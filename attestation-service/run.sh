@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/.." && pwd)"
+erasure="$repo/backend/src/main/java/ru/safeai/gateway/erasure"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+sources=("$here"/src/main/java/ru/safeai/attestation/*.java)
+if [[ "${1:-}" == test ]]; then
+  sources+=("$here"/src/test/java/ru/safeai/attestation/*.java)
+fi
+javac --release 21 -Xlint:all -Werror -d "$work" \
+  "$erasure/ChatExecutionPermitVerifier.java" "$erasure/ChatExecutionAuthorityReader.java" \
+  "${sources[@]}"
+if [[ "${1:-}" == test ]]; then
+  java -cp "$work" ru.safeai.attestation.IdentityBindingServiceTest
+elif [[ "${1:-}" == --help ]]; then
+  java -cp "$work" ru.safeai.attestation.AttestationLabMain --help
+else
+  driver="${SAFEAI_ATTESTATION_JDBC_JAR:-$HOME/.m2/repository/org/postgresql/postgresql/42.7.14/postgresql-42.7.14.jar}"
+  [[ -f "$driver" ]] || { echo 'Reviewed PostgreSQL JDBC jar not found; use existing Maven cache' >&2; exit 2; }
+  java -cp "$work:$driver" ru.safeai.attestation.AttestationLabMain "$@"
+fi
