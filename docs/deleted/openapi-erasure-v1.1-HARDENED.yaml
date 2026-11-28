@@ -2,8 +2,8 @@ openapi: 3.1.0
 jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
 info:
   title: SafeAI Desk — Erasure Case Management API
-  version: 1.3.0-design-r2.5.6a
-  summary: Canonical hardened design through R2.5.6a; R2.6 acceptance planned; not a verified runtime contract
+  version: 1.4.0-design-v110-identity-lab
+  summary: Target design with V110 local status; Identity Lab acceptance pending; not a runtime contract
   description: |
     DESIGN ONLY / NO PRODUCTION GO.
     This specification does not enable any destructive endpoint.
@@ -12,7 +12,10 @@ info:
     R2.5.6a is locally installed according to the reported installer log, not a production release.
     R2.6 is independent review acceptance, not an executor rollout or new public API.
     Physical execution through the case workflow remains disabled; legacy operations are separate.
-    See roadmap.md version 1.3 / 27.11.2026, sections 12, 21 and 22, for evidence and pending gates.
+    The R2.x statements above and the route-map/acceptance extensions below are historical design snapshots.
+    See roadmap.md version 1.4 / 28.11.2026, section 23, for current evidence and pending gates.
+    V110 is applied locally. Identity Lab is under acceptance; no identity runtime API or executor is enabled
+    by this document. The existing path and schema design is unchanged from version 1.3.
     This file is the single manually maintained specification for this design.
     Any workspace-only view must be derived from this file, not maintained independently.
     Original paths/schemas are TARGET_DESIGN_NOT_RUNTIME unless explicitly marked otherwise.
@@ -113,6 +116,34 @@ x-safeai-r25-acceptance:
   pendingEvidence: Full Maven verify, real PostgreSQL HTTP/runtime ACL, frontend CI, full Playwright and GitHub Actions for final revision.
   execution: NOT_AVAILABLE
   completionProven: false
+x-safeai-current-checkpoint:
+  asOf: '2026-11-28'
+  status: LOCAL_V110_APPLIED_IDENTITY_LAB_ACCEPTANCE_PENDING
+  evidence:
+    flywayVersion: 110
+    flywayChecksum: 1419249503
+    flywaySuccess: true
+    backendReadiness: UP
+    backendTestsReported: 3205
+    backendFailuresReported: 0
+    backendErrorsReported: 0
+    backendSkippedReported: 6
+    labOfflineTestsReported: 6
+    labContainersStarted: true
+    oidcEndToEndAcceptance: NOT_CONFIRMED
+    kmsEndToEndAcceptance: NOT_CONFIRMED
+    finalGitShaAndCi: NOT_CONFIRMED
+    stagingAndBackupRestore: NOT_CONFIRMED
+  runtimeIdentityIntegration: NOT_CONNECTED
+  caseExecution: NOT_AVAILABLE
+  completionProven: false
+  productionGo: HOLD
+  nextPhase: R3a.1d.3c.2 Independent Attestation Service and Identity Binding
+  notes: |
+    Status is based on supplied local logs and screenshots, not final Git HEAD or live staging.
+    Historical R2 route-map labels are preserved; they are not current acceptance claims.
+    No new runtime endpoints, schema or security declarations are introduced in this revision.
+    Do not use this combined target design for runtime client generation.
 paths:
   /api/erasure/requests/notifications:
     get:

@@ -12,11 +12,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -136,10 +138,26 @@ public final class ChatExecutionPermitVerifier {
      * the eventual consuming transaction. No successful result grants authority.
      */
     public Result verify(Envelope envelope, List<Proof> proofs, Binding expected) {
-        if (envelope == null || proofs == null
-            || !envelope.binding().equals(expected)
-            || proofs.size() != Purpose.values().length) {
-            return Result.DENIED;
+        return verifyRequired(envelope, proofs, expected, EnumSet.allOf(Purpose.class))
+            ? Result.VERIFIED_ENVELOPE_ONLY : Result.DENIED;
+    }
+
+    // Package-private: a pre-issuer check never returns the full-envelope result.
+    boolean verifyPreIssuerProofs(Envelope envelope, List<Proof> proofs, Binding expected) {
+        return verifyRequired(envelope, proofs, expected,
+            EnumSet.of(Purpose.IDENTITY, Purpose.MANIFEST, Purpose.INDEPENDENT_DECISION));
+    }
+
+    private boolean verifyRequired(Envelope envelope, List<Proof> proofs, Binding expected,
+                                   Set<Purpose> required) {
+        if (envelope == null || proofs == null || !envelope.binding().equals(expected)
+            || proofs.size() != required.size()) {
+            return false;
+        }
+        try {
+            proofs = List.copyOf(proofs);
+        } catch (NullPointerException failure) {
+            return false;
         }
         Instant now = clock.instant();
         if (isOutsideValidityWindow(
@@ -147,30 +165,34 @@ public final class ChatExecutionPermitVerifier {
             envelope.expiresAt(),
             now
         )) {
-            return Result.DENIED;
+            return false;
         }
         var seen = new HashSet<Purpose>();
         var nonces = new HashSet<UUID>();
+        Binding binding = envelope.binding();
+        for (UUID reference : List.of(envelope.permitId(), binding.identityProofRef(),
+            binding.manifestRef(), binding.decisionRef())) {
+            if (!nonces.add(reference)) return false;
+        }
         for (Proof proof : proofs) {
-            if (proof == null || !seen.add(proof.purpose()) || !nonces.add(proof.nonce())
-                || proof.nonce().equals(envelope.permitId())) return Result.DENIED;
+            if (!required.contains(proof.purpose()) || !seen.add(proof.purpose()) || !nonces.add(proof.nonce())) return false;
             TrustedKey key = keys.get(proof.purpose());
             if (key == null || key.revoked() || !key.keyId().equals(proof.keyId())
                 || isOutsideValidityWindow(proof.issuedAt(), proof.expiresAt(), now)
                 || proof.issuedAt().isBefore(key.validFrom()) || proof.expiresAt().isAfter(key.validUntil())
                 || envelope.issuedAt().isBefore(proof.issuedAt())
-                || envelope.expiresAt().isAfter(proof.expiresAt())) return Result.DENIED;
+                || envelope.expiresAt().isAfter(proof.expiresAt())) return false;
             try {
                 Signature verifier = Signature.getInstance("Ed25519");
                 verifier.initVerify(key.key());
                 verifier.update(signingBytes(envelope, proof.purpose(), proof.keyId(), proof.nonce(),
                     proof.issuedAt(), proof.expiresAt()));
-                if (!verifier.verify(HexFormat.of().parseHex(proof.signature()))) return Result.DENIED;
+                if (!verifier.verify(HexFormat.of().parseHex(proof.signature()))) return false;
             } catch (GeneralSecurityException failure) {
-                return Result.DENIED;
+                return false;
             }
         }
-        return seen.size() == Purpose.values().length ? Result.VERIFIED_ENVELOPE_ONLY : Result.DENIED;
+        return seen.equals(required);
     }
 
     /**

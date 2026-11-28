@@ -117,11 +117,20 @@ public final class PostgresTestMigrationBootstrap {
             try (var statement = root.createStatement()) {
                 if (!recordedV0) statement.execute(roles);
                 statement.execute("""
+                        CREATE ROLE safeai_erasure_authority_source LOGIN PASSWORD 'test-only-v109-source-password'
+                            NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
                         CREATE ROLE safeai_migrator LOGIN PASSWORD 'test-only-shared-migrator-password'
                             NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
                         REVOKE CREATE ON SCHEMA public FROM PUBLIC;
                         ALTER SCHEMA public OWNER TO safeai_migrator;
                         CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+                        """);
+                statement.execute("""
+                        DO $$ BEGIN
+                            EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC',current_database());
+                            EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO safeai_migrator',current_database());
+                            EXECUTE format('GRANT CONNECT ON DATABASE %I TO safeai_erasure_authority_source',current_database());
+                        END $$;
                         """);
                 if (recordedV0) {
                     // Preserve the actual V0 history row; only transfer ownership.
@@ -157,7 +166,7 @@ public final class PostgresTestMigrationBootstrap {
     public static void verifyMigratedSchema(JdbcTemplate jdbc, boolean recordedV0) {
         Boolean history = jdbc.queryForObject("""
                 SELECT count(*) FILTER (WHERE version='0' AND success)=?
-                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,108) v) AND success)=108
+                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,110) v) AND success)=110
                     AND bool_and(success AND (version='0' OR installed_by='safeai_migrator'))
                 FROM public.flyway_schema_history WHERE version IS NOT NULL
                 """, Boolean.class, recordedV0 ? 1 : 0);
@@ -186,6 +195,8 @@ public final class PostgresTestMigrationBootstrap {
             if (!Files.isDirectory(migrations)
                     || !Files.isRegularFile(migrations.resolve("V1__init_schema.sql"))
                     || !Files.isRegularFile(migrations.resolve("V108__erasure_review_guard_lock_privileges.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V109__execution_authority_registry.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V110__execution_authority_hardening.sql"))
                     || Files.exists(migrations.resolve("V0__test_chat_erasure_roles.sql"))) {
                 throw new IllegalStateException("Expected isolated production migration directory");
             }

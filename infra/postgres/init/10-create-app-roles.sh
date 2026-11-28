@@ -153,6 +153,14 @@ BEGIN
           OR EXISTS (SELECT FROM pg_auth_members m WHERE m.member=p.oid))) THEN
         RAISE EXCEPTION 'Unsafe SafeAI role attributes or memberships; DBA review required';
     END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='safeai_erasure_authority_source') THEN
+        CREATE ROLE safeai_erasure_authority_source NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles p WHERE p.rolname='safeai_erasure_authority_source'
+        AND (p.rolsuper OR p.rolcreatedb OR p.rolcreaterole OR p.rolreplication OR p.rolbypassrls OR p.rolinherit
+          OR EXISTS (SELECT FROM pg_auth_members m WHERE m.member=p.oid OR m.roleid=p.oid))) THEN
+        RAISE EXCEPTION 'Unsafe authority source role; DBA review required';
+    END IF;
 END $roles$;
 
 -- The migration role owns the application database/schema. The runtime role
@@ -416,6 +424,17 @@ WHERE NOT p.prosecdef
 SELECT format('GRANT CONNECT ON DATABASE %I TO safeai_chat_erasure_worker,safeai_knowledge_erasure_worker,safeai_chat_erasure_operator,safeai_knowledge_erasure_operator',current_database())
 \gexec
 GRANT USAGE ON SCHEMA public TO safeai_chat_erasure_worker,safeai_knowledge_erasure_worker,safeai_chat_erasure_operator,safeai_knowledge_erasure_operator;
+SELECT format('GRANT CONNECT ON DATABASE %I TO safeai_erasure_authority_source',current_database())
+\gexec
+GRANT USAGE ON SCHEMA public TO safeai_erasure_authority_source;
+DO $authority_acl$
+BEGIN
+    IF has_database_privilege('safeai_erasure_authority_source',current_database(),'CREATE,TEMP')
+        OR has_schema_privilege('safeai_erasure_authority_source','public','CREATE') THEN
+        RAISE EXCEPTION 'Unsafe authority source capabilities; DBA review required';
+    END IF;
+END;
+$authority_acl$;
 
 SELECT format(
     'ALTER ROLE %I SET search_path = public',

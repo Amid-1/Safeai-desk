@@ -23,6 +23,8 @@ INSERT INTO acl_matrix VALUES
 ('erasure_execution_epochs_v106','-','',''),
 ('erasure_execution_permits_v106','-','',''),
 ('erasure_execution_identifiers_v106','-','',''),
+('erasure_execution_grant_events_v109','-','',''),
+('erasure_role_catalog_epoch_v110','-','',''),
 ('erasure_scoped_epochs_v107','-','',''),
 ('erasure_gate_audit_v107','-','',''),
 ('erasure_gate_catalog_v107','-','',''),
@@ -100,7 +102,7 @@ BEGIN
                    WHERE n.nspname='public' AND c.relkind='S') THEN
         RAISE EXCEPTION 'Unsafe default ACL, runtime capability or inventory';
     END IF;
-    IF (SELECT count(*) FROM acl_matrix) <> 82 OR EXISTS (
+    IF (SELECT count(*) FROM acl_matrix) <> 84 OR EXISTS (
         SELECT name FROM acl_matrix EXCEPT
         SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
@@ -174,7 +176,7 @@ BEGIN
         JOIN pg_namespace n ON n.oid=p.pronamespace
         WHERE n.nspname='public' AND p.proowner=current_user::regrole
           AND NOT p.prosecdef AND p.prokind='f'
-          AND p.proname NOT IN ('guard_chat_execution_cutover_v106','guard_chat_execution_intent_v106','guard_erasure_epochs_v106','bump_erasure_epochs_v106','guard_erasure_permit_v106','reserve_erasure_identifiers_v106','guard_erasure_identifiers_v106','check_permit_after_reservation_v107','lock_v105_chat_hold_v107','guard_combined_chat_holds_v107','guard_scoped_epochs_v107','bump_scoped_epochs_v107','audit_erasure_gate_v107','reject_gate_evidence_change_v107','guard_gate_audit_insert_v107','guard_erasure_review_v105','guard_erasure_hold_v105','guard_erasure_request_fence_v108','lock_erasure_hold_case_v108','guard_erasure_review_reason_v108')
+          AND p.proname NOT IN ('guard_chat_execution_cutover_v106','guard_chat_execution_intent_v106','guard_erasure_epochs_v106','bump_erasure_epochs_v106','guard_erasure_permit_v106','reserve_erasure_identifiers_v106','guard_erasure_identifiers_v106','check_permit_after_reservation_v107','lock_v105_chat_hold_v107','guard_combined_chat_holds_v107','guard_scoped_epochs_v107','bump_scoped_epochs_v107','audit_erasure_gate_v107','reject_gate_evidence_change_v107','guard_gate_audit_insert_v107','guard_erasure_review_v105','guard_erasure_hold_v105','guard_erasure_request_fence_v108','lock_erasure_hold_case_v108','guard_erasure_review_reason_v108','guard_execution_grant_event_v109','bump_execution_grant_epoch_v109','guard_role_catalog_epoch_v110')
     LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', r.signature);
         EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO safeai_app,safeai_chat_erasure_worker,safeai_knowledge_erasure_worker',r.signature);
@@ -210,7 +212,7 @@ DO $critical$
 DECLARE f record; worker text;
 BEGIN
     IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-        WHERE n.nspname='public' AND p.prosecdef) <> 16 THEN
+        WHERE n.nspname='public' AND p.prosecdef) <> 18 THEN
         RAISE EXCEPTION 'Unexpected SECURITY DEFINER inventory';
     END IF;
     FOR f IN SELECT p.oid,p.proname,p.proowner FROM pg_proc p
@@ -501,5 +503,143 @@ BEGIN
     END IF;
 END;
 $v108_intake_guard_acl$;
+
+-- V109 closed event registry and independently provisioned read-only source.
+DO $v109_acl$
+DECLARE f record; r record; t record; source_role constant text := 'safeai_erasure_authority_source';
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles p WHERE p.rolname=source_role
+        AND NOT (p.rolsuper OR p.rolcreatedb OR p.rolcreaterole OR p.rolreplication OR p.rolbypassrls OR p.rolinherit)
+        AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=p.oid OR m.roleid=p.oid))
+        OR has_schema_privilege(source_role,'public','CREATE')
+        OR NOT has_schema_privilege(source_role,'public','USAGE')
+        OR NOT has_database_privilege(source_role,current_database(),'CONNECT')
+        OR has_database_privilege(source_role,current_database(),'TEMP,CREATE') THEN
+        RAISE EXCEPTION 'V109 unsafe authority source role';
+    END IF;
+    IF EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
+          AND (has_table_privilege(source_role,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+            OR has_any_column_privilege(source_role,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))) THEN
+        RAISE EXCEPTION 'V109 authority source has direct relation access';
+    END IF;
+    IF EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='public' AND p.proowner='safeai_migrator'::regrole AND p.prokind='f'
+          AND has_function_privilege(source_role,p.oid,'EXECUTE') IS DISTINCT FROM
+              (p.oid='public.observe_execution_authority_v109(uuid,uuid,uuid)'::regprocedure)) THEN
+        RAISE EXCEPTION 'V109 unexpected authority source routine access';
+    END IF;
+    FOR r IN SELECT name FROM (VALUES ('safeai_app'),('safeai_chat_erasure_worker'),('safeai_knowledge_erasure_worker'),
+        ('safeai_chat_erasure_operator'),('safeai_knowledge_erasure_operator'),(source_role)) roles(name) LOOP
+        IF has_table_privilege(r.name,'public.erasure_execution_grant_events_v109','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+            OR has_any_column_privilege(r.name,'public.erasure_execution_grant_events_v109','SELECT,INSERT,UPDATE,REFERENCES') THEN
+            RAISE EXCEPTION 'V109 private grant history privilege: %',r.name;
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) x
+        WHERE c.oid='public.erasure_execution_grant_events_v109'::regclass AND x.grantee<>c.relowner)
+        OR EXISTS (SELECT FROM pg_attribute attr CROSS JOIN LATERAL aclexplode(attr.attacl) x
+        WHERE attr.attrelid='public.erasure_execution_grant_events_v109'::regclass) THEN
+        RAISE EXCEPTION 'V109 grant history direct ACL drift';
+    END IF;
+    FOR f IN SELECT * FROM (VALUES
+        ('guard_execution_grant_event_v109()',false,'a5b13414492c93f668806e6a557d3fe952b6b4fb974b6b154c92190e7a129520'),
+        ('bump_execution_grant_epoch_v109()',false,'ec3bc5493e6bfcf77a397bf42366a6ef45ee1d625346d6bd5316f6ff05d8ced3'),
+        ('observe_execution_authority_v109(uuid,uuid,uuid)',true,'55d5fad1b8b4ac80883b6e4ad4b156281ce3d5a26c4aafd32421c5ab983711d2')
+    ) routines(signature,definer,digest) LOOP
+        IF NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.'||f.signature)
+            AND p.proowner='safeai_migrator'::regrole AND p.prosecdef=f.definer AND p.prokind='f'
+            AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+            AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+            AND p.provolatile=CASE WHEN f.definer THEN 's'::"char" ELSE 'v'::"char" END
+            AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=f.digest)
+            OR EXISTS (SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x
+            WHERE p.oid=to_regprocedure('public.'||f.signature) AND x.grantee<>p.proowner
+              AND NOT (f.definer AND x.grantee=source_role::regrole AND x.privilege_type='EXECUTE' AND NOT x.is_grantable)) THEN
+            RAISE EXCEPTION 'V109 function definition or direct ACL drift: %',f.signature;
+        END IF;
+        FOR r IN SELECT name FROM (VALUES ('safeai_app'),('safeai_chat_erasure_worker'),('safeai_knowledge_erasure_worker'),
+            ('safeai_chat_erasure_operator'),('safeai_knowledge_erasure_operator'),(source_role)) roles(name) LOOP
+            IF has_function_privilege(r.name,'public.'||f.signature,'EXECUTE') IS DISTINCT FROM (f.definer AND r.name=source_role)
+               OR has_function_privilege(r.name,'public.'||f.signature,'EXECUTE WITH GRANT OPTION') THEN
+                RAISE EXCEPTION 'V109 function effective ACL drift: % %',r.name,f.signature;
+            END IF;
+        END LOOP;
+    END LOOP;
+    IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='public' AND p.proname ~ '_v109$')<>3 THEN
+        RAISE EXCEPTION 'V109 routine inventory drift';
+    END IF;
+    FOR t IN SELECT * FROM (VALUES
+        ('trg_execution_grant_guard_v109','guard_execution_grant_event_v109',31),
+        ('trg_execution_grant_truncate_v109','guard_execution_grant_event_v109',34),
+        ('trg_execution_grant_epoch_v109','bump_execution_grant_epoch_v109',5)
+    ) triggers(name,fn,kind) LOOP
+        IF NOT EXISTS (SELECT FROM pg_trigger g WHERE g.tgrelid='public.erasure_execution_grant_events_v109'::regclass
+            AND g.tgname=t.name AND g.tgfoid=to_regprocedure('public.'||t.fn||'()') AND g.tgtype=t.kind
+            AND g.tgenabled='A' AND NOT g.tgisinternal AND g.tgnargs=0 AND g.tgqual IS NULL AND g.tgconstraint=0) THEN
+            RAISE EXCEPTION 'V109 trigger drift: %',t.name;
+        END IF;
+    END LOOP;
+    IF (SELECT count(*) FROM pg_trigger WHERE tgrelid='public.erasure_execution_grant_events_v109'::regclass AND NOT tgisinternal)<>3 THEN
+        RAISE EXCEPTION 'V109 trigger inventory drift';
+    END IF;
+END;
+$v109_acl$;
+
+-- V110 catalog generation and trigger integrity. No execution or direct grants.
+DO $v110_acl$
+DECLARE f record; t record; r record;
+BEGIN
+    IF NOT EXISTS (SELECT FROM public.erasure_role_catalog_epoch_v110 WHERE singleton AND epoch>0)
+        OR (SELECT count(*) FROM public.erasure_role_catalog_epoch_v110)<>1 THEN
+        RAISE EXCEPTION 'V110 role catalog epoch missing';
+    END IF;
+    IF EXISTS (SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) x
+        WHERE c.oid='public.erasure_role_catalog_epoch_v110'::regclass AND x.grantee<>c.relowner)
+        OR EXISTS (SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) x
+            WHERE a.attrelid='public.erasure_role_catalog_epoch_v110'::regclass) THEN
+        RAISE EXCEPTION 'V110 epoch direct ACL drift';
+    END IF;
+    FOR r IN SELECT name FROM (VALUES ('safeai_app'),('safeai_chat_erasure_worker'),('safeai_knowledge_erasure_worker'),
+        ('safeai_chat_erasure_operator'),('safeai_knowledge_erasure_operator'),('safeai_erasure_authority_source')) roles(name) LOOP
+        IF has_table_privilege(r.name,'public.erasure_role_catalog_epoch_v110','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+            OR has_any_column_privilege(r.name,'public.erasure_role_catalog_epoch_v110','SELECT,INSERT,UPDATE,REFERENCES') THEN
+            RAISE EXCEPTION 'V110 epoch effective ACL drift: %',r.name;
+        END IF;
+    END LOOP;
+    FOR f IN SELECT * FROM (VALUES
+        ('guard_role_catalog_epoch_v110()',false,'0202468289fd0acb7aff4c991cbd70c5fc74e8037a641b3f08ea996fea3e5a79'),
+        ('bump_role_catalog_epoch_v110()',true,'46efac7c437eaa785b6e3479ba16f8cd61ef0ca32d7a2954bd7e33439b52ee10')
+    ) routines(signature,definer,digest) LOOP
+        IF NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.'||f.signature)
+            AND p.proowner='safeai_migrator'::regrole AND p.prosecdef=f.definer AND p.prokind='f'
+            AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+            AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND p.provolatile='v'
+            AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=f.digest)
+            OR EXISTS (SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x
+                WHERE p.oid=to_regprocedure('public.'||f.signature) AND x.grantee<>p.proowner) THEN
+            RAISE EXCEPTION 'V110 routine drift: %',f.signature;
+        END IF;
+    END LOOP;
+    FOR t IN SELECT * FROM (VALUES
+        ('erasure_role_catalog_epoch_v110','trg_role_catalog_epoch_guard_v110','guard_role_catalog_epoch_v110',31),
+        ('erasure_role_catalog_epoch_v110','trg_role_catalog_epoch_truncate_v110','guard_role_catalog_epoch_v110',34),
+        ('roles','trg_zz_role_catalog_epoch_v110','bump_role_catalog_epoch_v110',60)
+    ) triggers(rel,name,fn,kind) LOOP
+        IF NOT EXISTS (SELECT FROM pg_trigger g WHERE g.tgrelid=to_regclass('public.'||t.rel)
+            AND g.tgname=t.name AND g.tgfoid=to_regprocedure('public.'||t.fn||'()') AND g.tgtype=t.kind
+            AND g.tgenabled='A' AND NOT g.tgisinternal AND g.tgnargs=0 AND g.tgqual IS NULL AND g.tgconstraint=0) THEN
+            RAISE EXCEPTION 'V110 trigger drift: %',t.name;
+        END IF;
+    END LOOP;
+    IF (SELECT count(*) FROM pg_trigger g JOIN pg_class c ON c.oid=g.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND NOT g.tgisinternal AND g.tgname ~ '_v110$')<>3
+        OR (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='public' AND p.proname ~ '_v110$')<>2 THEN
+        RAISE EXCEPTION 'V110 inventory drift';
+    END IF;
+END;
+$v110_acl$;
 
 SELECT * FROM acl_matrix ORDER BY name;

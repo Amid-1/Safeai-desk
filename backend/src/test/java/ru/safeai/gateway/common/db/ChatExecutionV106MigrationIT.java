@@ -7,6 +7,18 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import ru.safeai.gateway.common.platform.PlatformProperties;
+import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
+import ru.safeai.gateway.erasure.ChatExecutionAssessment;
+import ru.safeai.gateway.erasure.ChatExecutionAuthorityReader;
+import ru.safeai.gateway.erasure.ChatExecutionInventoryReader;
+import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier;
+import ru.safeai.gateway.erasure.ErasureCaseAuthority;
+
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
@@ -85,7 +97,7 @@ class ChatExecutionV106MigrationIT {
             }
             migrate(url);
             try (var c = connect(url, MIGRATOR)) {
-                assertEquals(108L, number(c, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(110L, number(c, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals("SEALED", text(c, "SELECT mode FROM public.chat_execution_cutover_v106"));
                 assertEquals("REVOKED", text(c, "SELECT state FROM public.erasure_execution_permits_v106 WHERE permit_id=" + lit(permit)));
                 assertEquals(8L, number(c, "SELECT count(*) FROM public.erasure_execution_identifiers_v106 WHERE permit_id=" + lit(permit)));
@@ -189,7 +201,7 @@ class ChatExecutionV106MigrationIT {
                  var worker = connect(url, WORKER); var knowledge = connect(url, KNOWLEDGE_WORKER);
                  var opA = connect(url, OPERATOR_A); var opB = connect(url, OPERATOR_B)) {
                 verifyV108Private(owner, app, worker, knowledge, opA, opB);
-                assertEquals(108L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(110L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals(authority, epoch(owner, "authority_epoch"));
                 assertEquals(holds, epoch(owner, "all_holds_epoch"));
                 assertEquals(438264452L, number(owner, "SELECT checksum FROM public.flyway_schema_history WHERE version='107' AND success"));
@@ -505,7 +517,7 @@ class ChatExecutionV106MigrationIT {
             try (var owner = connect(url, MIGRATOR); var app = connect(url, APP);
                  var worker = connect(url, WORKER); var knowledge = connect(url, KNOWLEDGE_WORKER);
                  var operatorA = connect(url, OPERATOR_A); var operatorB = connect(url, OPERATOR_B)) {
-                assertEquals(108L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(110L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals("LEGACY_COMPATIBILITY", text(owner, "SELECT mode FROM public.chat_execution_cutover_v106"));
                 assertEquals(initialAuthority, epoch(owner, "authority_epoch"));
                 assertEquals(initialHolds, epoch(owner, "all_holds_epoch"));
@@ -545,12 +557,306 @@ class ChatExecutionV106MigrationIT {
         }
     }
 
+    @Test
+    void upgradeV108ToLatestUsesIndependentGrantRegistryAndRealInventory() throws Exception {
+        try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
+            .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)) {
+            pg.start();
+            String url = pg.getJdbcUrl();
+            bootstrap(url, pg.getUsername());
+            migrateToHistoricalVersion(url, "108");
+            long before;
+            try (var owner = connect(url, MIGRATOR)) {
+                seed(owner);
+                before = epoch(owner, "authority_epoch");
+                assertEquals(668114675L, number(owner, "SELECT checksum FROM public.flyway_schema_history WHERE version='108' AND success"));
+            }
+            migrate(url);
+            migrate(url);
+            String sourceLogin = "safeai_erasure_authority_source";
+            var sourceDataSource = new DriverManagerDataSource(url, sourceLogin, PASSWORD);
+            var authorityReader = new ChatExecutionAuthorityReader(sourceDataSource);
+            var appDataSource = new DriverManagerDataSource(url, APP, PASSWORD);
+            var appJdbc = new JdbcTemplate(appDataSource);
+            var assessment = new ChatExecutionAssessment(appJdbc,
+                new ErasureCaseAuthority(appJdbc, new PlatformProperties(null)));
+            var inventory = new ChatExecutionInventoryReader(appJdbc, assessment,
+                new DataSourceTransactionManager(appDataSource));
+            var principal = SafeAiUserPrincipal.accessTokenPrincipal(OWNER, ORG, 0, 0,
+                List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+            UUID grant = UUID.randomUUID(), operator = UUID.randomUUID();
+            try (var owner = connect(url, MIGRATOR); var app = connect(url, APP);
+                 var source = connect(url, sourceLogin); var worker = connect(url, WORKER);
+                 var knowledge = connect(url, KNOWLEDGE_WORKER); var opA = connect(url, OPERATOR_A)) {
+                assertEquals(110L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(before, epoch(owner, "authority_epoch"));
+                assertEquals(sourceLogin, text(source, "SELECT session_user"));
+                assertEquals("LEGACY_COMPATIBILITY", text(owner, "SELECT mode FROM public.chat_execution_cutover_v106"));
+                for (var role : List.of(app, source, worker, knowledge, opA)) {
+                    denied(role, "42501", "SELECT * FROM public.erasure_execution_grant_events_v109");
+                    denied(role, "42501", grantEvent(grant, LEGAL_B, operator, "GRANTED"));
+                }
+                for (var role : List.of(app, worker, knowledge, opA)) {
+                    denied(role, "42501", "SELECT * FROM public.observe_execution_authority_v109("
+                        + lit(REQUEST) + "," + lit(ORG) + "," + lit(LEGAL_B) + ")");
+                }
+                denied(source, "42501", "SELECT * FROM public.erasure_execution_epochs_v106");
+                denied(source, "42501", "SELECT * FROM public.erasure_execution_permits_v106");
+                denied(source, "42501", "SELECT * FROM public.chat_messages");
+                denied(owner, "42501", "SELECT * FROM public.observe_execution_authority_v109("
+                    + lit(REQUEST) + "," + lit(ORG) + "," + lit(LEGAL_B) + ")");
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                source.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                source.setAutoCommit(false);
+                try {
+                    denied(source, "23514", "SELECT * FROM public.observe_execution_authority_v109("
+                        + lit(REQUEST) + "," + lit(ORG) + "," + lit(LEGAL_B) + ")");
+                } finally {
+                    source.rollback();
+                    source.setAutoCommit(true);
+                    source.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                }
+                execute(owner, "INSERT INTO public.erasure_review_actor_keys_v105(key_id,secret) VALUES (1,decode('" + PROOF_KEY + "','hex'))");
+                execute(owner, "INSERT INTO public.erasure_review_authorities_v105(organization_id,user_id,authority,enabled) VALUES("
+                    + lit(ORG) + "," + lit(LEGAL_A) + ",'REVIEW',true),(" + lit(ORG) + "," + lit(LEGAL_B) + ",'LEGAL',true)");
+                app.setAutoCommit(false);
+                try {
+                    actorProof(app, LEGAL_A, "APPROVED_REVIEW_ONLY", 1, "v108-review-approval");
+                    execute(app, reviewDecision(LEGAL_A));
+                    app.commit();
+                } finally {
+                    app.rollback();
+                    app.setAutoCommit(true);
+                }
+                // REVIEW or LEGAL alone cannot replace the explicit execution grant.
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                long epoch = epoch(owner, "authority_epoch");
+                long scoped = number(owner, "SELECT epoch FROM public.erasure_scoped_epochs_v107 WHERE scope_kind='PLATFORM'");
+                denied(owner, "23514", grantEvent(grant, LEGAL_B, LEGAL_B, "GRANTED"));
+                denied(owner, "23514", grantEvent(grant, LEGAL_B, operator, "GRANTED").replace("10 minutes", "-1 minute"));
+                denied(owner, "23514", grantEvent(grant, LEGAL_B, operator, "GRANTED").replace("10 minutes", "25 hours"));
+                assertEquals(epoch, epoch(owner, "authority_epoch"));
+                owner.setAutoCommit(false);
+                try {
+                    execute(owner, grantEvent(grant, LEGAL_B, operator, "GRANTED"));
+                    assertEquals(epoch + 1, epoch(owner, "authority_epoch"));
+                    assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                } finally {
+                    owner.rollback();
+                    owner.setAutoCommit(true);
+                }
+                assertEquals(epoch, epoch(owner, "authority_epoch"));
+                assertEquals(scoped, number(owner, "SELECT epoch FROM public.erasure_scoped_epochs_v107 WHERE scope_kind='PLATFORM'"));
+                execute(owner, grantEvent(grant, LEGAL_B, operator, "GRANTED"));
+                assertEquals(epoch + 1, epoch(owner, "authority_epoch"));
+                assertEquals(scoped + 1, number(owner, "SELECT epoch FROM public.erasure_scoped_epochs_v107 WHERE scope_kind='PLATFORM'"));
+                var observed = authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow();
+                assertEquals(grant, observed.grantId());
+                assertEquals(1L, observed.grantRevision());
+                assertTrue(authorityReader.observe(REQUEST, UUID.randomUUID(), LEGAL_B).isEmpty());
+                assertTrue(authorityReader.observe(REQUEST, ORG, OWNER).isEmpty());
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_A).isEmpty());
+                var current = inventory.collect(REQUEST, principal);
+                var a = current.assessmentBinding();
+                var binding = new ChatExecutionPermitVerifier.Binding(a.requestId(), a.organizationId(), a.ownerId(), a.chatId(),
+                    a.reviewerId(), LEGAL_B, a.caseVersion(), a.resourceVersion(), a.reviewVersion(), a.ownerTokenVersion(),
+                    a.reviewerTokenVersion(), observed.approverTokenVersion(), a.organizationAuthVersion(), a.policyVersion(),
+                    observed.authorityEpoch(), observed.allHoldsEpoch(), a.intakeDigest(), current.manifest().digest(),
+                    UUID.randomUUID(), current.manifest().scope().manifestRef(), UUID.randomUUID());
+                assertTrue(current.manifest().matchesBinding(binding));
+                assertEquals(List.of(MESSAGE), current.manifest().messageIds());
+                assertTrue(observed.matches(binding, a.holdRevision(), observed.observedAt()));
+                assertFalse(observed.matches(binding, a.holdRevision()+1, observed.observedAt()));
+                assertFalse(observed.matches(binding, a.holdRevision(), observed.observedAt().plusSeconds(15)));
+                denied(owner, "23514", grantEvent(UUID.randomUUID(), LEGAL_B, operator, "GRANTED"));
+                denied(owner, "23514", "DELETE FROM public.erasure_execution_grant_events_v109");
+                denied(owner, "23514", "UPDATE public.erasure_execution_grant_events_v109 SET revision=1");
+                denied(owner, "23514", "TRUNCATE public.erasure_execution_grant_events_v109");
+                execute(owner, grantEvent(grant, LEGAL_B, operator, "REVOKED"));
+                assertEquals(epoch + 2, epoch(owner, "authority_epoch"));
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                UUID secondGrant = UUID.randomUUID();
+                // Two independent schema-owner transactions race for the same subject.
+                // Exactly one grant may win; both the revision and epoch remain atomic.
+                try (var contender = connect(url, MIGRATOR); var observer = connect(url, MIGRATOR);
+                     var pool = Executors.newSingleThreadExecutor()) {
+                    long pid = number(contender, "SELECT pg_backend_pid()");
+                    owner.setAutoCommit(false);
+                    try {
+                        execute(owner, grantEvent(secondGrant, LEGAL_B, operator, "GRANTED"));
+                        var attempt = pool.submit(() -> {
+                            denied(contender, "23514", grantEvent(UUID.randomUUID(), LEGAL_B, operator, "GRANTED"));
+                            return true;
+                        });
+                        awaitLock(observer, pid);
+                        assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                        owner.commit();
+                        assertTrue(attempt.get(10, TimeUnit.SECONDS));
+                    } finally {
+                        owner.rollback();
+                        owner.setAutoCommit(true);
+                        pool.shutdownNow();
+                        assertTrue(pool.awaitTermination(20, TimeUnit.SECONDS));
+                    }
+                }
+                var renewed = authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow();
+                assertEquals(3L, renewed.grantRevision());
+                assertEquals(secondGrant, renewed.grantId());
+                assertFalse(renewed.matches(binding, a.holdRevision(), renewed.observedAt()));
+                // Epoch change cannot be hidden by keeping the same subject and grant id.
+                execute(owner, "UPDATE public.users SET token_version=token_version+1 WHERE id=" + lit(LEGAL_B));
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                // Even explicit grants cannot turn the owner or reviewer into the independent approver.
+                execute(owner, grantEvent(UUID.randomUUID(), OWNER, operator, "GRANTED"));
+                execute(owner, grantEvent(UUID.randomUUID(), LEGAL_A, operator, "GRANTED"));
+                assertTrue(authorityReader.observe(REQUEST, ORG, OWNER).isEmpty());
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_A).isEmpty());
+                execute(owner, grantEvent(secondGrant, LEGAL_B, operator, "REVOKED"));
+                UUID thirdGrant = UUID.randomUUID();
+                execute(owner, grantEvent(thirdGrant, LEGAL_B, operator, "GRANTED"));
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isPresent());
+                try (var root = connect(url, pg.getUsername())) {
+                    execute(root, "GRANT CREATE ON DATABASE " + DB + " TO safeai_erasure_authority_source");
+                    try {
+                        var failure = assertThrows(SQLException.class, () -> authorityReader.observe(REQUEST, ORG, LEGAL_B));
+                        assertEquals("42501", failure.getSQLState());
+                    } finally {
+                        execute(root, "REVOKE CREATE ON DATABASE " + DB + " FROM safeai_erasure_authority_source");
+                    }
+                }
+                long catalog = number(owner, "SELECT epoch FROM public.erasure_role_catalog_epoch_v110 WHERE singleton");
+                owner.setAutoCommit(false);
+                try {
+                    execute(owner, "UPDATE public.roles SET name=name WHERE name='ADMIN'");
+                    assertEquals(catalog+1, number(owner, "SELECT epoch FROM public.erasure_role_catalog_epoch_v110 WHERE singleton"));
+                    assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isPresent());
+                } finally {
+                    owner.rollback();
+                    owner.setAutoCommit(true);
+                }
+                assertEquals(catalog, number(owner, "SELECT epoch FROM public.erasure_role_catalog_epoch_v110 WHERE singleton"));
+                // Actual catalogue mutation without changing any actor's role membership.
+                UUID unusedRole = UUID.fromString(text(owner, "SELECT id::text FROM public.roles WHERE name='USER'"));
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.user_roles WHERE role_id=" + lit(unusedRole)));
+                execute(owner, "DELETE FROM public.roles WHERE id=" + lit(unusedRole));
+                assertEquals(catalog+1, number(owner, "SELECT epoch FROM public.erasure_role_catalog_epoch_v110 WHERE singleton"));
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                execute(owner, "INSERT INTO public.roles(id,name) VALUES (" + lit(unusedRole) + ",'USER')");
+                assertEquals(catalog+2, number(owner, "SELECT epoch FROM public.erasure_role_catalog_epoch_v110 WHERE singleton"));
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                denied(owner, "23514", "UPDATE public.erasure_role_catalog_epoch_v110 SET epoch=0");
+                denied(source, "42501", "SELECT * FROM public.erasure_role_catalog_epoch_v110");
+                denied(app, "42501", "SELECT * FROM public.erasure_role_catalog_epoch_v110");
+                execute(owner, grantEvent(thirdGrant, LEGAL_B, operator, "REVOKED"));
+                execute(owner, grantEvent(UUID.randomUUID(), LEGAL_B, operator, "GRANTED"));
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isPresent());
+                execute(owner, "INSERT INTO public.chat_retention_holds_v86(id,chat_id,organization_id,reason_code) VALUES("
+                    + lit(HOLD) + "," + lit(CHAT) + "," + lit(ORG) + ",'LEGAL_REQUEST')");
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                assertThrows(ru.safeai.gateway.common.exception.ConflictException.class,
+                    () -> inventory.collect(REQUEST, principal));
+                assertEquals(9L, number(owner, "SELECT count(*) FROM public.erasure_execution_grant_events_v109"));
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.erasure_execution_permits_v106"));
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.chat_erasure_operations_v86"));
+                assertEquals("V106 test content", text(owner, "SELECT content FROM public.chat_messages WHERE id=" + lit(MESSAGE)));
+            }
+            migrate(url);
+            try (var owner = connect(url, MIGRATOR)) {
+                assertEquals(9L, number(owner, "SELECT count(*) FROM public.erasure_execution_grant_events_v109"));
+                assertEquals("LEGACY_COMPATIBILITY", text(owner, "SELECT mode FROM public.chat_execution_cutover_v106"));
+            }
+        }
+    }
+
+    @Test
+    void populatedV109UpgradeInvalidatesOldGrantsAndRejectsUnsafeSource() throws Exception {
+        try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
+            .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)) {
+            pg.start();
+            String url = pg.getJdbcUrl();
+            bootstrap(url, pg.getUsername());
+            migrateToHistoricalVersion(url, "108");
+            try (var root = connect(url, pg.getUsername())) {
+                execute(root, "REVOKE CONNECT ON DATABASE " + DB + " FROM safeai_erasure_authority_source");
+                execute(root, "DROP ROLE safeai_erasure_authority_source");
+                assertTrue(assertThrows(org.flywaydb.core.api.FlywayException.class,
+                    () -> migrateToHistoricalVersion(url, "109")).getMessage().contains("V109 requires isolated migrator"));
+                assertEquals(0L, number(root, "SELECT count(*) FROM public.flyway_schema_history WHERE version='109' AND success"));
+                execute(root, "CREATE ROLE safeai_erasure_authority_source NOLOGIN NOINHERIT");
+                execute(root, "GRANT CONNECT ON DATABASE " + DB + " TO safeai_erasure_authority_source");
+                execute(root, "GRANT USAGE ON SCHEMA public TO safeai_erasure_authority_source");
+            }
+            migrateToHistoricalVersion(url, "109");
+            UUID grant = UUID.randomUUID(), operator = UUID.randomUUID();
+            long before;
+            try (var owner = connect(url, MIGRATOR)) {
+                seed(owner);
+                execute(owner, grantEvent(grant, LEGAL_B, operator, "GRANTED"));
+                before = epoch(owner, "authority_epoch");
+            }
+            try (var root = connect(url, pg.getUsername())) {
+                execute(root, "GRANT CREATE ON DATABASE " + DB + " TO safeai_erasure_authority_source");
+                assertTrue(assertThrows(org.flywaydb.core.api.FlywayException.class,
+                    () -> migrateToHistoricalVersion(url, "110")).getMessage().contains("V110 unsafe authority source capabilities"));
+                assertEquals(0L, number(root, "SELECT count(*) FROM public.flyway_schema_history WHERE version='110' AND success"));
+                execute(root, "REVOKE CREATE ON DATABASE " + DB + " FROM safeai_erasure_authority_source");
+            }
+            // An unexpected EXECUTE grant must abort before any V110 DDL commits.
+            try (var owner = connect(url, MIGRATOR)) {
+                execute(owner, "GRANT EXECUTE ON FUNCTION public.observe_execution_authority_v109(uuid,uuid,uuid) TO safeai_app");
+                try {
+                    assertTrue(assertThrows(org.flywaydb.core.api.FlywayException.class,
+                        () -> migrateToHistoricalVersion(url, "110")).getMessage().contains("V110 historical routine ACL drift"));
+                    assertEquals(0L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='110' AND success"));
+                    assertEquals(before, epoch(owner, "authority_epoch"));
+                } finally {
+                    execute(owner, "REVOKE EXECUTE ON FUNCTION public.observe_execution_authority_v109(uuid,uuid,uuid) FROM safeai_app");
+                }
+                owner.setAutoCommit(false);
+                try {
+                    execute(owner, "LOCK TABLE public.roles IN ACCESS SHARE MODE");
+                    assertTrue(assertThrows(org.flywaydb.core.api.FlywayException.class,
+                        () -> migrateToHistoricalVersion(url, "110")).getMessage().contains("could not obtain lock"));
+                } finally {
+                    owner.rollback();
+                    owner.setAutoCommit(true);
+                }
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='110' AND success"));
+                assertEquals(before, epoch(owner, "authority_epoch"));
+            }
+            migrate(url);
+            migrate(url);
+            try (var owner = connect(url, MIGRATOR)) {
+                assertEquals(before+1, epoch(owner, "authority_epoch"));
+                assertEquals(0L, number(owner, "SELECT role_catalog_epoch FROM public.erasure_execution_grant_events_v109"));
+                assertEquals(1L, number(owner, "SELECT epoch FROM public.erasure_role_catalog_epoch_v110 WHERE singleton"));
+                execute(owner, grantEvent(grant, LEGAL_B, operator, "REVOKED"));
+                execute(owner, grantEvent(UUID.randomUUID(), LEGAL_B, operator, "GRANTED"));
+                assertEquals(1L, number(owner, "SELECT role_catalog_epoch FROM public.erasure_execution_grant_events_v109 WHERE revision=3"));
+                assertEquals(3L, number(owner, "SELECT count(*) FROM public.erasure_execution_grant_events_v109"));
+            }
+        }
+    }
+
+    private static String grantEvent(UUID grant, UUID subject, UUID operator, String event) {
+        return """
+            INSERT INTO public.erasure_execution_grant_events_v109
+                (event_id,organization_id,approver_id,grant_id,event_type,operator_ref,approval_ref,approval_digest,
+                 expires_at,revision,recorded_by,recorded_at,approver_token_version,organization_auth_version,organization_scope_epoch)
+            VALUES (gen_random_uuid(),%s,%s,%s,'%s',%s,gen_random_uuid(),repeat('a',64),
+                clock_timestamp()+interval '10 minutes',0,session_user,clock_timestamp(),0,0,0)
+            """.formatted(lit(ORG),lit(subject),lit(grant),event,lit(operator));
+    }
+
     private static void bootstrap(String url, String root) throws SQLException {
         try (var c = connect(url, root)) {
             assertEquals(DB, text(c, "SELECT current_database()"));
             // Fixed literals and test-only credentials in a newly created container.
             execute(c, """
                 CREATE ROLE safeai_migrator LOGIN PASSWORD 'v106-test-only-password';
+                CREATE ROLE safeai_erasure_authority_source LOGIN PASSWORD 'v106-test-only-password'
+                    NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+                GRANT CONNECT ON DATABASE safeai_v106_disposable TO safeai_erasure_authority_source;
                 CREATE ROLE safeai_app LOGIN PASSWORD 'v106-test-only-password';
                 CREATE ROLE safeai_chat_erasure_worker LOGIN PASSWORD 'v106-test-only-password';
                 CREATE ROLE safeai_knowledge_erasure_worker LOGIN PASSWORD 'v106-test-only-password';
@@ -605,6 +911,8 @@ class ChatExecutionV106MigrationIT {
             assertNotNull(getResource("db/migration/V106__chat_execution_permit_ledger.sql"));
             assertNotNull(getResource("db/migration/V107__chat_execution_hardening.sql"));
             assertNotNull(getResource("db/migration/V108__erasure_review_guard_lock_privileges.sql"));
+            assertNotNull(getResource("db/migration/V109__execution_authority_registry.sql"));
+            assertNotNull(getResource("db/migration/V110__execution_authority_hardening.sql"));
             assertNotNull(getResource("db/acl/reviewed-migrations.sha256"));
             assertNull(getResource(TEST_V0), "Production migration path must never contain test V0");
             assertFalse(getResources(TEST_V0).hasMoreElements());

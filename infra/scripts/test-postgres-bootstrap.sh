@@ -122,6 +122,10 @@ assert_sql "vector extension installed" \
     "SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'vector')"
 assert_sql "migrator and app roles exist" \
     "SELECT count(*) = 2 FROM pg_roles WHERE rolname IN ('safeai_migrator','safeai_app')"
+assert_sql "V109 authority source is disabled and isolated by default" \
+    "SELECT NOT (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit) AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=pg_roles.oid OR m.roleid=pg_roles.oid) FROM pg_roles WHERE rolname='safeai_erasure_authority_source'"
+assert_sql "authority source database capabilities are minimal" \
+    "SELECT has_database_privilege('safeai_erasure_authority_source',current_database(),'CONNECT') AND NOT has_database_privilege('safeai_erasure_authority_source',current_database(),'CREATE,TEMP') AND NOT has_schema_privilege('safeai_erasure_authority_source','public','CREATE')"
 assert_sql "runtime user has no elevated role attributes" \
     "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) FROM pg_roles WHERE rolname = 'safeai_app'"
 assert_sql "runtime user cannot CREATE on public schema" \

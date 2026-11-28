@@ -202,7 +202,7 @@ class ErasureCaseIntakeIT extends AbstractPostgresIntegrationTest {
         assertThat(jdbcTemplate.queryForObject("""
                 SELECT count(*) FROM public.flyway_schema_history
                 WHERE version IS NOT NULL AND success AND installed_by='safeai_migrator'
-                """, Long.class)).isEqualTo(108L);
+                """, Long.class)).isEqualTo(110L);
         assertThat(jdbcTemplate.queryForObject("""
                 SELECT count(*) FROM public.flyway_schema_history WHERE version='0'
                 """, Long.class)).isZero();
