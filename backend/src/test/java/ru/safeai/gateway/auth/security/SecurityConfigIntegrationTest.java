@@ -41,7 +41,7 @@ import ru.safeai.gateway.auth.service.JwtService;
 import ru.safeai.gateway.common.security.RequestIdFilter;
 import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
 import ru.safeai.gateway.user.service.UserSecurityStatus;
-import ru.safeai.gateway.user.service.UserStatusCacheService;
+import ru.safeai.gateway.auth.service.AccessSessionSecurityService;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -133,6 +133,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 class SecurityConfigIntegrationTest {
 
+    private static final UUID SESSION_ID = UUID.fromString("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+
     private static final UUID USER_ID =
             UUID.fromString(
                     "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -205,7 +207,7 @@ class SecurityConfigIntegrationTest {
     private AuthService authService;
 
     @MockitoBean
-    private UserStatusCacheService userStatusCacheService;
+    private AccessSessionSecurityService accessSessionSecurityService;
 
     @MockitoBean
     private UserDetailsService userDetailsService;
@@ -364,7 +366,7 @@ class SecurityConfigIntegrationTest {
 
         verifyNoInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -412,7 +414,7 @@ class SecurityConfigIntegrationTest {
 
         verifyNoInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -449,7 +451,7 @@ class SecurityConfigIntegrationTest {
         );
 
         verifyNoInteractions(
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -496,7 +498,7 @@ class SecurityConfigIntegrationTest {
         );
 
         verifyNoInteractions(
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -554,7 +556,7 @@ class SecurityConfigIntegrationTest {
 
         verifyNoInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -714,14 +716,14 @@ class SecurityConfigIntegrationTest {
                 principal.getPassword()
         ).isNull();
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoMoreInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -772,14 +774,14 @@ class SecurityConfigIntegrationTest {
                         )
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoMoreInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -830,7 +832,7 @@ class SecurityConfigIntegrationTest {
 
         verifyNoInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -875,14 +877,14 @@ class SecurityConfigIntegrationTest {
                         )
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoMoreInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -1031,9 +1033,9 @@ class SecurityConfigIntegrationTest {
     ) throws Exception {
 
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenReturn(
                 Optional.ofNullable(
@@ -1088,13 +1090,13 @@ class SecurityConfigIntegrationTest {
                                 )
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoMoreInteractions(
-                userStatusCacheService
+                accessSessionSecurityService
         );
 
         verifyNoInteractions(
@@ -1142,9 +1144,9 @@ class SecurityConfigIntegrationTest {
                                 .value("FORBIDDEN")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1181,9 +1183,9 @@ class SecurityConfigIntegrationTest {
                                 .value("admin")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1216,9 +1218,9 @@ class SecurityConfigIntegrationTest {
                                 .value("chat")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1255,9 +1257,9 @@ class SecurityConfigIntegrationTest {
                                 .value("chat")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1298,9 +1300,9 @@ class SecurityConfigIntegrationTest {
                                 .value("FORBIDDEN")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1340,9 +1342,9 @@ class SecurityConfigIntegrationTest {
                         )
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1375,9 +1377,9 @@ class SecurityConfigIntegrationTest {
                         status().isForbidden()
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1429,9 +1431,9 @@ class SecurityConfigIntegrationTest {
                                 .value("FORBIDDEN")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1474,9 +1476,9 @@ class SecurityConfigIntegrationTest {
                                 .value("FORBIDDEN")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1522,7 +1524,7 @@ class SecurityConfigIntegrationTest {
          */
         verifyNoInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -1555,13 +1557,13 @@ class SecurityConfigIntegrationTest {
                                 .value("created")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoMoreInteractions(
-                userStatusCacheService
+                accessSessionSecurityService
         );
 
         verifyNoInteractions(
@@ -1578,7 +1580,7 @@ class SecurityConfigIntegrationTest {
                 .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE,
                         org.hamcrest.Matchers.containsString("Bearer")));
 
-        verifyNoInteractions(authService, userStatusCacheService);
+        verifyNoInteractions(authService, accessSessionSecurityService);
     }
 
     @Test
@@ -1610,9 +1612,9 @@ class SecurityConfigIntegrationTest {
                                 .value("FORBIDDEN")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1657,9 +1659,9 @@ class SecurityConfigIntegrationTest {
                                 .value("FORBIDDEN")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1704,9 +1706,9 @@ class SecurityConfigIntegrationTest {
                                 .value("created")
                 );
 
-        verify(userStatusCacheService)
+        verify(accessSessionSecurityService)
                 .getStatus(
-                        USER_ID
+                        USER_ID, SESSION_ID
                 );
 
         verifyNoInteractions(
@@ -1755,7 +1757,7 @@ class SecurityConfigIntegrationTest {
 
         verifyNoInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
@@ -1893,15 +1895,15 @@ class SecurityConfigIntegrationTest {
 
         verifyNoInteractions(
                 authService,
-                userStatusCacheService
+                accessSessionSecurityService
         );
     }
 
     private void stubValidStatus() {
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenReturn(
                 Optional.of(
@@ -2024,7 +2026,7 @@ class SecurityConfigIntegrationTest {
                                 ORGANIZATION_ID,
                                 TOKEN_VERSION,
                                 ORGANIZATION_AUTH_VERSION,
-                                roles
+                                roles, SESSION_ID
                         )
                 );
     }
@@ -2093,6 +2095,7 @@ class SecurityConfigIntegrationTest {
 
         JwtClaimsSet.Builder builder =
                 JwtClaimsSet.builder()
+                        .claim("sid", SESSION_ID.toString())
                         .issuer(
                                 claims.issuer()
                         )
@@ -2397,4 +2400,23 @@ class SecurityConfigIntegrationTest {
             );
         }
     }
+    @Test
+    void duplicateAccessCookiesFailBeforeReadingSession() throws Exception {
+        String valid = validUserToken();
+        mockMvc.perform(get("/api/auth/me")
+                        .cookie(accessCookie(valid), accessCookie(valid)))
+                .andExpect(status().isUnauthorized());
+        verifyNoInteractions(accessSessionSecurityService, authService);
+    }
+
+    @Test
+    void validSignedJwtWithoutLiveFamilyIsRejected() throws Exception {
+        when(accessSessionSecurityService.getStatus(USER_ID, SESSION_ID)).thenReturn(Optional.empty());
+        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(validUserToken())))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("TOKEN_REVOKED"));
+        verify(accessSessionSecurityService).getStatus(USER_ID, SESSION_ID);
+        verifyNoInteractions(authService);
+    }
+
 }

@@ -86,6 +86,7 @@ auth/
 │   ├── RefreshTokenEntity.java
 │   └── RefreshTokenRevocationReason.java
 ├── exception/
+│   ├── AmbiguousAuthCookieException.java
 │   ├── AuthExceptionHandler.java
 │   ├── AuthServiceUnavailableException.java
 │   ├── ExpiredRefreshTokenException.java
@@ -110,6 +111,8 @@ auth/
 │   ├── SpaCsrfTokenRequestHandler.java
 │   └── UserStatusFilter.java
 ├── service/
+│   ├── AccessLogoutService.java
+│   ├── AccessSessionSecurityService.java
 │   ├── AuthAuditRequestSupport.java
 │   ├── AuthCookieConfigurationValidator.java
 │   ├── AuthCookieProperties.java
@@ -1013,6 +1016,7 @@ auth/
 │   ├── SecurityConfigIntegrationTest.java
 │   └── UserStatusFilterTest.java
 ├── service/
+│   ├── AccessLogoutServiceTest.java
 │   ├── AuthAuditRequestSupportTest.java
 │   ├── AuthCookiePropertiesTest.java
 │   ├── AuthCookieServiceTest.java

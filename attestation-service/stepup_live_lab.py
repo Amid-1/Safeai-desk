@@ -8,6 +8,8 @@ import subprocess
 import time
 import uuid
 
+from lab_migrations import BOOTSTRAP, MIGRATOR, flyway
+
 HERE = pathlib.Path(__file__).resolve().parent
 DB = 'safeai_attestation_lab'
 ISSUER = 'http://localhost:18881/realms/safeai-erasure-lab'
@@ -15,7 +17,8 @@ ISSUER = 'http://localhost:18881/realms/safeai-erasure-lab'
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--image', default='pgvector/pgvector:0.8.6-pg16-bookworm')
+    parser.add_argument('--image', default='pgvector/pgvector:0.8.7-pg16-trixie@sha256:'
+                        '9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a')
     opts = parser.parse_args()
     if input('Synthetic local lab, no SafeAI data. Type LAB to continue: ') != 'LAB':
         raise RuntimeError('Cancelled')
@@ -28,7 +31,7 @@ def main():
     if not image.startswith('sha256:') or len(image) != 71:
         raise RuntimeError('Expected one local image ID')
     container = 'safeai-stepup-live-' + uuid.uuid4().hex[:12]
-    reader, writer, admin = (secrets.token_urlsafe(32) for _ in range(3))
+    reader, writer, admin, migrator = (secrets.token_urlsafe(32) for _ in range(4))
     owner_id, approver_id, org, owner_user, approver_user = (uuid.uuid4() for _ in range(5))
     started = False
 
@@ -48,6 +51,7 @@ def main():
         env = dict(os.environ, POSTGRES_PASSWORD=admin)
         subprocess.run(['docker', 'run', '--rm', '-d', '--pull', 'never', '--name', container,
                         '-p', '127.0.0.1::5432', '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_DB='+DB,
+                        '-e', 'POSTGRES_HOST_AUTH_METHOD=scram-sha-256',
                         image], env=env, check=True, capture_output=True, timeout=45)
         started = True
         for _ in range(90):
@@ -62,8 +66,13 @@ def main():
             raise RuntimeError('Disposable PostgreSQL not ready')
         if not 160000 <= int(sql('postgres', 'SHOW server_version_num;')) < 170000:
             raise RuntimeError('Expected PostgreSQL 16')
-        for name in ('bootstrap-lab.sql', 'step-up-lab.sql'):
-            sql('postgres', (HERE/'sql'/name).read_text(), True)
+        sql('postgres', BOOTSTRAP.read_text(encoding='utf-8'), True)
+        sql('postgres', f"ALTER ROLE {MIGRATOR} LOGIN PASSWORD '{migrator}';")
+        try:
+            flyway(container, migrator, 'migrate')
+            flyway(container, migrator, 'validate')
+        finally:
+            sql('postgres', f'ALTER ROLE {MIGRATOR} NOLOGIN PASSWORD NULL;')
         sql('postgres', 'ALTER ROLE safeai_idbind_proposer LOGIN; ALTER ROLE safeai_idbind_approver LOGIN;'
             f"ALTER ROLE safeai_idbind_reader LOGIN PASSWORD '{reader}';"
             f"ALTER ROLE safeai_stepup_lab LOGIN PASSWORD '{writer}';")

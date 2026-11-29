@@ -14,10 +14,11 @@ record LabEvidence(UUID operation, String contextDigest, UUID ownerEvent, UUID a
                    JdbcStepUpLab.Consumed consumed, Instant signedAt) {
     LabEvidence {
         if (operation == null || ownerEvent == null || approverEvent == null
-            || List.of(operation, ownerEvent, approverEvent).stream().distinct().count() != 3
+            || java.util.stream.Stream.of(operation, ownerEvent, approverEvent).distinct().count() != 3
             || List.of(operation, ownerEvent, approverEvent).contains(new UUID(0, 0))
             || contextDigest == null || !contextDigest.matches("[0-9a-f]{64}") || consumed == null
-            || consumed.epoch() <= 0 || consumed.ownerAuth().isAfter(consumed.approverAuth())
+            || consumed.epoch() <= 0 || consumed.ownerAuth() == null || consumed.approverAuth() == null
+            || consumed.consumedAt() == null || consumed.ownerAuth().isAfter(consumed.approverAuth())
             || consumed.approverAuth().isAfter(consumed.consumedAt()) || signedAt == null
             || signedAt.isBefore(consumed.consumedAt()) || !signedAt.isBefore(consumed.consumedAt().plusSeconds(15))) {
             throw new IllegalArgumentException("Invalid diagnostic evidence");
@@ -26,6 +27,12 @@ record LabEvidence(UUID operation, String contextDigest, UUID ownerEvent, UUID a
 
     static String context(UUID operation, IdentityBindingService.Pair pair, Binding binding,
                           long holdRevision) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
+            contextBytes(operation, pair, binding, holdRevision)));
+    }
+
+    static byte[] contextBytes(UUID operation, IdentityBindingService.Pair pair, Binding binding,
+                               long holdRevision) throws Exception {
         if (operation == null || operation.equals(new UUID(0, 0)) || holdRevision < 0
             || !pair.owner().organizationId().equals(binding.organizationId())
             || !pair.approver().organizationId().equals(binding.organizationId())
@@ -56,7 +63,7 @@ record LabEvidence(UUID operation, String contextDigest, UUID ownerEvent, UUID a
                 out.writeUTF(a.userId().toString());
             }
         }
-        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(buffer.toByteArray()));
+        return buffer.toByteArray();
     }
 
     byte[] bytes() throws Exception {

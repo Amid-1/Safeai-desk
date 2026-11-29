@@ -360,7 +360,7 @@ public abstract class AbstractPostgresIntegrationTest {
      * Специализированный метод с явной версией ниже сохранён для сценариев
      * проверки отозванных или устаревших токенов.</p>
      */
-    protected void insertActiveRefreshToken(UUID userId) {
+    protected UUID insertActiveRefreshToken(UUID userId) {
         Objects.requireNonNull(userId, "userId не должен быть null");
         Long actualTokenVersion = jdbcTemplate.queryForObject(
                 "select token_version from public.users where id = ?",
@@ -371,14 +371,14 @@ public abstract class AbstractPostgresIntegrationTest {
                     "PostgreSQL вернул null для token_version пользователя " + userId
             );
         }
-        insertActiveRefreshToken(userId, actualTokenVersion);
+        return insertActiveRefreshToken(userId, actualTokenVersion);
     }
 
     /**
      * Создаёт refresh-токен с явно указанной версией.
      * Нужен в регрессионных тестах отзыва сессий и устаревших токенов.
      */
-    protected void insertActiveRefreshToken(
+    protected UUID insertActiveRefreshToken(
             UUID userId,
             long issuedTokenVersion
     ) {
@@ -424,6 +424,7 @@ public abstract class AbstractPostgresIntegrationTest {
             );
         }
 
+        UUID familyId = UUID.randomUUID();
         jdbcTemplate.update("""
                         insert into public.refresh_tokens (
                             id,
@@ -454,7 +455,7 @@ public abstract class AbstractPostgresIntegrationTest {
                 UUID.randomUUID(),
                 userId,
                 randomSha256Hex(),
-                UUID.randomUUID(),
+                familyId,
                 timestamp(expiresAt),
                 timestamp(createdAt),
                 "127.0.0.1",
@@ -464,6 +465,7 @@ public abstract class AbstractPostgresIntegrationTest {
                 timestamp(createdAt),
                 timestamp(familyExpiresAt)
         );
+        return familyId;
     }
 
     protected void insertChatSession(

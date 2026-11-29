@@ -207,6 +207,8 @@ class RefreshTokenServiceTest {
 
         RefreshTokenEntity saved =
                 captor.getValue();
+        assertThat(result.familyId()).isEqualTo(saved.getTokenFamilyId());
+
 
         assertThat(
                 result.rawToken()

@@ -158,6 +158,7 @@ common/
 │   ├── PlatformProperties.java
 │   └── PlatformPropertiesConfiguration.java
 ├── security/
+│   ├── AccessJwtPolicy.java
 │   ├── AccessTokenSubject.java
 │   ├── ClientIpProperties.java
 │   ├── ClientIpResolver.java
@@ -923,6 +924,7 @@ common/
 │   ├── PostgresAdvisoryLockExecutorIT.java
 │   └── 
 ├── security/
+│   ├── AccessJwtPolicyTest.java
 │   ├── AccessTokenSubjectTest.java
 │   ├── ClientIpPropertiesTest.java
 │   ├── ClientIpResolverTest.java

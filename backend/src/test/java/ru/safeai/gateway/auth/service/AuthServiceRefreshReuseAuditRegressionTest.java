@@ -99,7 +99,7 @@ class AuthServiceRefreshReuseAuditRegressionTest {
                         clientIpResolver,
                         refreshTokenService,
                         authCookieService,
-                        csrfTokenRepository
+                        csrfTokenRepository, mock(AccessLogoutService.class)
                 );
 
         MockHttpServletRequest request =

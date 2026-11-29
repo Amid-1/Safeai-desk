@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Service;
+import ru.safeai.gateway.auth.exception.AmbiguousAuthCookieException;
 
 import java.time.Duration;
 import java.util.LinkedHashSet;
@@ -113,16 +114,22 @@ public class AuthCookieService {
         if (cookies == null) {
             return null;
         }
+        boolean found = false;
+        String result = null;
         for (Cookie cookie : cookies) {
             if (cookie == null || !name.equals(cookie.getName())) {
                 continue;
             }
+            if (found) {
+                throw new AmbiguousAuthCookieException();
+            }
+            found = true;
             String value = cookie.getValue();
             if (value != null && !value.isBlank()) {
-                return value;
+                result = value;
             }
         }
-        return null;
+        return result;
     }
 
     private void issue(HttpServletResponse response, String name, String value,

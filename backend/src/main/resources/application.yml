@@ -102,7 +102,7 @@ app:
 
 safeai:
   # Canonical deployment-mode signal used by production invariants.
-  environment: ${SAFEAI_ENVIRONMENT:local}
+  environment: ${SAFEAI_ENVIRONMENT:}
 
   platform:
     organization-id: ${SAFEAI_PLATFORM_ORGANIZATION_ID:00000000-0000-0000-0000-000000000001}

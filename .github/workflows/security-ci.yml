@@ -66,6 +66,36 @@ jobs:
         with:
           category: '/language:${{ matrix.language }}'
 
+  codeql-attestation:
+    name: CodeQL / attestation-java
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Получение исходного кода
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Java 21 для независимого модуля
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Инициализация CodeQL Attestation
+        uses: github/codeql-action/init@v4
+        with:
+          languages: java-kotlin
+          build-mode: manual
+      - name: Компиляция Attestation с общими контрактами
+        run: bash attestation-service/maven.sh clean package
+      - name: Анализ CodeQL Attestation
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: '/language:java-kotlin/module:attestation-service'
+
   trivy-filesystem:
     name: Trivy / зависимости и секреты
     runs-on: ubuntu-latest
@@ -88,7 +118,9 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: backend/pom.xml
+          cache-dependency-path: |
+            backend/pom.xml
+            attestation-service/pom.xml
 
       - name: Предварительное разрешение Maven-зависимостей
         shell: bash
@@ -99,6 +131,15 @@ jobs:
           ./mvnw --batch-mode --no-transfer-progress --offline dependency:tree \
             -DoutputFile="$RUNNER_TEMP/safeai-maven-dependency-tree.txt"
           test -s "$RUNNER_TEMP/safeai-maven-dependency-tree.txt"
+
+      - name: Разрешение зависимостей Attestation и Maven-плагинов
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash attestation-service/maven.sh dependency:go-offline
+          bash attestation-service/maven.sh --offline dependency:tree \
+            -DoutputFile="$RUNNER_TEMP/safeai-attestation-dependency-tree.txt"
+          test -s "$RUNNER_TEMP/safeai-attestation-dependency-tree.txt"
 
       - name: Формирование SARIF отчёта Trivy
         uses: aquasecurity/trivy-action@v0.36.0

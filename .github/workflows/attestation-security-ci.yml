@@ -5,6 +5,8 @@ on:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -18,24 +20,133 @@ jobs:
   attestation:
     name: Attestation Java and PostgreSQL security
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Java 21
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - name: Identity binding and step-up Java checks
-        run: bash attestation-service/run.sh test
+          cache: maven
+          cache-dependency-path: attestation-service/pom.xml
+      - name: Проверка опубликованной истории миграций
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$PR_BASE" ;;
+            push) base="$PUSH_BASE" ;;
+            *) base=refs/remotes/origin/main ;;
+          esac
+          test -n "$base"
+          git rev-parse --verify "$base^{commit}" >/dev/null
+          python3 .github/scripts/check-flyway-migrations.py --module attestation --base "$base"
+      - name: Проверка CI-gates Attestation
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'test_attestation_ci.py' -v
+          python3 -m unittest discover -s .github/scripts -p 'test_validation_gates.py' -v
+      - name: All dependency-free Java checks
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash attestation-service/run.sh test | tee "$RUNNER_TEMP/attestation-java.log"
       - name: Pull reviewed PostgreSQL image
         run: >-
           docker pull
           pgvector/pgvector:0.8.7-pg16-trixie@sha256:9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a
-      - name: Identity binding and step-up PostgreSQL checks
+      - name: PostgreSQL без сетевого доступа (psql)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 attestation-service/test_postgres.py | tee "$RUNNER_TEMP/attestation-psql.log"
+      - name: Maven, all Java checks, disposable PostgreSQL and package verification
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash attestation-service/maven.sh clean verify | tee "$RUNNER_TEMP/attestation-maven.log"
+      - name: Контроль полноты тестов, JaCoCo и Summary
         run: >-
-          python3 attestation-service/test_postgres.py --image
-          pgvector/pgvector:0.8.7-pg16-trixie@sha256:9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a
+          python3 .github/scripts/check-attestation-reports.py
+          --java-log "$RUNNER_TEMP/attestation-java.log"
+          --psql-log "$RUNNER_TEMP/attestation-psql.log"
+          --maven-log "$RUNNER_TEMP/attestation-maven.log"
+      - name: Build isolated diagnostic image
+        run: docker build -f attestation-service/Dockerfile -t safeai-attestation-lab:ci .
+      - name: Verify non-root diagnostic container with no network or write access
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=safeai-attestation-lab:ci
+          test "$(docker image inspect --format '{{.Config.User}}' "$image")" = '10001:10001'
+          args=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m)
+          docker run "${args[@]}" "$image" --help | grep -F 'no evidence or permit'
+          set +e
+          output=$(docker run "${args[@]}" "$image" production 2>&1)
+          code=$?
+          set -e
+          test "$code" -eq 2
+          grep -F 'DENIED:' <<< "$output"
+      - name: SBOM CycloneDX диагностического образа
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: v0.76.2
+          scan-type: image
+          image-ref: safeai-attestation-lab:ci
+          scanners: vuln
+          format: cyclonedx
+          output: ${{ runner.temp }}/attestation-sbom.cdx.json
+          exit-code: '0'
+      - name: Проверка наличия SBOM
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 - "$RUNNER_TEMP/attestation-sbom.cdx.json" <<'PYTHON'
+          import json
+          import sys
+          from pathlib import Path
+          report = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+          if report.get('bomFormat') != 'CycloneDX' or not report.get('components'):
+              raise SystemExit('Invalid or empty Attestation image SBOM')
+          PYTHON
+      - name: Critical vulnerabilities including unfixed
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: v0.76.2
+          scan-type: image
+          image-ref: safeai-attestation-lab:ci
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'
+      - name: Fixable high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: v0.76.2
+          scan-type: image
+          image-ref: safeai-attestation-lab:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Upload Maven test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: attestation-maven-reports
+          path: |
+            attestation-service/target/surefire-reports/
+            attestation-service/target/site/jacoco/
+            ${{ runner.temp }}/attestation-java.log
+            ${{ runner.temp }}/attestation-psql.log
+            ${{ runner.temp }}/attestation-maven.log
+            ${{ runner.temp }}/attestation-sbom.cdx.json
+          if-no-files-found: warn
+          retention-days: 30

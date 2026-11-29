@@ -49,11 +49,11 @@ jobs:
           set -Eeuo pipefail
           while IFS= read -r -d '' file; do
             bash -n "$file"
-          done < <(find infra/scripts infra/postgres/init -type f -name '*.sh' -print0)
+          done < <(find infra/scripts infra/postgres/init attestation-service -type f -name '*.sh' -print0)
           python3 - <<'PY'
           import ast
           from pathlib import Path
-          roots = [Path('.github/scripts'), Path('infra/scripts')]
+          roots = [Path('.github/scripts'), Path('infra/scripts'), Path('attestation-service')]
           paths = [p for root in roots for p in root.rglob('*.py')]
           if not paths:
               raise SystemExit('Нет Python файлов для проверки')
@@ -61,6 +61,11 @@ jobs:
               ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
           print(f'PYTHON SYNTAX OK: {len(paths)} файлов')
           PY
+
+      - name: Регрессии независимого Attestation CI
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'test_attestation_ci.py' -v
+          python3 -m unittest discover -s .github/scripts -p 'test_validation_gates.py' -v
 
       - name: Проверка инфраструктурного security policy
         run: python3 .github/scripts/check-infra-security-policy.py

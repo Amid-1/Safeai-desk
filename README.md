@@ -2775,6 +2775,7 @@ common/
 │   ├── PlatformProperties
 │   └── PlatformPropertiesConfiguration
 ├── security/
+│   ├── AccessJwtPolicy
 │   ├── AccessTokenSubject
 │   ├── ClientIpProperties
 │   ├── ClientIpResolver
@@ -2823,6 +2824,7 @@ auth/
 │   ├── RefreshTokenEntity
 │   └── RefreshTokenRevocationReason
 ├── exception/
+│   ├── AmbiguousAuthCookieException
 │   ├── AuthExceptionHandler
 │   ├── AuthServiceUnavailableException
 │   ├── ExpiredRefreshTokenException
@@ -2847,6 +2849,8 @@ auth/
 │   ├── SpaCsrfTokenRequestHandler
 │   └── UserStatusFilter
 ├── service/
+│   ├── AccessLogoutService
+│   ├── AccessSessionSecurityService
 │   ├── AuthAuditRequestSupport
 │   ├── AuthCookieConfigurationValidator
 │   ├── AuthCookieProperties

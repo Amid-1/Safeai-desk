@@ -35,6 +35,15 @@ class ReleaseGateTests(unittest.TestCase):
     def test_all_required_checks_pass(self):
         self.assertEqual(self.invoke(self.valid()).returncode, 0)
 
+    def test_attestation_required_on_same_sha(self):
+        for name in ("Attestation Java and PostgreSQL security", "CodeQL / attestation-java"):
+            with self.subTest(name=name):
+                self.assertIn(name, self.module.REQUIRED)
+                self.assertNotEqual(self.invoke([r for r in self.valid() if r["name"] != name]).returncode, 0)
+                runs = self.valid()
+                next(r for r in runs if r["name"] == name)["conclusion"] = "skipped"
+                self.assertNotEqual(self.invoke(runs).returncode, 0)
+
     def test_missing_check_blocks_release(self):
         self.assertNotEqual(self.invoke(self.valid()[:-1]).returncode, 0)
 

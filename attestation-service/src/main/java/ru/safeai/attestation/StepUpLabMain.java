@@ -13,6 +13,7 @@ final class StepUpLabMain {
         if (args.length != 3 || System.console() == null) {
             System.err.println("DENIED: run the disposable live lab from an interactive terminal");
             System.exit(2);
+            return;
         }
         char[] reader = null;
         char[] writer = null;
@@ -20,7 +21,7 @@ final class StepUpLabMain {
         int status = 2;
         try {
             String url = args[0];
-            if (!url.endsWith("/safeai_attestation_lab")) throw new IllegalArgumentException("Lab DB required");
+            if (!LocalDataSource.database(url).equals("safeai_attestation_lab")) throw new IllegalArgumentException("Lab DB required");
             reader = requiredEnv("SAFEAI_STEPUP_DISPOSABLE_READER");
             writer = requiredEnv("SAFEAI_STEPUP_DISPOSABLE_WRITER");
             var registry = new JdbcIdentityRegistry(new LocalDataSource(url, "safeai_idbind_reader", reader));
@@ -44,14 +45,14 @@ final class StepUpLabMain {
             var browser = new LabBrowserOidc();
             UUID first = authenticate(db, browser, clock, pair, op, digest, "OWNER");
             UUID second = authenticate(db, browser, clock, pair, op, digest, "APPROVER");
-            if (!registry.readPair(owner, approver).filter(pair::equals).isPresent())
+            if (registry.readPair(owner, approver).filter(pair::equals).isEmpty())
                 throw new IllegalStateException("Registry changed");
             var consumed = db.consume(op, digest, first, second);
             if (consumed.epoch() != pair.registryEpoch()) throw new IllegalStateException("Registry changed");
             Instant now = clock.instant();
             signer.signAndVerify(new LabEvidence(op, digest, first, second, consumed, now), token);
-            if (!registry.readPair(owner, approver).filter(pair::equals).isPresent()
-                || !clock.instant().isBefore(consumed.consumedAt().plusSeconds(15)))
+            if (registry.readPair(owner, approver).filter(pair::equals).isEmpty()
+                || outsidePostSignWindow(clock.instant(), now, consumed.consumedAt()))
                 throw new IllegalStateException("Post-sign check failed");
             System.out.println("STEP-UP LIVE LAB PASS: two verified OIDC events, committed consumption, external Ed25519");
             System.out.println("Synthetic operation only; no trusted SafeAI evidence or permit issued");
@@ -64,6 +65,10 @@ final class StepUpLabMain {
             if (token != null) Arrays.fill(token, '\0');
         }
         System.exit(status);
+    }
+
+    static boolean outsidePostSignWindow(Instant now, Instant signedAt, Instant consumedAt) {
+        return now.isBefore(signedAt) || !now.isBefore(consumedAt.plusSeconds(15));
     }
 
     private static UUID authenticate(JdbcStepUpLab db, LabBrowserOidc browser, Clock clock,

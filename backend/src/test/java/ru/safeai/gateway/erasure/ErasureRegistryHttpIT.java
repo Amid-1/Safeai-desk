@@ -75,7 +75,7 @@ class ErasureRegistryHttpIT extends AbstractPostgresIntegrationTest {
         insertUser(id, organization, "r254-" + id + "@example.test", true, role, Instant.now().minusSeconds(600));
         var principal = SafeAiUserPrincipal.accessTokenPrincipal(id, organization, 0, 0,
                 List.of(new SimpleGrantedAuthority("ROLE_" + role)));
-        return new Actor(principal, jwt.generateToken(new AccessTokenSubject(id, organization, 0, 0, Set.of(role))));
+        return new Actor(principal, jwt.generateToken(new AccessTokenSubject(id, organization, 0, 0, Set.of(role), insertActiveRefreshToken(id, 0L))));
     }
 
     private UUID create(Actor actor, boolean submit) {

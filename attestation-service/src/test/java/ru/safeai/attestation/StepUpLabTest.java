@@ -30,9 +30,13 @@ final class StepUpLabTest {
     private static void pass(String name, Checked body) throws Exception {
         body.run(); count++; System.out.println("PASS " + name);
     }
-    private static void deny(String name, Checked body) throws Exception {
+    private static void deny(String name, Checked body) {
         try { body.run(); }
-        catch (Exception expected) { count++; System.out.println("PASS DENIED " + name); return; }
+        catch (IllegalArgumentException | java.nio.charset.CharacterCodingException | java.security.SignatureException expected) {
+            count++; System.out.println("PASS DENIED " + name); return;
+        } catch (Exception unexpected) {
+            throw new AssertionError("Unexpected failure: " + name, unexpected);
+        }
         throw new AssertionError("Expected denial: " + name);
     }
     private static void check(boolean result) { if (!result) throw new AssertionError("Check failed"); }
@@ -50,15 +54,32 @@ final class StepUpLabTest {
     private static StepUpOidc.Verified verify(String h, String c, String keys) throws Exception {
         return StepUpOidc.validate(jwt(h,c), bytes(keys), SUBJECT, NONCE, START, NOW);
     }
-    private static void badClaim(String name, String from, String to) throws Exception {
-        deny(name, () -> verify(HEADER, CLAIMS.replace(from,to),jwks));
+    private static void badClaim(String name, String from, String to) {
+        String mutated = CLAIMS.replace(from,to);
+        check(!CLAIMS.equals(mutated));
+        deny(name, () -> verify(HEADER, mutated,jwks));
     }
     public static void main(String[] args) throws Exception {
+        if (runChecks() != 36) throw new AssertionError("Unexpected check count");
+    }
+
+    private static String setupRsa() throws Exception {
         var gen = KeyPairGenerator.getInstance("RSA"); gen.initialize(2048); rsa = gen.generateKeyPair();
         var key = (RSAPublicKey) rsa.getPublic();
         String entry = "{\"kid\":\"lab\",\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\",\"n\":\""
             + unsigned(key.getModulus()) + "\",\"e\":\"" + unsigned(key.getPublicExponent()) + "\"}";
         jwks = "{\"keys\":[" + entry + "]}";
+        return entry;
+    }
+
+    static StepUpOidc.Verified verifiedFixture() throws Exception {
+        setupRsa();
+        return verify(HEADER, CLAIMS, jwks);
+    }
+
+    static int runChecks() throws Exception {
+        count = 0;
+        String entry = setupRsa();
         pass("signed OIDC token", () -> {
             var v = verify(HEADER,CLAIMS,jwks);
             check(v.subject().equals(SUBJECT) && v.authenticatedAt().equals(START)
@@ -122,5 +143,6 @@ final class StepUpLabTest {
         deny("swapped actor binding context", () -> LabEvidence.context(op,
             new IdentityBindingService.Pair(approver,owner,2),binding,1));
         System.out.println("STEP-UP JAVA PASS: " + count + " checks; lab diagnostic only");
+        return count;
     }
 }

@@ -1,27 +1,50 @@
--- One-time bootstrap in a NEW dedicated local PostgreSQL instance/database.
--- Execute as bootstrap superuser with psql -X -v ON_ERROR_STOP=1 -1.
--- No main SafeAI database changes. All service identities start NOLOGIN.
-DO $bootstrap$
+-- SafeAI-Desk/attestation-service/src/main/resources/db/migration/V1__identity_binding.sql
+-- Purpose: Independent identity binding registry, enrollment, approval and revocation.
+
+-- Versioned lab DDL. Run only after bootstrap-roles.sql, in a transaction.
+-- Flyway history lives in attestation_history, outside the application schemas.
+DO $guard$
 BEGIN
-    IF current_database() <> 'safeai_attestation_lab' OR current_user <> session_user
-        OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname=session_user AND rolsuper)
-        OR EXISTS (SELECT FROM pg_namespace WHERE nspname='identity_binding')
-        OR EXISTS (SELECT FROM pg_roles WHERE rolname IN
-            ('safeai_idbind_owner','safeai_idbind_proposer','safeai_idbind_approver','safeai_idbind_reader'))
-        OR EXISTS (SELECT FROM pg_roles WHERE rolname IN ('safeai_app','safeai_migrator')) THEN
-        RAISE EXCEPTION 'Expected a fresh dedicated attestation lab database and cluster';
+    IF current_database() <> 'safeai_attestation_lab'
+        OR current_setting('server_version_num')::integer NOT BETWEEN 160000 AND 169999
+        OR current_user <> 'safeai_attestation_migrator' OR session_user <> current_user
+        OR EXISTS (SELECT FROM pg_roles WHERE rolname IN ('safeai_app','safeai_migrator'))
+        OR NOT EXISTS (SELECT FROM pg_roles r WHERE r.rolname=session_user
+            AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolinherit OR r.rolcreatedb OR r.rolcreaterole
+                OR r.rolreplication OR r.rolbypassrls))
+        OR NOT EXISTS (SELECT FROM pg_roles r WHERE r.rolname='safeai_idbind_owner'
+            AND NOT (r.rolcanlogin OR r.rolsuper OR r.rolinherit OR r.rolcreatedb OR r.rolcreaterole
+                OR r.rolreplication OR r.rolbypassrls))
+        OR NOT EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles a ON a.oid=m.roleid
+            JOIN pg_roles b ON b.oid=m.member WHERE a.rolname='safeai_idbind_owner' AND b.rolname=session_user
+            AND m.set_option AND NOT m.inherit_option AND NOT m.admin_option)
+        OR (SELECT count(*) FROM pg_auth_members m
+            JOIN pg_roles a ON a.oid=m.roleid JOIN pg_roles b ON b.oid=m.member
+            WHERE a.rolname IN ('safeai_attestation_migrator','safeai_idbind_owner')
+               OR b.rolname IN ('safeai_attestation_migrator','safeai_idbind_owner'))<>1
+        OR has_database_privilege(session_user,current_database(),'CREATE,TEMP')
+        OR has_schema_privilege(session_user,'public','CREATE')
+        OR NOT EXISTS (SELECT FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner
+            WHERE n.nspname='identity_binding' AND r.rolname='safeai_idbind_owner')
+        OR NOT EXISTS (SELECT FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner
+            WHERE n.nspname='attestation_history' AND r.rolname='safeai_attestation_migrator')
+    THEN
+        RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='UNSAFE_ATTESTATION_MIGRATION_TARGET';
     END IF;
 END;
-$bootstrap$;
-CREATE ROLE safeai_idbind_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE ROLE safeai_idbind_proposer NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE ROLE safeai_idbind_approver NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE ROLE safeai_idbind_reader NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-REVOKE ALL ON DATABASE safeai_attestation_lab FROM PUBLIC;
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
-GRANT CONNECT ON DATABASE safeai_attestation_lab TO safeai_idbind_proposer,safeai_idbind_approver,safeai_idbind_reader;
-CREATE SCHEMA identity_binding AUTHORIZATION safeai_idbind_owner;
+$guard$;
 SET LOCAL ROLE safeai_idbind_owner;
+DO $owner$
+BEGIN
+    IF current_user <> 'safeai_idbind_owner' OR session_user <> 'safeai_attestation_migrator' THEN
+        RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='EXPECTED_TRANSACTIONAL_OWNER_ROLE';
+    END IF;
+    IF to_regclass('identity_binding.registry_state') IS NOT NULL
+    THEN
+        RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='UNEXPECTED_MIGRATION_SCHEMA_STATE';
+    END IF;
+END;
+$owner$;
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 CREATE TABLE identity_binding.registry_state (
     singleton boolean PRIMARY KEY CHECK (singleton),
@@ -76,6 +99,11 @@ CREATE TRIGGER append_only_revocations BEFORE UPDATE OR DELETE OR TRUNCATE ON id
     FOR EACH STATEMENT EXECUTE FUNCTION identity_binding.reject_mutation();
 CREATE TRIGGER append_only_audit BEFORE UPDATE OR DELETE OR TRUNCATE ON identity_binding.audit_refs
     FOR EACH STATEMENT EXECUTE FUNCTION identity_binding.reject_mutation();
+-- Fire even when a privileged maintenance session selects replica mode.
+ALTER TABLE identity_binding.proposals ENABLE ALWAYS TRIGGER append_only_proposals;
+ALTER TABLE identity_binding.bindings ENABLE ALWAYS TRIGGER append_only_bindings;
+ALTER TABLE identity_binding.revocations ENABLE ALWAYS TRIGGER append_only_revocations;
+ALTER TABLE identity_binding.audit_refs ENABLE ALWAYS TRIGGER append_only_audit;
 CREATE FUNCTION identity_binding.assert_actor(p_allowed name[]) RETURNS void LANGUAGE plpgsql
 SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -86,9 +114,23 @@ BEGIN
             AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid))
         OR has_database_privilege(session_user,current_database(),'CREATE,TEMP')
         OR has_schema_privilege(session_user,'public','CREATE')
-        OR has_schema_privilege(session_user,'identity_binding','CREATE') THEN
+        OR current_setting('session_replication_role')<>'origin'
+        OR EXISTS (SELECT FROM pg_namespace n
+            WHERE n.nspname IN ('identity_binding','step_up_lab','permit_issuance_lab','persistent_intent_lab')
+            AND has_schema_privilege(session_user,n.oid,'CREATE')) THEN
         RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='UNSAFE_IDENTITY_REGISTRY_ACTOR';
     END IF;
+END;
+$$;
+-- Only for write paths, never for STABLE read functions. The trusted caller must
+-- commit in autocommit and must not reset synchronous_commit before commit.
+CREATE FUNCTION identity_binding.require_durable_write() RETURNS void LANGUAGE plpgsql
+SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    IF current_setting('fsync')<>'on' OR current_setting('full_page_writes')<>'on' THEN
+        RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='DURABLE_STORAGE_REQUIRED';
+    END IF;
+    PERFORM set_config('synchronous_commit','on',true);
 END;
 $$;
 CREATE FUNCTION identity_binding.propose(p_id uuid,p_issuer text,p_subject uuid,p_org uuid,p_user uuid,p_ref uuid)
@@ -96,6 +138,7 @@ RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_t
 DECLARE e bigint;
 BEGIN
     PERFORM identity_binding.assert_actor(ARRAY['safeai_idbind_proposer']::name[]);
+    PERFORM identity_binding.require_durable_write();
     SELECT epoch INTO STRICT e FROM identity_binding.registry_state WHERE singleton FOR UPDATE;
     IF EXISTS (SELECT FROM identity_binding.bindings b WHERE b.issuer=p_issuer AND b.subject=p_subject)
         OR EXISTS (SELECT FROM identity_binding.bindings b WHERE b.user_id=p_user AND
@@ -112,6 +155,7 @@ RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_t
 DECLARE e bigint; p identity_binding.proposals%ROWTYPE;
 BEGIN
     PERFORM identity_binding.assert_actor(ARRAY['safeai_idbind_approver']::name[]);
+    PERFORM identity_binding.require_durable_write();
     SELECT epoch INTO STRICT e FROM identity_binding.registry_state WHERE singleton FOR UPDATE;
     SELECT * INTO STRICT p FROM identity_binding.proposals WHERE id=p_id;
     IF p.expected_epoch<>e OR p.proposed_at<clock_timestamp()-interval '24 hours'
@@ -134,6 +178,7 @@ RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_t
 DECLARE e bigint;
 BEGIN
     PERFORM identity_binding.assert_actor(ARRAY['safeai_idbind_proposer','safeai_idbind_approver']::name[]);
+    PERFORM identity_binding.require_durable_write();
     SELECT epoch INTO STRICT e FROM identity_binding.registry_state WHERE singleton FOR UPDATE;
     IF NOT EXISTS (SELECT FROM identity_binding.bindings b WHERE b.id=p_id)
         OR EXISTS (SELECT FROM identity_binding.revocations r WHERE r.binding_id=p_id) THEN

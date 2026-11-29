@@ -100,7 +100,7 @@ class ErasureReviewAcceptanceHttpIT extends AbstractPostgresIntegrationTest {
     private Actor actor(UUID org, String role) {
         UUID id = UUID.randomUUID();
         insertUser(id, org, "r26-" + id + "@example.test", true, role, Instant.now().minusSeconds(600));
-        return new Actor(id, org, jwt.generateToken(new AccessTokenSubject(id, org, 0, 0, Set.of(role))));
+        return new Actor(id, org, jwt.generateToken(new AccessTokenSubject(id, org, 0, 0, Set.of(role), insertActiveRefreshToken(id, 0L))));
     }
 
     private void grant(Actor actor, String authority) {

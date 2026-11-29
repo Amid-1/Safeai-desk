@@ -11,6 +11,8 @@ REQUIRED = {
     "Архитектура, ESLint, тесты и сборка",
     "Dockerfiles, Compose и image scan",
     "CodeQL / java-kotlin",
+    "CodeQL / attestation-java",
+    "Attestation Java and PostgreSQL security",
     "CodeQL / javascript-typescript",
     "Trivy / зависимости и секреты",
     "qodana",

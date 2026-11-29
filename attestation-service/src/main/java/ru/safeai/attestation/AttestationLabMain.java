@@ -22,6 +22,7 @@ public final class AttestationLabMain {
         if (args.length != 2 || !"check".equals(args[0]) || System.console() == null) {
             System.err.println("DENIED: expected check <candidate.properties> in an interactive terminal");
             System.exit(2);
+            return;
         }
         char[] registryPassword = null;
         char[] authorityPassword = null;
@@ -31,12 +32,7 @@ public final class AttestationLabMain {
             try (var input = Files.newInputStream(Path.of(args[1]))) { p.load(input); }
             String registryUrl = p.getProperty("registryUrl");
             String authorityUrl = p.getProperty("authorityUrl");
-            if (registryUrl == null || authorityUrl == null || !registryUrl.endsWith("/safeai_attestation_lab")
-                || authorityUrl.endsWith("/safeai_attestation_lab")
-                || registryUrl.substring(0, registryUrl.lastIndexOf('/')).equals(
-                    authorityUrl.substring(0, authorityUrl.lastIndexOf('/')))) {
-                throw new IllegalArgumentException("Separate local instances required");
-            }
+            requireSeparateEndpoints(registryUrl, authorityUrl);
             var binding = new Binding(id(p,"requestId"), id(p,"organizationId"), id(p,"ownerId"),
                 id(p,"chatId"), id(p,"reviewerId"), id(p,"executionApproverId"),
                 n(p,"caseVersion"), n(p,"resourceVersion"), n(p,"reviewVersion"), n(p,"ownerTokenVersion"),
@@ -64,7 +60,22 @@ public final class AttestationLabMain {
         System.exit(status);
     }
 
-    private static UUID id(Properties p, String key) { return UUID.fromString(p.getProperty(key)); }
+    static void requireSeparateEndpoints(String registryUrl, String authorityUrl) {
+        if (!"safeai_attestation_lab".equals(LocalDataSource.database(registryUrl))
+            || "safeai_attestation_lab".equals(LocalDataSource.database(authorityUrl))
+            || LocalDataSource.port(registryUrl) == LocalDataSource.port(authorityUrl)) {
+            throw new IllegalArgumentException("Separate local endpoints required");
+        }
+    }
+
+    private static UUID id(Properties p, String key) {
+        String value = p.getProperty(key);
+        UUID id = UUID.fromString(value);
+        if (!id.toString().equals(value) || id.equals(new UUID(0, 0))) {
+            throw new IllegalArgumentException("Invalid configuration UUID");
+        }
+        return id;
+    }
     private static long n(Properties p, String key) { return Long.parseLong(p.getProperty(key)); }
     private static IdentityBindingService.Reference ref(Properties p, String prefix) {
         return new IdentityBindingService.Reference(id(p,prefix+"BindingId"), p.getProperty(prefix+"Issuer"),

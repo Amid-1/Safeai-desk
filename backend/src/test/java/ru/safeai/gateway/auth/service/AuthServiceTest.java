@@ -50,6 +50,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
 
+    private static final UUID SESSION_ID = UUID.fromString("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+
     private static final UUID USER_ID =
             UUID.fromString(
                     "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -107,6 +109,9 @@ class AuthServiceTest {
     @Mock
     private LoginSessionResult loginSessionResult;
 
+    @Mock
+    private AccessLogoutService accessLogoutService;
+
     private AuthService authService;
 
     @BeforeEach
@@ -124,7 +129,7 @@ class AuthServiceTest {
                         clientIpResolver,
                         refreshTokenService,
                         authCookieService,
-                        csrfTokenRepository
+                        csrfTokenRepository, accessLogoutService
                 );
     }
 
@@ -1286,7 +1291,7 @@ class AuthServiceTest {
                 0L,
                 Set.of(
                         "ADMIN"
-                )
+                ), SESSION_ID
         );
     }
 
@@ -1302,4 +1307,42 @@ class AuthServiceTest {
                 )
         );
     }
+    @Test
+    void ambiguousRefreshDoesNotReachSessionTransaction() {
+        var request = request();
+        var response = new MockHttpServletResponse();
+        when(authCookieService.extractRefreshToken(request)).thenThrow(
+                new ru.safeai.gateway.auth.exception.AmbiguousAuthCookieException());
+        assertThatThrownBy(() -> authService.refresh(request, response))
+                .isInstanceOf(InvalidRefreshTokenException.class);
+        org.mockito.Mockito.verifyNoInteractions(refreshSessionTransactionService);
+        verify(authCookieService).clearAuthCookies(response);
+    }
+
+    @Test
+    void accessOnlyLogoutRevokesVerifiedSession() {
+        var request = request();
+        var response = new MockHttpServletResponse();
+        var principal = SafeAiUserPrincipal.accessTokenPrincipal(USER_ID, ORGANIZATION_ID,
+                0L, 0L, Set.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER")), SESSION_ID);
+        when(accessLogoutService.verifiedPrincipal(request, null)).thenReturn(Optional.of(principal));
+        when(accessLogoutService.revoke(principal)).thenReturn(Optional.empty());
+        authService.logout(request, response);
+        verify(accessLogoutService).revoke(principal);
+        org.mockito.Mockito.verifyNoInteractions(refreshTokenService);
+        verify(authCookieService).clearAuthCookies(response);
+    }
+
+    @Test
+    void ambiguousLogoutDoesNotRevokeAnArbitrarilySelectedSession() {
+        var request = request();
+        var response = new MockHttpServletResponse();
+        when(authCookieService.extractAccessToken(request)).thenThrow(
+                new ru.safeai.gateway.auth.exception.AmbiguousAuthCookieException());
+        assertThatThrownBy(() -> authService.logout(request, response))
+                .isInstanceOf(InvalidRefreshTokenException.class);
+        org.mockito.Mockito.verifyNoInteractions(refreshTokenService, accessLogoutService);
+        verify(authCookieService).clearAuthCookies(response);
+    }
+
 }

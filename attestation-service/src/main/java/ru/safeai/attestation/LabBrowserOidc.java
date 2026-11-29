@@ -41,7 +41,7 @@ final class LabBrowserOidc {
             int status = 400;
             try {
                 if ("GET".equals(exchange.getRequestMethod()) && "/callback".equals(exchange.getRequestURI().getPath())
-                    && "localhost:18882".equals(exchange.getRequestHeaders().getFirst("Host"))) {
+                    && java.util.List.of("localhost:18882").equals(exchange.getRequestHeaders().get("Host"))) {
                     Map<String,String> q = query(exchange.getRequestURI().getRawQuery());
                     if (state.equals(q.get("state"))) {
                         if (!StepUpOidc.ISSUER.equals(q.get("iss")) || q.containsKey("error")
@@ -60,9 +60,12 @@ final class LabBrowserOidc {
                 exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=UTF-8");
                 exchange.getResponseHeaders().set("Cache-Control", "no-store");
                 exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
-                exchange.sendResponseHeaders(status, bytes.length);
-                try (var out = exchange.getResponseBody()) { out.write(bytes); }
-                exchange.close();
+                try {
+                    exchange.sendResponseHeaders(status, bytes.length);
+                    try (var out = exchange.getResponseBody()) { out.write(bytes); }
+                } finally {
+                    exchange.close();
+                }
             }
         });
         callback.start();
@@ -75,8 +78,16 @@ final class LabBrowserOidc {
             System.out.println("Complete password + WebAuthn for the expected lab user. No token or URL is logged.");
             // On macOS /usr/bin/open avoids headless AWT problems. No shell expansion.
             if (System.getProperty("os.name").startsWith("Mac")) {
-                if (new ProcessBuilder("/usr/bin/open", url).start().waitFor() != 0)
-                    throw new IllegalStateException("Browser unavailable");
+                var process = new ProcessBuilder("/usr/bin/open", url)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                try {
+                    if (!process.waitFor(5, TimeUnit.SECONDS) || process.exitValue() != 0) {
+                        throw new IllegalStateException("Browser unavailable");
+                    }
+                } finally {
+                    if (process.isAlive()) process.destroyForcibly();
+                }
             } else if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
                 Desktop.getDesktop().browse(URI.create(url));
             } else throw new IllegalStateException("Interactive browser required");
@@ -92,7 +103,7 @@ final class LabBrowserOidc {
         } finally { callback.stop(0); }
     }
 
-    private static Map<String,String> query(String raw) {
+    static Map<String,String> query(String raw) {
         if (raw == null || raw.length() > 8192) throw new IllegalArgumentException("Invalid callback");
         Map<String,String> q = new HashMap<>();
         for (String field : raw.split("&", -1)) {

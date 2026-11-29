@@ -2,6 +2,7 @@ package ru.safeai.attestation;
 
 import javax.sql.DataSource;
 import java.sql.SQLException;
+import java.sql.ResultSet;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -25,7 +26,7 @@ final class JdbcStepUpLab {
                 p.setString(6, actor); p.setString(7, nonceDigest); p.setLong(8, pair.registryEpoch());
                 try (var r = p.executeQuery()) {
                     if (!r.next()) throw new SQLException("Missing challenge");
-                    Instant result = r.getObject(1, OffsetDateTime.class).toInstant();
+                    Instant result = time(r, 1);
                     if (r.next()) throw new SQLException("Unexpected challenge rows");
                     return result;
                 }
@@ -48,6 +49,12 @@ final class JdbcStepUpLab {
         }
     }
 
+    private static Instant time(ResultSet rows, int column) throws SQLException {
+        var value = rows.getObject(column, OffsetDateTime.class);
+        if (value == null) throw new SQLException("Missing timestamp");
+        return value.toInstant();
+    }
+
     record Consumed(long epoch, Instant ownerAuth, Instant approverAuth, Instant consumedAt) { }
 
     Consumed consume(UUID operation, String digest, UUID owner, UUID approver) throws SQLException {
@@ -60,8 +67,11 @@ final class JdbcStepUpLab {
                     if (!r.next()) throw new SQLException("Missing consumption");
                     long epoch = r.getLong(1);
                     if (r.wasNull()) throw new SQLException("Missing epoch");
-                    var result = new Consumed(epoch, r.getObject(2, OffsetDateTime.class).toInstant(),
-                        r.getObject(3, OffsetDateTime.class).toInstant(), r.getObject(4, OffsetDateTime.class).toInstant());
+                    var result = new Consumed(epoch, time(r, 2), time(r, 3), time(r, 4));
+                    if (epoch <= 0 || result.ownerAuth().isAfter(result.approverAuth())
+                        || result.approverAuth().isAfter(result.consumedAt())) {
+                        throw new SQLException("Invalid consumption chronology");
+                    }
                     if (r.next()) throw new SQLException("Unexpected consumption rows");
                     return result;
                 }

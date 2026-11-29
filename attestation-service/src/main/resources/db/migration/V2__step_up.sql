@@ -1,19 +1,51 @@
--- Additive lab-only migration. Run after bootstrap-lab.sql in one transaction as bootstrap admin.
-DO $$
+-- SafeAI-Desk/attestation-service/src/main/resources/db/migration/V2__step_up.sql
+-- Purpose: One-time authentication challenges, verified event metadata and atomic consumption.
+
+-- Versioned lab DDL. Run only after bootstrap-roles.sql, in a transaction.
+-- Flyway history lives in attestation_history, outside the application schemas.
+DO $guard$
 BEGIN
-    IF current_database() <> 'safeai_attestation_lab' OR session_user <> current_user
-        OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname=session_user AND rolsuper)
-        OR to_regclass('identity_binding.registry_state') IS NULL
-        OR to_regnamespace('step_up_lab') IS NOT NULL
-        OR EXISTS (SELECT FROM pg_roles WHERE rolname IN ('safeai_app','safeai_migrator','safeai_stepup_lab')) THEN
-        RAISE EXCEPTION 'Expected independent lab only';
+    IF current_database() <> 'safeai_attestation_lab'
+        OR current_setting('server_version_num')::integer NOT BETWEEN 160000 AND 169999
+        OR current_user <> 'safeai_attestation_migrator' OR session_user <> current_user
+        OR EXISTS (SELECT FROM pg_roles WHERE rolname IN ('safeai_app','safeai_migrator'))
+        OR NOT EXISTS (SELECT FROM pg_roles r WHERE r.rolname=session_user
+            AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolinherit OR r.rolcreatedb OR r.rolcreaterole
+                OR r.rolreplication OR r.rolbypassrls))
+        OR NOT EXISTS (SELECT FROM pg_roles r WHERE r.rolname='safeai_idbind_owner'
+            AND NOT (r.rolcanlogin OR r.rolsuper OR r.rolinherit OR r.rolcreatedb OR r.rolcreaterole
+                OR r.rolreplication OR r.rolbypassrls))
+        OR NOT EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles a ON a.oid=m.roleid
+            JOIN pg_roles b ON b.oid=m.member WHERE a.rolname='safeai_idbind_owner' AND b.rolname=session_user
+            AND m.set_option AND NOT m.inherit_option AND NOT m.admin_option)
+        OR (SELECT count(*) FROM pg_auth_members m
+            JOIN pg_roles a ON a.oid=m.roleid JOIN pg_roles b ON b.oid=m.member
+            WHERE a.rolname IN ('safeai_attestation_migrator','safeai_idbind_owner')
+               OR b.rolname IN ('safeai_attestation_migrator','safeai_idbind_owner'))<>1
+        OR has_database_privilege(session_user,current_database(),'CREATE,TEMP')
+        OR has_schema_privilege(session_user,'public','CREATE')
+        OR NOT EXISTS (SELECT FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner
+            WHERE n.nspname='step_up_lab' AND r.rolname='safeai_idbind_owner')
+        OR NOT EXISTS (SELECT FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner
+            WHERE n.nspname='attestation_history' AND r.rolname='safeai_attestation_migrator')
+    THEN
+        RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='UNSAFE_ATTESTATION_MIGRATION_TARGET';
     END IF;
 END;
-$$;
-CREATE ROLE safeai_stepup_lab NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-GRANT CONNECT ON DATABASE safeai_attestation_lab TO safeai_stepup_lab;
-CREATE SCHEMA step_up_lab AUTHORIZATION safeai_idbind_owner;
+$guard$;
 SET LOCAL ROLE safeai_idbind_owner;
+DO $owner$
+BEGIN
+    IF current_user <> 'safeai_idbind_owner' OR session_user <> 'safeai_attestation_migrator' THEN
+        RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='EXPECTED_TRANSACTIONAL_OWNER_ROLE';
+    END IF;
+    IF to_regclass('step_up_lab.challenges') IS NOT NULL
+        OR to_regclass('identity_binding.registry_state') IS NULL
+    THEN
+        RAISE EXCEPTION USING ERRCODE='42501', MESSAGE='UNEXPECTED_MIGRATION_SCHEMA_STATE';
+    END IF;
+END;
+$owner$;
 CREATE TABLE step_up_lab.challenges (
     id uuid PRIMARY KEY CHECK (id<>'00000000-0000-0000-0000-000000000000'),
     operation_id uuid NOT NULL CHECK (operation_id<>'00000000-0000-0000-0000-000000000000'),
@@ -46,6 +78,9 @@ CREATE TRIGGER immutable_events BEFORE UPDATE OR DELETE OR TRUNCATE ON step_up_l
     FOR EACH STATEMENT EXECUTE FUNCTION identity_binding.reject_mutation();
 CREATE TRIGGER immutable_consumptions BEFORE UPDATE OR DELETE OR TRUNCATE ON step_up_lab.consumptions
     FOR EACH STATEMENT EXECUTE FUNCTION identity_binding.reject_mutation();
+ALTER TABLE step_up_lab.challenges ENABLE ALWAYS TRIGGER immutable_challenges;
+ALTER TABLE step_up_lab.events ENABLE ALWAYS TRIGGER immutable_events;
+ALTER TABLE step_up_lab.consumptions ENABLE ALWAYS TRIGGER immutable_consumptions;
 CREATE FUNCTION step_up_lab.assert_actor() RETURNS void LANGUAGE plpgsql
 SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -76,6 +111,7 @@ RETURNS timestamptz LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog
 DECLARE e bigint; t timestamptz; c step_up_lab.challenges%ROWTYPE;
 BEGIN
     PERFORM step_up_lab.assert_actor();
+    PERFORM identity_binding.require_durable_write();
     e:=step_up_lab.current_epoch(p_owner,p_approver);
     IF e IS DISTINCT FROM p_epoch THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='STALE_EPOCH'; END IF;
     t:=clock_timestamp();
@@ -84,7 +120,8 @@ BEGIN
         IF NOT FOUND OR NOT EXISTS (SELECT FROM step_up_lab.events WHERE id=c.id)
             OR c.context_digest IS DISTINCT FROM p_context OR c.owner_binding IS DISTINCT FROM p_owner
             OR c.approver_binding IS DISTINCT FROM p_approver OR c.registry_epoch<>e
-            OR t<c.issued_at OR t>=c.issued_at+interval '5 minutes' THEN
+            OR t<c.issued_at OR t>=c.issued_at+interval '5 minutes'
+            OR EXISTS (SELECT FROM step_up_lab.events ev WHERE ev.id=c.id AND t<ev.recorded_at) THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='INVALID_OWNER_CHALLENGE';
         END IF;
     END IF;
@@ -99,13 +136,15 @@ RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_tem
 DECLARE c step_up_lab.challenges%ROWTYPE; e bigint; t timestamptz; expected uuid;
 BEGIN
     PERFORM step_up_lab.assert_actor();
+    PERFORM identity_binding.require_durable_write();
     SELECT * INTO STRICT c FROM step_up_lab.challenges WHERE id=p_id;
     e:=step_up_lab.current_epoch(c.owner_binding,c.approver_binding);
     SELECT subject INTO STRICT expected FROM identity_binding.bindings
         WHERE id=CASE WHEN c.actor='OWNER' THEN c.owner_binding ELSE c.approver_binding END;
     t:=clock_timestamp();
     IF e<>c.registry_epoch OR p_subject IS DISTINCT FROM expected OR p_nonce IS DISTINCT FROM c.nonce_digest
-        OR p_auth IS NULL OR p_auth<date_trunc('second',c.issued_at) OR p_auth>t
+        OR p_auth IS NULL OR NOT isfinite(p_auth) OR p_auth<>date_trunc('second',p_auth)
+        OR p_auth<date_trunc('second',c.issued_at) OR p_auth>t
         OR t<c.issued_at OR t>=c.expires_at THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='INVALID_STEP_UP_EVENT';
     END IF;
@@ -121,6 +160,7 @@ DECLARE a step_up_lab.challenges%ROWTYPE; b step_up_lab.challenges%ROWTYPE;
     ae step_up_lab.events%ROWTYPE; be step_up_lab.events%ROWTYPE; e bigint; t timestamptz;
 BEGIN
     PERFORM step_up_lab.assert_actor();
+    PERFORM identity_binding.require_durable_write();
     SELECT * INTO STRICT a FROM step_up_lab.challenges WHERE id=p_owner_event;
     SELECT * INTO STRICT b FROM step_up_lab.challenges WHERE id=p_approver_event;
     e:=step_up_lab.current_epoch(a.owner_binding,a.approver_binding);
@@ -131,7 +171,9 @@ BEGIN
         OR b.operation_id IS DISTINCT FROM p_operation OR a.context_digest IS DISTINCT FROM p_context
         OR b.context_digest IS DISTINCT FROM p_context OR a.owner_binding<>b.owner_binding
         OR a.approver_binding<>b.approver_binding OR a.registry_epoch<>e OR b.registry_epoch<>e
-        OR b.issued_at<ae.recorded_at OR t<be.recorded_at OR t>=a.issued_at+interval '5 minutes' THEN
+        OR b.issued_at<ae.recorded_at OR t<be.recorded_at OR t>=a.issued_at+interval '5 minutes'
+        OR ae.authenticated_at>be.authenticated_at OR ae.authenticated_at>ae.recorded_at
+        OR be.authenticated_at>be.recorded_at OR be.recorded_at<ae.recorded_at THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='INVALID_STEP_UP_PAIR';
     END IF;
     INSERT INTO step_up_lab.consumptions VALUES (p_operation,a.id,b.id,t);

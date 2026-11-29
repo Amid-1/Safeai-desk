@@ -37,7 +37,8 @@
         <!-- CVE-2026-110879 (Jackson 2.x/3.x) and Tomcat 11.x security fixes. -->
         <jackson-2-bom.version>2.21.8</jackson-2-bom.version>
         <jackson-bom.version>3.1.8</jackson-bom.version>
-        <tomcat.version>11.0.27</tomcat.version>
+        <!-- Tomcat November 2026 security release: nine CVE fixes. -->
+        <tomcat.version>11.0.29</tomcat.version>
         <!-- Netty security fixes in 4.2.19/4.2.20 and follow-up 4.2.21
              (including native Linux compatibility); align all Netty modules. -->
         <netty.version>4.2.21.Final</netty.version>
@@ -83,11 +84,11 @@
         <snappy-java.version>1.1.10.11</snappy-java.version>
 
         <!--
-            pgJDBC 42.7.14 (2026-10-07) fixes CVE-2026-107314 (requireAuth)
-            and CVE-2026-107315 (incorrect byte padding). Keep the driver on
-            the supported 42.7.x line without changing the Spring Boot parent.
+        PostgreSQL JDBC security release 42.7.15.
+        Keep the driver on the supported 42.7.x line
+        without changing the Spring Boot parent.
         -->
-        <postgresql.version>42.7.14</postgresql.version>
+        <postgresql.version>42.7.15</postgresql.version>
 
         <!--
             Used by Surefire and Failsafe. An empty base value lets
@@ -502,23 +503,27 @@
                 </configuration>
             </plugin>
 
-                <!-- JaCoCo: JaCoCo agent + XML / HTML for each clean verify. -->
-                <plugin>
-                    <groupId>org.jacoco</groupId>
-                    <artifactId>jacoco-maven-plugin</artifactId>
-                    <version>${jacoco.version}</version>
-                    <executions>
-                        <execution>
-                            <id>prepare-jacoco-agent</id>
-                            <goals><goal>prepare-agent</goal></goals>
-                        </execution>
-                        <execution>
-                            <id>jacoco-coverage-report</id>
-                            <phase>verify</phase>
-                            <goals><goal>report</goal></goals>
-                        </execution>
-                    </executions>
-                </plugin>
+            <!-- JaCoCo: JaCoCo agent + XML / HTML for each clean verify. -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>${jacoco.version}</version>
+                <executions>
+                    <execution>
+                        <id>prepare-jacoco-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>jacoco-coverage-report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
 
             <!-- Build environment validation -->
             <plugin>

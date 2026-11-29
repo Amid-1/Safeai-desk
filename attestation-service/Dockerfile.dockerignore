@@ -1,0 +1,8 @@
+**
+!backend/.mvn/wrapper/maven-wrapper.properties
+!backend/mvnw
+!backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionPermitVerifier.java
+!backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionAuthorityReader.java
+!attestation-service/pom.xml
+!attestation-service/src/main/java/ru/safeai/attestation/*.java
+!attestation-service/src/test/java/ru/safeai/attestation/*.java

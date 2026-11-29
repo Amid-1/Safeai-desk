@@ -10,6 +10,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
@@ -17,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import ru.safeai.gateway.auth.dto.CurrentUserResponse;
 import ru.safeai.gateway.auth.dto.LoginRequest;
 import ru.safeai.gateway.auth.exception.AuthServiceUnavailableException;
+import ru.safeai.gateway.auth.exception.AmbiguousAuthCookieException;
 import ru.safeai.gateway.auth.exception.ExpiredRefreshTokenException;
 import ru.safeai.gateway.auth.exception.InvalidRefreshTokenException;
 import ru.safeai.gateway.auth.exception.RefreshTokenReuseDetectedException;
@@ -31,6 +33,7 @@ import ru.safeai.gateway.user.repository.UserRepository;
 import ru.safeai.gateway.user.validation.UserEmailNormalizer;
 
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Application-boundary authentication coordinator.
@@ -56,6 +59,7 @@ public class AuthService {
     private final RefreshTokenService refreshTokenService;
     private final AuthCookieService authCookieService;
     private final CsrfTokenRepository csrfTokenRepository;
+    private final AccessLogoutService accessLogoutService;
 
     public AuthService(
             AuthenticationManager authenticationManager,
@@ -69,7 +73,8 @@ public class AuthService {
             ClientIpResolver clientIpResolver,
             RefreshTokenService refreshTokenService,
             AuthCookieService authCookieService,
-            CsrfTokenRepository csrfTokenRepository
+            CsrfTokenRepository csrfTokenRepository,
+            AccessLogoutService accessLogoutService
     ) {
         this.authenticationManager = Objects.requireNonNull(authenticationManager);
         this.loginSessionTransactionService = Objects.requireNonNull(loginSessionTransactionService);
@@ -83,6 +88,7 @@ public class AuthService {
         this.refreshTokenService = Objects.requireNonNull(refreshTokenService);
         this.authCookieService = Objects.requireNonNull(authCookieService);
         this.csrfTokenRepository = Objects.requireNonNull(csrfTokenRepository);
+        this.accessLogoutService = Objects.requireNonNull(accessLogoutService);
     }
 
     /**
@@ -155,7 +161,13 @@ public class AuthService {
         // Check anonymous rate limit before touching credentials or DB.
         refreshRateLimitService.checkAllowed(clientIpResolver.resolve(request));
 
-        String rawRefreshToken = authCookieService.extractRefreshToken(request);
+        final String rawRefreshToken;
+        try {
+            rawRefreshToken = authCookieService.extractRefreshToken(request);
+        } catch (AmbiguousAuthCookieException exception) {
+            clearAuthCookies(response);
+            throw new InvalidRefreshTokenException("Ambiguous refresh cookie", exception);
+        }
         if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
             clearAuthCookies(response);
             throw new InvalidRefreshTokenException("Refresh token не найден");
@@ -185,30 +197,40 @@ public class AuthService {
     }
 
     /**
-     * Logout remains idempotent for absent, malformed and revoked tokens.
-     * Clear browser state even if revocation cannot be confirmed.
+     * Revoke each independently verified presented session. Normally both credentials
+     * identify one family; the second revocation is then an idempotent no-op.
+     * Keep credentials on infrastructure failure so the client can retry logout.
      */
-    public void logout(
-            HttpServletRequest request,
-            HttpServletResponse response
-    ) {
+    public void logout(HttpServletRequest request, HttpServletResponse response) {
         Objects.requireNonNull(request, "request не должен быть null");
         Objects.requireNonNull(response, "response не должен быть null");
-
         try {
             String rawRefreshToken = authCookieService.extractRefreshToken(request);
+            // Resolve ambiguity and verify access before any database write.
+            Optional<SafeAiUserPrincipal> access = accessLogoutService.verifiedPrincipal(
+                    request, authCookieService.extractAccessToken(request));
             if (rawRefreshToken != null && !rawRefreshToken.isBlank()) {
-                refreshTokenService.revokeFamilyAndReturnSubject(rawRefreshToken)
-                        .ifPresent(subject -> authEventService.logout(subject, request));
+                try {
+                    refreshTokenService.revokeFamilyAndReturnSubject(rawRefreshToken)
+                            .ifPresent(subject -> authEventService.logout(subject, request));
+                } catch (InvalidRefreshTokenException ignored) {
+                    // No refresh proof; independently verified access may still revoke its family.
+                }
             }
-        } catch (InvalidRefreshTokenException ignored) {
-            // Explicit idempotence for malformed/revoked credentials.
-        } catch (DataAccessException | TransactionException exception) {
+            access.flatMap(accessLogoutService::revoke)
+                    .ifPresent(subject -> authEventService.logout(subject, request));
+        } catch (AmbiguousAuthCookieException exception) {
+            clearLogoutCookies(request, response);
+            throw new InvalidRefreshTokenException("Ambiguous authentication credentials", exception);
+        } catch (DataAccessException | TransactionException | JwtException exception) {
             throw authServiceUnavailable(exception);
-        } finally {
-            clearAuthCookies(response);
-            csrfTokenRepository.saveToken(null, request, response);
         }
+        clearLogoutCookies(request, response);
+    }
+
+    private void clearLogoutCookies(HttpServletRequest request, HttpServletResponse response) {
+        clearAuthCookies(response);
+        csrfTokenRepository.saveToken(null, request, response);
     }
 
     @Transactional(readOnly = true)

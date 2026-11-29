@@ -16,6 +16,7 @@ import org.springframework.security.web.authentication.WebAuthenticationDetailsS
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 import ru.safeai.gateway.auth.service.AuthCookieService;
+import ru.safeai.gateway.auth.exception.AmbiguousAuthCookieException;
 
 import java.io.IOException;
 import java.util.Objects;
@@ -91,19 +92,26 @@ public final class AccessCookieAuthenticationFilter
                         .getContext()
                         .getAuthentication();
 
+        final String rawAccessToken;
+        try {
+            rawAccessToken = authCookieService.extractAccessToken(request);
+        } catch (AmbiguousAuthCookieException exception) {
+            securityContextHolderStrategy.clearContext();
+            authenticationEntryPoint.commence(request, response, exception);
+            return;
+        }
+
         /*
          * Authorization header имеет приоритет.
          * Если стандартный bearer-filter уже аутентифицировал
-         * запрос, access-cookie повторно не обрабатывается.
+         * запрос, одиночная access-cookie повторно не проверяется.
+         * Неоднозначные cookies отклонены до этого шага.
          */
         if (existingAuthentication != null
                 && existingAuthentication.isAuthenticated()) {
             filterChain.doFilter(request, response);
             return;
         }
-
-        String rawAccessToken =
-                authCookieService.extractAccessToken(request);
 
         if (rawAccessToken == null) {
             filterChain.doFilter(request, response);

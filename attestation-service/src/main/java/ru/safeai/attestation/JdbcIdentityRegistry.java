@@ -17,7 +17,8 @@ public final class JdbcIdentityRegistry implements IdentityBindingService.Regist
 
     @Override
     public Optional<IdentityBindingService.Pair> readPair(UUID owner, UUID approver) throws SQLException {
-        if (owner == null || approver == null || owner.equals(approver)) return Optional.empty();
+        if (owner == null || approver == null || owner.equals(approver)
+            || new UUID(0, 0).equals(owner) || new UUID(0, 0).equals(approver)) return Optional.empty();
         try (var connection = source.getConnection()) {
             if (!connection.getAutoCommit()) throw new SQLException("Fresh autocommit connection required");
             try (var statement = connection.prepareStatement("SELECT * FROM identity_binding.read_pair(?,?)")) {
@@ -41,7 +42,11 @@ public final class JdbcIdentityRegistry implements IdentityBindingService.Regist
                         else throw new SQLException("Unexpected registry row");
                     }
                     if (a == null || b == null) return Optional.empty();
-                    return Optional.of(new IdentityBindingService.Pair(a, b, epoch));
+                    try {
+                        return Optional.of(new IdentityBindingService.Pair(a, b, epoch));
+                    } catch (IllegalArgumentException invalid) {
+                        throw new SQLException("Invalid registry pair");
+                    }
                 }
             }
         }
@@ -50,9 +55,15 @@ public final class JdbcIdentityRegistry implements IdentityBindingService.Regist
     private static IdentityBindingService.Active active(ResultSet rows) throws SQLException {
         long revision = rows.getLong("enrolled_epoch");
         if (rows.wasNull()) throw new SQLException("Missing binding revision");
-        var ref = new IdentityBindingService.Reference(rows.getObject("binding_id", UUID.class),
-            rows.getString("issuer"), rows.getObject("subject", UUID.class).toString(), revision);
-        return new IdentityBindingService.Active(ref, rows.getObject("organization_id", UUID.class),
-            rows.getObject("user_id", UUID.class));
+        UUID subject = rows.getObject("subject", UUID.class);
+        if (subject == null) throw new SQLException("Missing binding subject");
+        try {
+            var ref = new IdentityBindingService.Reference(rows.getObject("binding_id", UUID.class),
+                rows.getString("issuer"), subject.toString(), revision);
+            return new IdentityBindingService.Active(ref, rows.getObject("organization_id", UUID.class),
+                rows.getObject("user_id", UUID.class));
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw new SQLException("Invalid registry binding");
+        }
     }
 }

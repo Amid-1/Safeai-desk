@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -32,6 +33,8 @@ public final class ClientIpResolver {
 
     private static final int MAX_FORWARDED_HOPS =
             32;
+
+    private static final int MAX_FORWARDED_HEADER_LENGTH = 4096;
 
     private static final Pattern IPV4_WITH_PORT =
             Pattern.compile(
@@ -92,9 +95,7 @@ public final class ClientIpResolver {
 
         ForwardedChainResult xff =
                 parseForwardedFor(
-                        request.getHeader(
-                                "X-Forwarded-For"
-                        )
+                        singleHeader(request, "X-Forwarded-For")
                 );
 
         if (xff.present()) {
@@ -123,9 +124,7 @@ public final class ClientIpResolver {
          */
         Optional<String> realIp =
                 normalizeIp(
-                        request.getHeader(
-                                "X-Real-IP"
-                        )
+                        singleHeader(request, "X-Real-IP")
                 );
 
         return realIp.orElse(
@@ -133,14 +132,27 @@ public final class ClientIpResolver {
         );
     }
 
+    /** Trusted Nginx overwrites forwarding fields. Multiple fields are invalid, not merged. */
+    private static @Nullable String singleHeader(HttpServletRequest request, String name) {
+        Enumeration<String> values = request.getHeaders(name);
+        if (values == null || !values.hasMoreElements()) {
+            return null;
+        }
+        String value = values.nextElement();
+        if (values.hasMoreElements() || value == null || value.length() > MAX_FORWARDED_HEADER_LENGTH) {
+            return ""; // present but invalid
+        }
+        return value;
+    }
+
     private ForwardedChainResult parseForwardedFor(
             @Nullable String rawHeader
     ) {
-        if (rawHeader == null
-                || rawHeader.isBlank()) {
-
-            return ForwardedChainResult
-                    .absent();
+        if (rawHeader == null) {
+            return ForwardedChainResult.absent();
+        }
+        if (rawHeader.isBlank() || rawHeader.length() > MAX_FORWARDED_HEADER_LENGTH) {
+            return ForwardedChainResult.invalid();
         }
 
         String[] rawHops =
@@ -365,7 +377,7 @@ public final class ClientIpResolver {
                     parts[index];
 
             if (part.isEmpty()
-                    || part.length() > 3) {
+                    || part.length() > 3 || (part.length() > 1 && part.charAt(0) == '0')) {
 
                 return Optional.empty();
             }
@@ -374,11 +386,7 @@ public final class ClientIpResolver {
                  charIndex < part.length();
                  charIndex++) {
 
-                if (!Character.isDigit(
-                        part.charAt(
-                                charIndex
-                        )
-                )) {
+                if (part.charAt(charIndex) < '0' || part.charAt(charIndex) > '9') {
                     return Optional.empty();
                 }
             }
@@ -506,7 +514,7 @@ public final class ClientIpResolver {
                         closingBracket + 2
                 );
 
-        if (rawPort.isEmpty()) {
+        if (!rawPort.matches("[0-9]{1,5}")) {
             return value;
         }
 

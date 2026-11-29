@@ -116,6 +116,7 @@ import static org.mockito.Mockito.when;
         RefreshReuseAuditService.class,
         RefreshSessionTransactionService.class,
         RefreshTokenService.class,
+        AccessSessionSecurityService.class,
         LoginSessionTransactionService.class,
         UserSecurityMutationTestService.class,
         UserSessionRevocationService.class,
@@ -193,6 +194,12 @@ class AuthPostgresConcurrencyIT {
 
     @MockitoBean
     private JwtService jwtService;
+
+    @MockitoBean
+    private AccessLogoutService accessLogoutService;
+
+    @Autowired
+    private AccessSessionSecurityService accessSessionSecurityService;
 
     @MockitoBean
     private AuthEventService authEventService;
@@ -290,6 +297,7 @@ class AuthPostgresConcurrencyIT {
                 .hasSize(1);
 
         assertThat(activeFamilyRows(familyId)).isZero();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), familyId)).isEmpty();
         assertThat(familyReasons(familyId))
                 .containsExactlyInAnyOrder(
                         RefreshTokenRevocationReason.ROTATED.name(),
@@ -373,6 +381,7 @@ class AuthPostgresConcurrencyIT {
          */
         assertThat(usableActiveFamilyRows(familyId))
                 .isZero();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), familyId)).isEmpty();
 
         assertThat(revokedFamilyReasons(familyId))
                 .contains(mutation.reason().name());
@@ -1513,4 +1522,40 @@ class AuthPostgresConcurrencyIT {
             Instant lastUsedAt
     ) {
     }
+    @Test
+    void liveFamilySurvivesRotationButNotAccessLogoutAndOtherDeviceRemainsLive() {
+        Seed seed = createSeed();
+        String first = createLoginRefreshToken(seed);
+        String second = createLoginRefreshToken(seed);
+        UUID family = familyIdForRawToken(first);
+        UUID other = familyIdForRawToken(second);
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), family)).isPresent();
+        assertThat(accessSessionSecurityService.getStatus(UUID.randomUUID(), family)).isEmpty();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), UUID.randomUUID())).isEmpty();
+        var rotated = refreshTokenService.rotate(first, request("rotation-keeps-session"));
+        assertThat(rotated.accessTokenSubject().sessionId()).isEqualTo(family);
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), family)).isPresent();
+        var principal = SafeAiUserPrincipal.accessTokenPrincipal(seed.userId(), seed.organizationId(),
+                0L, 0L, Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")), family);
+        assertThat(refreshTokenService.revokeAccessSessionAndReturnSubject(principal)).isPresent();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), family)).isEmpty();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), other)).isPresent();
+        assertThat(refreshTokenService.revokeAccessSessionAndReturnSubject(principal)).isEmpty();
+    }
+
+    @Test
+    void concurrentRotationAndVerifiedAccessLogoutCannotLeaveLiveSession() throws Exception {
+        Seed seed = createSeed();
+        String raw = createLoginRefreshToken(seed);
+        UUID family = familyIdForRawToken(raw);
+        var principal = SafeAiUserPrincipal.accessTokenPrincipal(seed.userId(), seed.organizationId(),
+                0L, 0L, Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")), family);
+        var result = race(() -> rotateAttempt(raw, "access-logout-race"),
+                () -> refreshTokenService.revokeAccessSessionAndReturnSubject(principal));
+        assertThat(result.first()).isInstanceOfAny(RefreshSucceeded.class, RefreshRejected.class);
+        assertThat(result.second()).isPresent();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), family)).isEmpty();
+        assertThat(activeFamilyRows(family)).isZero();
+    }
+
 }

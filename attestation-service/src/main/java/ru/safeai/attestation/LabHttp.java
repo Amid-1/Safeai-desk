@@ -11,11 +11,10 @@ final class LabHttp {
     private LabHttp() { }
 
     static byte[] exchange(String path, String body, String contentType, String token) throws Exception {
-        URI uri = URI.create(path);
-        if (!"http".equals(uri.getScheme()) || uri.getRawUserInfo() != null || uri.getRawQuery() != null
-            || uri.getFragment() != null || !"127.0.0.1".equals(uri.getHost())
-            || (uri.getPort() != 18881 && uri.getPort() != 18200)) {
-            throw new IllegalArgumentException("Only fixed loopback services allowed");
+        URI uri = reviewedEndpoint(path, body, contentType, token);
+        // URLConnection may consult global handlers. Never use ambient cookies or credentials.
+        if (java.net.CookieHandler.getDefault() != null || java.net.Authenticator.getDefault() != null) {
+            throw new IllegalStateException("Ambient HTTP credentials forbidden");
         }
         HttpURLConnection conn = (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
         try {
@@ -40,6 +39,27 @@ final class LabHttp {
                 return bytes;
             }
         } finally { conn.disconnect(); }
+    }
+
+    static URI reviewedEndpoint(String path, String body, String contentType, String token) {
+        String oidc = "http://127.0.0.1:18881/realms/safeai-erasure-lab/protocol/openid-connect";
+        String transit = "http://127.0.0.1:18200/v1/transit/sign/";
+        boolean valid;
+        if ((oidc + "/certs").equals(path)) {
+            valid = body == null && contentType == null && token == null;
+        } else if ((oidc + "/token").equals(path)) {
+            valid = body != null && "application/x-www-form-urlencoded".equals(contentType) && token == null;
+        } else if ((transit + "lab-identity").equals(path) || (transit + "lab-permit").equals(path)) {
+            valid = body != null && "application/json".equals(contentType) && token != null
+                && token.matches("[A-Za-z0-9._-]{8,1024}");
+        } else {
+            valid = false;
+        }
+        if (!valid || (body != null && (body.length() > 131072
+            || body.getBytes(StandardCharsets.UTF_8).length > 131072))) {
+            throw new IllegalArgumentException("Only fixed diagnostic HTTP requests allowed");
+        }
+        return URI.create(path);
     }
 
     static String form(Map<String,String> fields) {

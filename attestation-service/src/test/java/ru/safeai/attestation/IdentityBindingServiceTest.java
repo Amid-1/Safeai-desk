@@ -23,11 +23,16 @@ public final class IdentityBindingServiceTest {
     private static final Reference A = new Reference(id(10), LAB_ISSUER, id(11).toString(), 1);
     private static final Reference B = new Reference(id(12), LAB_ISSUER, id(13).toString(), 2);
     private static final Pair PAIR = new Pair(new Active(A,ORG,OWNER),new Active(B,ORG,APPROVER),2);
-    private static final Binding EXPECTED = binding(REVIEWER,APPROVER,7);
+    private static final Binding EXPECTED = binding(APPROVER);
     private static int count;
 
     private IdentityBindingServiceTest() { }
     public static void main(String[] args) {
+        if (runChecks() != 31) throw new AssertionError("Unexpected check count");
+    }
+
+    static int runChecks() {
+        count = 0;
         check("matching metadata only", () -> result(fixed(PAIR), fresh(7), A, B, 3, CLOCK) == Result.METADATA_MATCH_ONLY);
         check("unknown or revoked binding", () -> denied((a,b)->Optional.empty(), fresh(7),A,B,3,CLOCK));
         check("wrong organization", () -> denied(fixed(new Pair(new Active(A,id(90),OWNER),PAIR.approver(),2)),fresh(7),A,B,3,CLOCK));
@@ -61,15 +66,16 @@ public final class IdentityBindingServiceTest {
         check("wrong issuer rejected", () -> rejects(()->new Reference(id(10),LAB_ISSUER+"/",A.subject(),1)));
         check("noncanonical subject rejected", () -> rejects(()->new Reference(id(10),LAB_ISSUER,"1-1-1-1-1",1)));
         check("zero subject rejected", () -> rejects(()->new Reference(id(10),LAB_ISSUER,id(0).toString(),1)));
-        check("self approval rejected by existing contract", () -> rejects(()->binding(REVIEWER,OWNER,7)));
-        check("reviewer cannot approve execution", () -> rejects(()->binding(REVIEWER,REVIEWER,7)));
+        check("self approval rejected by existing contract", () -> rejects(()->binding(OWNER)));
+        check("reviewer cannot approve execution", () -> rejects(()->binding(REVIEWER)));
         check("non-loopback datasource refused", () -> rejects(()->new LocalDataSource("jdbc:postgresql://example.com:5432/safeai","x",new char[0])));
         check("untrusted URL options refused", () -> rejects(()->new LocalDataSource("jdbc:postgresql://127.0.0.1:5432/safeai?user=x","x",new char[0])));
         System.out.println("IDENTITY BINDING JAVA PASS: " + count + " tests; no evidence or permit issued");
+        return count;
     }
 
-    private static Binding binding(UUID reviewer, UUID approver, long epoch) {
-        return new Binding(REQUEST,ORG,OWNER,CHAT,reviewer,approver,1,2,3,4,5,6,7,8,epoch,9,DIGEST,DIGEST,id(21),id(22),id(23));
+    private static Binding binding(UUID approver) {
+        return new Binding(REQUEST,ORG,OWNER,CHAT,REVIEWER,approver,1,2,3,4,5,6,7,8,7,9,DIGEST,DIGEST,id(21),id(22),id(23));
     }
     private static Observation observation(long epoch, Instant observed, Instant expires) {
         return new Observation(REQUEST,ORG,APPROVER,id(24),1,expires,observed,OWNER,REVIEWER,CHAT,

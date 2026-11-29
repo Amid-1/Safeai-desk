@@ -88,12 +88,12 @@ public final class IdentityBindingService {
             var observed = authority.observe(expected.requestId(), expected.organizationId(),
                 expected.executionApproverId());
             Instant checked = clock.instant();
-            if (!inWindow(start, checked) || observed.isEmpty()
+            if (outsideWindow(start, checked) || observed.isEmpty()
                 || !observed.get().matches(expected, holdRevision, checked)) return Result.DENIED;
             // Detect revocation/rebinding or any other registry revision during authority lookup.
             var second = registry.readPair(owner.bindingId(), approver.bindingId());
             Instant end = clock.instant();
-            if (!inWindow(start, end) || end.isBefore(checked) || !first.equals(second)
+            if (outsideWindow(start, end) || end.isBefore(checked) || !first.equals(second)
                 || !observed.get().matches(expected, holdRevision, end)) return Result.DENIED;
             return Result.METADATA_MATCH_ONLY;
         } catch (SQLException | RuntimeException failure) {
@@ -110,8 +110,8 @@ public final class IdentityBindingService {
             && pair.approver().userId().equals(b.executionApproverId());
     }
 
-    private static boolean inWindow(Instant start, Instant now) {
-        return !now.isBefore(start) && now.isBefore(start.plus(MAX_CHECK));
+    private static boolean outsideWindow(Instant start, Instant now) {
+        return now.isBefore(start) || !now.isBefore(start.plus(MAX_CHECK));
     }
 
     private static void requireId(UUID id) {
