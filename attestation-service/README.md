@@ -944,6 +944,23 @@ and Update Folders for All Projects и проверить регистрацию
 | Module SDK / language level | JDK 21 / Java 21. |
 | Python Facet | Существующий Python SDK, отдельно от Java SDK. |
 
+Для Java-сборки и запуска тестов рекомендуется Maven Runner: включить
+`Delegate IDE build/run actions to Maven` в настройках Build Tools → Maven → Runner.
+Это позволяет выполнять `generate-sources` перед компиляцией. Встроенный Rebuild
+IDEA может не выполнить Antrun и не зарегистрировать generated source root.
+После `clean` или изменения исходных контрактов снова выполнить `generate-sources`,
+если используется встроенный компилятор IDEA. Не запускать параллельно сборки,
+которые очищают один и тот же `target/`.
+
+Проверка из корня репозитория (последовательно, JDK 21):
+
+```bash
+bash attestation-service/maven.sh clean test
+# Полная приёмка вместо отдельного test:
+bash attestation-service/maven.sh clean verify
+```
+
+Для `verify` нужен Docker: PostgreSQL regression и проверка упаковки обязательны.
 Если не разрешаются `Binding`, `Envelope` или `Observation`, сначала проверить
 наличие файлов и Maven-компиляцию; не менять импорты из-за индексации IDEA.
 Красный цвет имени файла в Project View также может означать untracked Git-файл,
