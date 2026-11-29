@@ -180,7 +180,9 @@ public final class ChatExecutionPermitVerifier {
             if (key == null || key.revoked() || !key.keyId().equals(proof.keyId())
                 || isOutsideValidityWindow(proof.issuedAt(), proof.expiresAt(), now)
                 || proof.issuedAt().isBefore(key.validFrom()) || proof.expiresAt().isAfter(key.validUntil())
-                || envelope.issuedAt().isBefore(proof.issuedAt())
+                || (proof.purpose() == Purpose.PERMIT
+                    ? proof.issuedAt().isBefore(envelope.issuedAt())
+                    : envelope.issuedAt().isBefore(proof.issuedAt()))
                 || envelope.expiresAt().isAfter(proof.expiresAt())) return false;
             try {
                 Signature verifier = Signature.getInstance("Ed25519");

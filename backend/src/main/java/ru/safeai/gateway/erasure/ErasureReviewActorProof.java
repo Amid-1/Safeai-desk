@@ -18,7 +18,7 @@ import java.util.UUID;
  * Binds the authenticated application principal to one PostgreSQL transaction,
  * case, action, version and idempotency key. The database independently verifies
  * HMAC using a key stored outside the safeai_app role's privileges.
- *
+ * <p>
  * Never log the key or signature. Configuring only one side must fail closed.
  */
 @Component

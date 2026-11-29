@@ -95,8 +95,12 @@ class ChatExecutionTrustStoreTest {
             old.validFrom(), old.validUntil(), false));
         Snapshot rotated = f.revision(2, changed);
         SignedSnapshot signed = signSnapshot(rotated, f.root);
+        assertEquals(Result.VERIFIED_ENVELOPE_ONLY, f.verify(f.signed, f.pin));
         assertEquals(Result.DENIED, f.verify(signed, pin(rotated)));
         assertEquals(Result.DENIED, f.verify(f.signed, pin(rotated)));
+        // A new key id and a valid signature made with the OLD key still cannot pass.
+        assertEquals(Result.DENIED,
+            f.store.verify(signed, pin(rotated), f.envelope, f.proofs(changed), f.binding));
         f.signers.put(old.purpose(), replacement);
         assertEquals(Result.VERIFIED_ENVELOPE_ONLY,
             f.store.verify(signed, pin(rotated), f.envelope, f.proofs(changed), f.binding));
@@ -181,6 +185,54 @@ class ChatExecutionTrustStoreTest {
         assertEquals(Result.DENIED, f.store.verify(f.signed, f.pin, f.envelope, altered, f.binding));
     }
 
+    @Test
+    void deniesCorrectlySignedPermitBeforeEnvelopeEvenByOneNanosecond() throws Exception {
+        var f = new Fixture();
+        assertEquals(Result.VERIFIED_ENVELOPE_ONLY, f.verify(f.signed, f.pin));
+        assertEquals(Result.DENIED, f.verifyWithWindow(Purpose.PERMIT,
+            f.envelope.issuedAt().minusNanos(1), f.envelope.expiresAt()));
+    }
+
+    @Test
+    void acceptsPermitAtEnvelopeStartAndAtCurrentTime() throws Exception {
+        var f = new Fixture();
+        for (Instant issued : List.of(f.envelope.issuedAt(), NOW)) {
+            assertEquals(Result.VERIFIED_ENVELOPE_ONLY,
+                f.verifyWithWindow(Purpose.PERMIT, issued, f.envelope.expiresAt()));
+        }
+    }
+
+    @Test
+    void deniesCorrectlySignedFuturePermit() throws Exception {
+        var f = new Fixture();
+        assertEquals(Result.VERIFIED_ENVELOPE_ONLY, f.verify(f.signed, f.pin));
+        assertEquals(Result.DENIED, f.verifyWithWindow(Purpose.PERMIT,
+            NOW.plusNanos(1), f.envelope.expiresAt()));
+    }
+
+    @Test
+    void deniesCorrectlySignedPreProofAfterEnvelopeEvenByOneNanosecond() throws Exception {
+        var f = new Fixture();
+        assertEquals(Result.VERIFIED_ENVELOPE_ONLY, f.verify(f.signed, f.pin));
+        for (Purpose purpose : List.of(Purpose.IDENTITY, Purpose.MANIFEST, Purpose.INDEPENDENT_DECISION)) {
+            assertEquals(Result.DENIED, f.verifyWithWindow(purpose,
+                f.envelope.issuedAt().plusNanos(1), f.envelope.expiresAt()), purpose.name());
+            assertEquals(Result.VERIFIED_ENVELOPE_ONLY, f.verifyWithWindow(purpose,
+                f.envelope.issuedAt(), f.envelope.expiresAt()), purpose.name());
+        }
+    }
+
+    @Test
+    void deniesCorrectlySignedProofThatExpiresBeforeEnvelope() throws Exception {
+        var f = new Fixture();
+        assertEquals(Result.VERIFIED_ENVELOPE_ONLY, f.verify(f.signed, f.pin));
+        for (Purpose purpose : Purpose.values()) {
+            Instant issued = purpose == Purpose.PERMIT ? NOW : f.envelope.issuedAt();
+            assertEquals(Result.DENIED, f.verifyWithWindow(purpose,
+                issued, f.envelope.expiresAt().minusNanos(1)), purpose.name());
+        }
+    }
+
     private static final class Fixture {
         final UUID id = UUID.randomUUID();
         final KeyPair root = keyPair();
@@ -221,14 +273,33 @@ class ChatExecutionTrustStoreTest {
             var result = new ArrayList<Proof>();
             for (KeyEntry key : keys) {
                 UUID nonce = UUID.randomUUID();
-                Instant issued = NOW.minusSeconds(10);
-                Instant expires = NOW.plusSeconds(120);
-                byte[] bytes = ChatExecutionPermitVerifier.signingBytes(envelope, key.purpose(),
-                    key.keyId(), nonce, issued, expires);
-                result.add(new Proof(key.purpose(), key.keyId(), nonce, issued, expires,
-                    sign(bytes, signers.get(key.purpose()))));
+                Instant issued = key.purpose() == Purpose.PERMIT ? NOW : NOW.minusSeconds(10);
+                Instant expires = key.purpose() == Purpose.PERMIT
+                    ? envelope.expiresAt() : NOW.plusSeconds(120);
+                result.add(signedProof(key, nonce, issued, expires));
             }
             return result;
+        }
+
+        Proof signedProof(KeyEntry key, UUID nonce, Instant issued, Instant expires) throws Exception {
+            byte[] bytes = ChatExecutionPermitVerifier.signingBytes(envelope, key.purpose(),
+                key.keyId(), nonce, issued, expires);
+            return new Proof(key.purpose(), key.keyId(), nonce, issued, expires,
+                sign(bytes, signers.get(key.purpose())));
+        }
+
+        Result verifyWithWindow(Purpose purpose, Instant issued, Instant expires) throws Exception {
+            var changed = new ArrayList<Proof>();
+            for (Proof proof : proofs) {
+                if (proof.purpose() == purpose) {
+                    KeyEntry key = entries.stream().filter(entry -> entry.purpose() == purpose)
+                        .findFirst().orElseThrow();
+                    changed.add(signedProof(key, proof.nonce(), issued, expires));
+                } else {
+                    changed.add(proof);
+                }
+            }
+            return store.verify(signed, pin, envelope, changed, binding);
         }
 
         Result verify(SignedSnapshot signedSnapshot, ExternalPin externalPin) {

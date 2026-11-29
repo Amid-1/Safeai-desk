@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -96,11 +97,21 @@ final class ChatExecutionSourceEvidence {
         this.gate = new ChatExecutionIndependentEvidence(clock, trustStore);
     }
 
+    /** Internal observation only. This record is never a client DTO or execution credential. */
+    record VerifiedSource(Query query, Response response) { }
+
     /** The source must attest the exact current grant, live actor state, global epochs and hold revision. */
     Outcome verify(Candidate candidate, SignedSnapshot snapshot, ExternalPin pin, List<Proof> proofs,
                    Source source, Supplier<ChatExecutionInventoryReader.Observation> currentInventory) {
+        return verifyFresh(candidate, snapshot, pin, proofs, source, currentInventory).isPresent()
+            ? Outcome.PRE_ISSUER_EVIDENCE_ONLY : Outcome.DENIED;
+    }
+
+    Optional<VerifiedSource> verifyFresh(Candidate candidate, SignedSnapshot snapshot, ExternalPin pin,
+                                         List<Proof> proofs, Source source,
+                                         Supplier<ChatExecutionInventoryReader.Observation> currentInventory) {
         if (candidate == null || snapshot == null || pin == null || proofs == null
-            || source == null || currentInventory == null) return Outcome.DENIED;
+            || source == null || currentInventory == null) return Optional.empty();
         try {
             proofs = List.copyOf(proofs);
             var envelope = candidate.envelope();
@@ -109,19 +120,29 @@ final class ChatExecutionSourceEvidence {
             if (envelope.expiresAt().isBefore(deadline)) deadline = envelope.expiresAt();
             Query query = new Query(candidate, pin, UUID.randomUUID(), now, deadline);
             Response response = source.fetch(query);
-            if (response == null || !fresh(query) || !validResponse(query, response, snapshot)) {
-                return Outcome.DENIED;
-            }
-            var binding = envelope.binding();
-            // The signed positive assertion is the only source of executionGrant=true here.
-            var authority = new AuthorityObservation(binding.organizationId(), binding.executionApproverId(),
-                binding.approverTokenVersion(), binding.organizationAuthVersion(), binding.authorityEpoch(),
-                binding.allHoldsEpoch(), true);
-            Outcome outcome = gate.verify(candidate, currentInventory.get(), authority, snapshot, pin, proofs);
-            return fresh(query) ? outcome : Outcome.DENIED;
+            var verified = new VerifiedSource(query, response);
+            return recheck(verified, snapshot, pin, proofs, currentInventory)
+                ? Optional.of(verified) : Optional.empty();
         } catch (RuntimeException failure) {
-            // Unknown source, malformed data, inventory failure or expired challenge: never approve.
-            return Outcome.DENIED;
+            return Optional.empty();
+        }
+    }
+
+    /** Recheck the exact signed response and a new inventory, within the original query window. */
+    boolean recheck(VerifiedSource verified, SignedSnapshot snapshot, ExternalPin pin, List<Proof> proofs,
+                    Supplier<ChatExecutionInventoryReader.Observation> inventory) {
+        try {
+            Query q = verified.query();
+            Response response = verified.response();
+            if (!q.pin().equals(pin) || response == null || !fresh(q)
+                || !validResponse(q, response, snapshot)) return false;
+            var b = q.candidate().envelope().binding();
+            var authority = new AuthorityObservation(b.organizationId(), b.executionApproverId(),
+                b.approverTokenVersion(), b.organizationAuthVersion(), b.authorityEpoch(), b.allHoldsEpoch(), true);
+            return gate.verify(q.candidate(), inventory.get(), authority, snapshot, pin, proofs)
+                == Outcome.PRE_ISSUER_EVIDENCE_ONLY && fresh(q) && validResponse(q, response, snapshot);
+        } catch (RuntimeException failure) {
+            return false;
         }
     }
 

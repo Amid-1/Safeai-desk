@@ -45,7 +45,7 @@ public class ErasureWorkspaceController {
     @GetMapping("/api/admin/erasure/registry/{requestId}")
     @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
     public ErasureWorkspaceReads.RegistryDetail registryDetail(@AuthenticationPrincipal SafeAiUserPrincipal actor,
-            @PathVariable("requestId") UUID requestId) {
+            @PathVariable UUID requestId) {
         return reads.registryDetail(actor, requestId);
     }
 

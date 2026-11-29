@@ -74,7 +74,7 @@ public class ErasureReviewController {
     }
 
     static long version(String tag) {
-        if (tag == null || !tag.matches("\\\"(0|[1-9][0-9]{0,17})\\\""))
+        if (tag == null || !tag.matches("\"(0|[1-9][0-9]{0,17})\""))
             throw new BadRequestException("Неверный If-Match.");
         try {
             return Long.parseLong(tag.substring(1,tag.length()-1));

@@ -8,6 +8,7 @@ import io.minio.SetBucketVersioningArgs;
 import io.minio.messages.Item;
 import io.minio.messages.VersioningConfiguration;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
@@ -17,6 +18,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
@@ -70,6 +72,9 @@ class KnowledgeBaseDeletionRealJvmCrashIntegrationTest
             .withEnv("MINIO_ROOT_PASSWORD", SECRET_KEY)
             .withCommand("server", "/data", "--console-address", ":9001")
             .withExposedPorts(9000)
+            .withLogConsumer(new Slf4jLogConsumer(
+                    LoggerFactory.getLogger(KnowledgeBaseDeletionRealJvmCrashIntegrationTest.class))
+                    .withPrefix("crash-test-s3"))
             .waitingFor(Wait.forHttp("/minio/health/live")
                     .forPort(9000).forStatusCode(200));
 
@@ -157,7 +162,8 @@ class KnowledgeBaseDeletionRealJvmCrashIntegrationTest
 
                 Process crashed = startProcess(
                         "crash", endpoint, bucket, key, nonce, childOperation, accepted.operationId());
-                try (ExecutorService outputReader = Executors.newSingleThreadExecutor()) {
+                ExecutorService outputReader = Executors.newSingleThreadExecutor();
+                try {
                     Future<String> purged = outputReader.submit(
                             () -> waitForPurgeMarker(crashed, nonce));
                     assertThat(purged.get(45, TimeUnit.SECONDS))
@@ -186,12 +192,9 @@ class KnowledgeBaseDeletionRealJvmCrashIntegrationTest
                     assertThat(count("SELECT count(*) FROM knowledge_document_erasure_objects_v81 "
                             + "WHERE operation_id=?", childOperation)).isEqualTo(1);
                 } finally {
-                    if (crashed.isAlive()) {
-                        crashed.destroyForcibly();
-                        crashed.waitFor(15, TimeUnit.SECONDS);
-                    }
-                    // Closing the Java 21 ExecutorService waits for its reader task
-                    // after the child JVM has been terminated above.
+                    // Kill before waiting for the reader: ExecutorService.close() can
+                    // otherwise wait forever for a child blocked on its purge latch.
+                    stopProcessAndReader(crashed, outputReader);
                 }
 
                 // A real five-minute lease will eventually expire. Advance only
@@ -204,18 +207,17 @@ class KnowledgeBaseDeletionRealJvmCrashIntegrationTest
                         """, childOperation);
                 Process restarted = startProcess(
                         "recover", endpoint, bucket, key, nonce, childOperation, accepted.operationId());
+                ExecutorService recoveryReader = Executors.newSingleThreadExecutor();
                 try {
+                    // Drain stdout concurrently so a full OS pipe cannot block recovery.
+                    Future<String> recovery = recoveryReader.submit(
+                            () -> waitForRecoveryMarker(restarted, nonce));
                     assertThat(restarted.waitFor(45, TimeUnit.SECONDS))
                             .as("Second JVM must terminate after recovery").isTrue();
-                    String output = new String(restarted.getInputStream().readAllBytes(),
-                            StandardCharsets.UTF_8);
+                    String output = recovery.get(5, TimeUnit.SECONDS);
                     assertThat(restarted.exitValue()).as(output).isZero();
-                    assertThat(output).contains("SAFEAI_TEST_RECOVERED " + nonce);
                 } finally {
-                    if (restarted.isAlive()) {
-                        restarted.destroyForcibly();
-                        restarted.waitFor(15, TimeUnit.SECONDS);
-                    }
+                    stopProcessAndReader(restarted, recoveryReader);
                 }
                 assertThat(childState(childOperation)).isEqualTo("DELETED");
                 assertThat(baseState(accepted.operationId())).isEqualTo("DELETED");
@@ -294,6 +296,40 @@ class KnowledgeBaseDeletionRealJvmCrashIntegrationTest
         }
         throw new IllegalStateException("Child JVM terminated before verified S3 purge. Output:\n"
                 + output);
+    }
+
+    private static void stopProcessAndReader(Process process, ExecutorService reader)
+            throws InterruptedException {
+        try {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                assertThat(process.waitFor(15, TimeUnit.SECONDS))
+                        .as("Test JVM must terminate during cleanup").isTrue();
+            }
+        } finally {
+            reader.shutdownNow();
+            assertThat(reader.awaitTermination(5, TimeUnit.SECONDS))
+                    .as("Child output reader must terminate").isTrue();
+        }
+    }
+
+    private static String waitForRecoveryMarker(Process process, UUID nonce) throws IOException {
+        String expected = "SAFEAI_TEST_RECOVERED " + nonce;
+        StringBuilder output = new StringBuilder();
+        int markers = 0;
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.equals(expected)) markers++;
+                if (output.length() < 12_000) {
+                    output.append(line, 0, Math.min(line.length(), 12_000 - output.length()));
+                    output.append('\n');
+                }
+            }
+        }
+        assertThat(markers).as("Exactly one recovery marker required; output: %s", output).isEqualTo(1);
+        return output.toString();
     }
 
     private String childState(UUID id) {
