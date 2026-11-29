@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Fail closed on packaging drift; no network, secrets, or database operations."""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+PACKAGE = 'ru/safeai/attestation/'
+CONTRACTS = 'ru/safeai/gateway/erasure/'
+NAMES = ('ChatExecutionPermitVerifier', 'ChatExecutionAuthorityReader')
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--java', default='java')
+    args = parser.parse_args()
+    target = HERE / 'target'
+    for contract_name in NAMES:
+        rel = Path(CONTRACTS) / (contract_name + '.java')
+        source = HERE.parent / 'backend/src/main/java' / rel
+        copied = target / 'generated-sources/contracts' / rel
+        require(source.read_bytes() == copied.read_bytes(), 'Backend contract drift: ' + contract_name)
+    jar = target / 'safeai-attestation-lab.jar'
+    libraries = sorted(p.name for p in (target / 'lib').glob('*.jar'))
+    require('postgresql-42.7.15.jar' in libraries, 'Reviewed JDBC driver missing')
+    require(all(re.fullmatch(r'(postgresql-42\.7\.15|checker-qual-[0-9.]+)\.jar', n)
+                for n in libraries), 'Unexpected runtime dependency: ' + str(libraries))
+    with zipfile.ZipFile(jar) as archive:
+        entries = archive.namelist()
+        require(len(entries) == len(set(entries)), 'Duplicate jar entry')
+        for contract_name in NAMES:
+            require(CONTRACTS + contract_name + '.class' in entries, 'Missing contract: ' + contract_name)
+        require(PACKAGE + 'AttestationLabMain.class' in entries, 'Missing entry point')
+        require(all(n.startswith(PACKAGE) or any(
+            n == CONTRACTS + c + '.class' or n.startswith(CONTRACTS + c + '$') for c in NAMES)
+            for n in entries if n.endswith('.class')), 'Unexpected executable class')
+        require(not any('Test' in n.rsplit('/', 1)[-1] for n in entries if n.endswith('.class')),
+                'Test class leaked into runtime')
+        manifest = archive.read('META-INF/MANIFEST.MF').decode('utf-8').replace('\r\n ', '')
+        require('Main-Class: ru.safeai.attestation.AttestationLabMain' in manifest, 'Wrong entry point')
+        require('lib/postgresql-42.7.15.jar' in manifest, 'Missing driver manifest classpath')
+    for argv, exit_code, marker in [(['--help'], 0, 'no evidence or permit'),
+                                    (['production'], 2, 'DENIED:')]:
+        result = subprocess.run([args.java, '-jar', str(jar), *argv], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=15)
+        require(result.returncode == exit_code and marker in result.stdout + result.stderr,
+                'Unexpected CLI behavior: ' + str(argv))
+    print('ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI')
+
+
+if __name__ == '__main__':
+    main()

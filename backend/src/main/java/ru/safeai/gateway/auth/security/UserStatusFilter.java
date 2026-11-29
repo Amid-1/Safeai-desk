@@ -16,7 +16,8 @@ import ru.safeai.gateway.common.exception.ApiErrorCode;
 import ru.safeai.gateway.common.exception.ApiErrorResponseWriter;
 import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
 import ru.safeai.gateway.user.service.UserSecurityStatus;
-import ru.safeai.gateway.user.service.UserStatusCacheService;
+import ru.safeai.gateway.auth.service.AccessSessionSecurityService;
+import java.util.UUID;
 
 import java.io.IOException;
 import java.util.Optional;
@@ -29,8 +30,8 @@ public final class UserStatusFilter
 
     private static final String BEARER_PREFIX = "Bearer ";
 
-    private final UserStatusCacheService
-            userStatusCacheService;
+    private final AccessSessionSecurityService
+            accessSessionSecurityService;
 
     private final ApiErrorResponseWriter
             errorWriter;
@@ -59,11 +60,17 @@ public final class UserStatusFilter
             return;
         }
 
+        UUID sessionId = principal.getSessionId();
+        if (sessionId == null) {
+            rejectToken(request, response);
+            return;
+        }
+
         try {
             Optional<UserSecurityStatus> optionalStatus =
-                    userStatusCacheService
+                    accessSessionSecurityService
                             .getStatus(
-                                    principal.getId()
+                                    principal.getId(), sessionId
                             );
 
             boolean valid =

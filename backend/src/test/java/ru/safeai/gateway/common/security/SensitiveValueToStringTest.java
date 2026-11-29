@@ -18,6 +18,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class SensitiveValueToStringTest {
 
+    private static final UUID SESSION_ID = UUID.fromString("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+
     private static final String PUBLIC_KEY =
             "-----BEGIN PUBLIC KEY-----PUBLIC-MATERIAL";
     private static final String PRIVATE_KEY =
@@ -71,7 +73,7 @@ class SensitiveValueToStringTest {
                 organizationId,
                 0L,
                 0L,
-                Set.of("ADMIN")
+                Set.of("ADMIN"), SESSION_ID
         );
         CurrentUserResponse currentUser = new CurrentUserResponse(
                 userId,
@@ -93,9 +95,11 @@ class SensitiveValueToStringTest {
                         REFRESH_TOKEN,
                         Duration.ofDays(1)
                 );
+        UUID refreshId = UUID.randomUUID();
+        UUID familyId = SESSION_ID;
         RefreshTokenService.CreatedRefreshToken created =
                 new RefreshTokenService.CreatedRefreshToken(
-                        UUID.randomUUID(),
+                        refreshId, familyId,
                         REFRESH_TOKEN,
                         Duration.ofDays(1)
                 );
@@ -107,15 +111,29 @@ class SensitiveValueToStringTest {
         assertRedacted(createUser, EMAIL, PASSWORD, FULL_NAME);
         assertRedacted(reset, PASSWORD);
         assertRedacted(loginSession, EMAIL, FULL_NAME, REFRESH_TOKEN);
-        assertRedacted(rotation, REFRESH_TOKEN);
-        assertRedacted(created, REFRESH_TOKEN);
+        assertRedacted(subject, userId.toString(), organizationId.toString(), SESSION_ID.toString());
+        assertRedacted(rotation, REFRESH_TOKEN, userId.toString(), organizationId.toString(), SESSION_ID.toString());
+        assertRedacted(created, REFRESH_TOKEN, refreshId.toString(), familyId.toString());
+        assertRedacted(loginSession, SESSION_ID.toString());
+
+        // Redaction must not erase the actual credential or change the record API.
+        assertThat(rotation.rawRefreshToken()).isEqualTo(REFRESH_TOKEN);
+        assertThat(created.rawToken()).isEqualTo(REFRESH_TOKEN);
+        assertThat(created.familyId()).isEqualTo(familyId);
+        assertThat(rotation.accessTokenSubject().sessionId()).isEqualTo(SESSION_ID);
     }
 
     private static void assertRedacted(
             Object value,
             String... forbiddenValues
     ) {
-        assertThat(value.toString()).contains("<redacted");
-        assertThat(value.toString()).doesNotContain(forbiddenValues);
+        String rendered = value.toString();
+        String type = value.getClass().getSimpleName();
+        assertThat(rendered.contains("<redacted"))
+                .as("%s must use explicit redaction", type).isTrue();
+        for (String forbidden : forbiddenValues) {
+            assertThat(rendered.contains(forbidden))
+                    .as("%s must not expose sensitive data", type).isFalse();
+        }
     }
 }

@@ -652,6 +652,7 @@ class JwtBearerSecurityIntegrationTest {
 
         JwtClaimsSet.Builder claimsBuilder =
                 JwtClaimsSet.builder()
+                        .claim("sid", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
                         .issuer(
                                 claims.issuer()
                         )

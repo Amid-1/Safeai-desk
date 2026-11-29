@@ -16,6 +16,7 @@ import ru.safeai.gateway.auth.exception.InvalidRefreshTokenException;
 import ru.safeai.gateway.auth.exception.RefreshTokenReuseDetectedException;
 import ru.safeai.gateway.common.security.AccessTokenSubject;
 import ru.safeai.gateway.common.security.ClientIpResolver;
+import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
 import ru.safeai.gateway.user.entity.UserEntity;
 import ru.safeai.gateway.user.mapper.UserRoleMapper;
 import ru.safeai.gateway.user.repository.UserRepository;
@@ -105,7 +106,8 @@ public class RefreshTokenService {
         @Override
         public @NonNull String toString() {
             return "RefreshTokenRotationResult["
-                    + "accessTokenSubject=<redacted>, rawRefreshToken=<redacted>, refreshCookieMaxAge="
+                    + "accessTokenSubject=<redacted>, "
+                    + "rawRefreshToken=<redacted>, refreshCookieMaxAge="
                     + refreshCookieMaxAge
                     + "]";
         }
@@ -113,6 +115,7 @@ public class RefreshTokenService {
 
     public record CreatedRefreshToken(
             UUID id,
+            UUID familyId,
             String rawToken,
             Duration cookieMaxAge
     ) {
@@ -122,6 +125,7 @@ public class RefreshTokenService {
                     "id не должен быть null"
             );
 
+            Objects.requireNonNull(familyId, "familyId не должен быть null");
             validateTokenResult(
                     rawToken,
                     "rawToken",
@@ -132,7 +136,8 @@ public class RefreshTokenService {
         @Override
         public @NonNull String toString() {
             return "CreatedRefreshToken["
-                    + "id=" + id + ", rawToken=<redacted>, cookieMaxAge="
+                    + "id=<redacted>, familyId=<redacted>, "
+                    + "rawToken=<redacted>, cookieMaxAge="
                     + cookieMaxAge
                     + "]";
         }
@@ -353,7 +358,7 @@ public class RefreshTokenService {
 
         return new RefreshTokenRotationResult(
                 toAccessTokenSubject(
-                        user
+                        user, familyId
                 ),
                 replacement.rawToken(),
                 replacement.cookieMaxAge()
@@ -414,6 +419,31 @@ public class RefreshTokenService {
         return Optional.of(
                 subject
         );
+    }
+
+    /** Called only with a verified access JWT; same lock order as refresh and logout. */
+    @Transactional
+    public Optional<LogoutAuditSubject> revokeAccessSessionAndReturnSubject(SafeAiUserPrincipal principal) {
+        UUID sessionId = principal.getSessionId();
+        if (sessionId == null || userRepository.lockOrganizationForAuthentication(
+                principal.getOrganizationId()).isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<UserEntity> current = userRepository.findByIdForSecurityUpdate(principal.getId());
+        if (current.isEmpty()) {
+            return Optional.empty();
+        }
+        UserEntity user = current.get();
+        if (!principal.getOrganizationId().equals(user.getOrganization().getId())
+                || principal.getTokenVersion() != user.getTokenVersion()
+                || principal.getOrganizationAuthVersion() != user.getOrganization().getAuthVersion()) {
+            return Optional.empty();
+        }
+        int affected = refreshTokenRepository.terminateActiveSession(
+                user.getId(), sessionId, principal.getTokenVersion(),
+                principal.getOrganizationAuthVersion(), clock.instant(), RefreshTokenRevocationReason.LOGOUT);
+        return affected == 0 ? Optional.empty() : Optional.of(new LogoutAuditSubject(
+                user.getId(), user.getOrganization().getId(), canonicalEmail(user.getEmail())));
     }
 
     private record LockedRefreshToken(RefreshTokenEntity token, UserEntity user) {
@@ -664,7 +694,7 @@ public class RefreshTokenService {
         );
 
         return new CreatedRefreshToken(
-                tokenId,
+                tokenId, tokenFamilyId,
                 rawToken,
                 cookieMaxAge(
                         now,
@@ -674,7 +704,7 @@ public class RefreshTokenService {
     }
 
     private AccessTokenSubject toAccessTokenSubject(
-            UserEntity user
+            UserEntity user, UUID familyId
     ) {
         return new AccessTokenSubject(
                 user.getId(),
@@ -685,7 +715,7 @@ public class RefreshTokenService {
                         .getAuthVersion(),
                 UserRoleMapper.toRoleNames(
                         user
-                )
+                ), familyId
         );
     }
 

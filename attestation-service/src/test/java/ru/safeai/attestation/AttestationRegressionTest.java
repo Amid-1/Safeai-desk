@@ -1,0 +1,32 @@
+package ru.safeai.attestation;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** Executes all existing checks under JUnit without replacing the independent runner. */
+class AttestationRegressionTest {
+    @Test
+    void identityBinding() {
+        assertEquals(31, IdentityBindingServiceTest.runChecks());
+    }
+
+    @Test
+    void stepUp() throws Exception {
+        assertEquals(36, StepUpLabTest.runChecks());
+    }
+
+    @Test
+    void candidateHandoff() throws Exception {
+        assertEquals(31, LabCandidateHandoffTest.runChecks());
+    }
+
+    @Test
+    void persistentIntent() throws Exception {
+        assertEquals(27, LabPersistentIntentTest.runChecks());
+    }
+    @Test
+    void securityHardening() throws Exception {
+        assertEquals(82, AttestationHardeningChecks.runChecks());
+    }
+}

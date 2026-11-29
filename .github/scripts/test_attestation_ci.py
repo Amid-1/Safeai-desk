@@ -1,0 +1,200 @@
+# SafeAI-Desk/.github/scripts/test_attestation_ci.py
+"""Negative tests for independent report and migration gates."""
+import importlib.util
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+reports = load('attestation_reports', 'check-attestation-reports.py')
+flyway = load('attestation_migrations', 'check-flyway-migrations.py')
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.xml = self.root / 'jacoco.xml'
+        self.surefire = self.root / 'TEST-suite.xml'
+        self.sources = self.root / 'sources'
+        self.sources.mkdir()
+        self.junit = ET.Element('testsuite', tests='5', failures='0', errors='0', skipped='0')
+        for name, (message, _) in reports.JAVA.items():
+            case = ET.SubElement(self.junit, 'testcase', name=name, classname=reports.CLASS)
+            ET.SubElement(case, 'system-out').text = message
+        self.jacoco = ET.Element('report')
+        self.pkg = ET.SubElement(self.jacoco, 'package', name=reports.PACKAGE)
+        contract = ET.SubElement(self.jacoco, 'package', name=reports.CONTRACTS)
+        for name in ('ChatExecutionAuthorityReader.java', 'ChatExecutionPermitVerifier.java'):
+            ET.SubElement(contract, 'sourcefile', name=name)
+        for i in range(16):
+            name = f'Class{i}.java'
+            (self.sources / name).write_text('// fixture')
+            src = ET.SubElement(self.pkg, 'sourcefile', name=name)
+            if i == 0:
+                for kind, (covered, total) in reports.BASELINE.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
+        for kind, (covered, total) in reports.BASELINE.items():
+            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
+        self.java = '\n'.join(m for m, _ in reports.JAVA.values())
+        sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
+        self.psql = sql + '\nATTESTATION MIGRATION PASS: 9 checks; transactional psql, no network'
+        self.maven = sql + '\nATTESTATION MIGRATION PASS: 19 checks; real Flyway\n' \
+            'ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI\n[INFO] BUILD SUCCESS'
+
+    def junit_check(self):
+        ET.ElementTree(self.junit).write(self.surefire)
+        reports.check_junit(self.root)
+
+    def cov_check(self):
+        ET.ElementTree(self.jacoco).write(self.xml)
+        return reports.coverage(self.xml, self.sources)
+
+    def test_valid_reports(self):
+        self.junit_check()
+        self.assertEqual(self.cov_check(), reports.BASELINE)
+        reports.check_logs(self.java, self.psql, self.maven)
+
+    def test_missing_surefire(self):
+        with self.assertRaises(ValueError):
+            reports.check_junit(self.root)
+
+    def test_skipped_case(self):
+        ET.SubElement(self.junit.find('testcase'), 'skipped')
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_flaky_case(self):
+        ET.SubElement(self.junit.find('testcase'), 'flakyFailure')
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_duplicate_case(self):
+        self.junit.append(self.junit.find('testcase'))
+        self.junit.set('tests', '6')
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_missing_case(self):
+        self.junit.remove(self.junit.find('testcase'))
+        self.junit.set('tests', '4')
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_missing_suite_marker(self):
+        self.junit.find('testcase/system-out').text = 'PASS'
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_incomplete_sql(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('69 checks', '68 checks'))
+
+    def test_psql_cannot_replace_flyway(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.psql + '\nBUILD SUCCESS')
+
+    def test_duplicate_markers_denied(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java + '\n' + self.java, self.psql, self.maven)
+
+    def test_missing_package_check(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('ATTESTATION PACKAGE PASS:', 'SKIPPED:'))
+
+    def test_no_build_success(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('BUILD SUCCESS', 'BUILD FAILURE'))
+
+    def test_missing_sourcefile(self):
+        self.pkg.remove(self.pkg.find('sourcefile'))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_missing_contract_package(self):
+        self.jacoco.remove(self.jacoco.findall('package')[1])
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_coverage_regression(self):
+        for node in (self.pkg, self.pkg.find('sourcefile')):
+            c = node.find("counter[@type='LINE']")
+            c.set('covered', '606')
+            c.set('missed', '240')
+        with self.assertRaisesRegex(ValueError, 'regression'):
+            self.cov_check()
+
+    def test_denominator_shrink(self):
+        for node in (self.pkg, self.pkg.find('sourcefile')):
+            node.find("counter[@type='BRANCH']").set('missed', '334')
+        with self.assertRaisesRegex(ValueError, 'denominator'):
+            self.cov_check()
+
+    def test_inconsistent_counter(self):
+        self.pkg.find("counter[@type='LINE']").set('covered', '9999')
+        with self.assertRaisesRegex(ValueError, 'reconcile'):
+            self.cov_check()
+
+
+class MigrationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.directory = self.repo / flyway.ATTESTATION_MIGRATIONS
+        self.directory.mkdir(parents=True)
+        for name in ('V1__identity_binding.sql', 'V2__step_up.sql',
+                     'V3__permit_issuance.sql', 'V4__persistent_intent.sql'):
+            (self.directory / name).write_text('SELECT 1;\n')
+        for args in (('init', '-q'), ('config', 'user.email', 'ci@example.invalid'),
+                     ('config', 'user.name', 'CI'), ('add', '.'), ('commit', '-qm', 'fixture')):
+            subprocess.run(['git', *args], cwd=self.repo, check=True)
+
+    def check(self):
+        return flyway.validate_immutability(self.repo, 'HEAD', flyway.ATTESTATION_MIGRATIONS)
+
+    def test_unchanged(self):
+        self.assertEqual(self.check(), (4, 4))
+
+    def test_append(self):
+        (self.directory / 'V5__next.sql').write_text('SELECT 2;\n')
+        self.assertEqual(self.check(), (5, 4))
+
+    def test_edit_denied(self):
+        (self.directory / 'V1__identity_binding.sql').write_text('SELECT 2;\n')
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_delete_denied(self):
+        (self.directory / 'V4__persistent_intent.sql').unlink()
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_gap_denied(self):
+        (self.directory / 'V6__next.sql').write_text('SELECT 2;\n')
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_repeatable_denied(self):
+        (self.directory / 'R__bypass.sql').write_text('SELECT 2;\n')
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_symlink_denied(self):
+        (self.directory / 'V5__link.sql').symlink_to(self.directory / 'V1__identity_binding.sql')
+        with self.assertRaises(ValueError):
+            self.check()
+
+
+if __name__ == '__main__':
+    unittest.main()

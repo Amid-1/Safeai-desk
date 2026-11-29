@@ -134,7 +134,7 @@ public class LoginSessionTransactionService {
                         organizationId,
                         user.getTokenVersion(),
                         organizationAuthVersion,
-                        roleNames
+                        roleNames, refreshToken.familyId()
                 );
 
         CurrentUserResponse currentUser =

@@ -19,7 +19,7 @@ import ru.safeai.gateway.common.exception.ApiErrorCode;
 import ru.safeai.gateway.common.exception.ApiErrorResponseWriter;
 import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
 import ru.safeai.gateway.user.service.UserSecurityStatus;
-import ru.safeai.gateway.user.service.UserStatusCacheService;
+import ru.safeai.gateway.auth.service.AccessSessionSecurityService;
 
 import java.util.Optional;
 import java.util.Set;
@@ -33,6 +33,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class UserStatusFilterTest {
+
+    private static final UUID SESSION_ID = UUID.fromString("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
 
     private static final UUID USER_ID =
             UUID.fromString(
@@ -51,8 +53,8 @@ class UserStatusFilterTest {
             3L;
 
     @Mock
-    private UserStatusCacheService
-            userStatusCacheService;
+    private AccessSessionSecurityService
+            accessSessionSecurityService;
 
     @Mock
     private ApiErrorResponseWriter
@@ -93,7 +95,7 @@ class UserStatusFilterTest {
                 );
 
         verifyNoInteractions(
-                userStatusCacheService,
+                accessSessionSecurityService,
                 errorWriter
         );
     }
@@ -107,9 +109,9 @@ class UserStatusFilterTest {
         );
 
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenReturn(
                 Optional.of(
@@ -157,9 +159,9 @@ class UserStatusFilterTest {
         );
 
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenReturn(
                 Optional.of(
@@ -184,9 +186,9 @@ class UserStatusFilterTest {
         );
 
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenReturn(
                 Optional.of(
@@ -211,9 +213,9 @@ class UserStatusFilterTest {
         );
 
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenReturn(
                 Optional.of(
@@ -238,9 +240,9 @@ class UserStatusFilterTest {
         );
 
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenReturn(
                 Optional.of(
@@ -274,9 +276,9 @@ class UserStatusFilterTest {
                 );
 
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenReturn(
                 Optional.of(status)
@@ -294,9 +296,9 @@ class UserStatusFilterTest {
         );
 
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenReturn(
                 Optional.empty()
@@ -314,9 +316,9 @@ class UserStatusFilterTest {
         );
 
         when(
-                userStatusCacheService
+                accessSessionSecurityService
                         .getStatus(
-                                USER_ID
+                                USER_ID, SESSION_ID
                         )
         ).thenThrow(
                 new IllegalStateException(
@@ -404,7 +406,7 @@ class UserStatusFilterTest {
 
     private UserStatusFilter filter() {
         return new UserStatusFilter(
-                userStatusCacheService,
+                accessSessionSecurityService,
                 errorWriter
         );
     }
@@ -442,7 +444,7 @@ class UserStatusFilterTest {
                                 new SimpleGrantedAuthority(
                                         "ROLE_USER"
                                 )
-                        )
+                        ), SESSION_ID
                 );
     }
 

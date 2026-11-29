@@ -1,0 +1,63 @@
+# Изолированный локальный стенд безопасности.
+# Не объединять с основным Compose и не использовать в production.
+
+services:
+  keycloak:
+    image: "${LAB_KEYCLOAK_IMAGE:?Run lab.py prepare}"
+
+    command:
+      - start-dev
+      - --import-realm
+      - --hostname=http://localhost:18881
+
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: lab-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${LAB_ADMIN_PASSWORD:?Run lab.py prepare}"
+
+    ports:
+      - "127.0.0.1:18881:8080"
+
+    volumes:
+      - kc-data:/opt/keycloak/data
+      - ./realm.json:/opt/keycloak/data/import/realm.json:ro
+
+    networks:
+      - idp-net
+
+    security_opt:
+      - "no-new-privileges:true"
+
+  openbao:
+    image: "${LAB_OPENBAO_IMAGE:?Run lab.py prepare}"
+
+    command:
+      - bao
+      - server
+      - -config=/openbao/config/lab.hcl
+
+    environment:
+      BAO_ADDR: "http://127.0.0.1:8200"
+      SKIP_SETCAP: "true"
+
+    ports:
+      - "127.0.0.1:18200:8200"
+
+    volumes:
+      - bao-data:/openbao/file
+      - ./bao.hcl:/openbao/config/lab.hcl:ro
+
+    networks:
+      - kms-net
+
+    security_opt:
+      - "no-new-privileges:true"
+
+# Постоянные хранилища данных.
+volumes:
+  kc-data:
+  bao-data:
+
+# Отдельные сети для изоляции сервисов.
+networks:
+  idp-net:
+  kms-net:
