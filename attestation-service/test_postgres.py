@@ -13,7 +13,7 @@ import subprocess
 import time
 import uuid
 
-from lab_migrations import BOOTSTRAP, MIGRATIONS, MIGRATOR, flyway, migration_sql
+from lab_migrations import BOOTSTRAP, MIGRATIONS, MIGRATOR, flyway, migration_sql, loopback_port
 
 ISSUER = 'http://localhost:18881/realms/safeai-erasure-lab'
 P = 'safeai_idbind_proposer'
@@ -42,7 +42,11 @@ def main():
                 '9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a',
     )
     parser.add_argument('--flyway', action='store_true', help='Run real Flyway migrations via a disposable SCRAM loopback port')
+    parser.add_argument('--jdbc-v3', action='store_true', help='Mandatory Maven V3 JDBC suite; requires --flyway and built test classes')
+    parser.add_argument('--java', default='java')
     opts = parser.parse_args()
+    if opts.jdbc_v3 and not opts.flyway:
+        parser.error('--jdbc-v3 requires --flyway')
     image = subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{.Id}}',
                                      opts.image], text=True).strip()
     if not image.startswith('sha256:') or len(image) != 71:
@@ -528,6 +532,102 @@ def main():
            + f"'{ident(10)}','{ident(2)}',7,to_timestamp({expired['created']}),"
            + f"to_timestamp({expired['created']+1}),to_timestamp({expired['expires']}));", '', 'expired intent fixture')
         deny(stepup_role,consume_intent(expired,1800,1801),'23514','expired intent denied')
+        if opts.jdbc_v3:
+            # Real pgJDBC and real registry. Only this disposable runner creates the
+            # synthetic authority/manifest fixture. The privileged observer is test-only.
+            here = pathlib.Path(__file__).resolve().parent
+            target = here / 'target'
+            driver = target / 'lib/postgresql-42.7.15.jar'
+            harness = target / 'test-classes/ru/safeai/attestation/LabSourceEvidenceV3JdbcIT.class'
+            if not driver.is_file() or not harness.is_file():
+                raise RuntimeError('Missing reviewed JDBC driver or V3 test classes')
+            classpath = os.pathsep.join(str(p) for p in (target/'test-classes', target/'classes', target/'lib/*'))
+            passwords = {role: secrets.token_urlsafe(32) for role in (R, intent_role, stepup_role)}
+            env = dict(os.environ, SAFEAI_V3_IT_URL=f'jdbc:postgresql://127.0.0.1:{loopback_port(container)}/{DB}',
+                       SAFEAI_V3_IT_READER=passwords[R], SAFEAI_V3_IT_AUTHOR=passwords[intent_role],
+                       SAFEAI_V3_IT_VERIFIER=passwords[stepup_role])
+            def java_case(mode, f, owner_event, approver_event):
+                result = subprocess.run([opts.java, '-cp', classpath, 'ru.safeai.attestation.LabSourceEvidenceV3JdbcIT',
+                                         mode, str(f['op']), str(f['permit']), str(f['created']),
+                                         str(owner_event), str(approver_event)], env=env, stdin=subprocess.DEVNULL,
+                                        capture_output=True, text=True, timeout=60)
+                if mode == 'crash-after-close':
+                    if result.returncode != 73 or result.stdout.strip():
+                        raise AssertionError('Disposable V3 JVM did not terminate at the injected close boundary')
+                    return
+                if result.returncode:
+                    # Never print the process environment or credentials.
+                    detail = result.stderr
+                    for password in passwords.values():
+                        detail = detail.replace(password, '[REDACTED]')
+                    raise AssertionError(f'V3 JDBC case {mode} failed: {detail}')
+                expected = ('REGISTERED '+f['digest']) if mode == 'register' else ('JDBC V3 CASE PASS: '+mode)
+                if result.stdout.strip() != expected:
+                    raise AssertionError('Unexpected V3 JDBC result: '+mode)
+            def seed(role, sql, expected=None):
+                result = raw(role, sql)
+                if result.returncode or (expected is not None and result.stdout.strip()!=expected):
+                    raise AssertionError('V3 disposable fixture failed: '+result.stderr)
+            def observe(f, owner_event, approver_event):
+                # Read-only reconciliation after all application threads/processes ended.
+                # Absence here is a test assertion, NOT permission to retry in production.
+                op = ident(f['op'])
+                owner = ident(owner_event)
+                approver = ident(approver_event)
+                return admin("BEGIN READ ONLY; SELECT (SELECT count(*) FROM step_up_lab.consumptions WHERE operation_id="+q(op)+"),"
+                             "(SELECT count(*) FROM persistent_intent_lab.receipts WHERE operation_id="+q(op)+"),"
+                             "(SELECT count(*) FROM persistent_intent_lab.receipts r JOIN persistent_intent_lab.intents i USING(operation_id) "
+                             "JOIN step_up_lab.consumptions c USING(operation_id) WHERE r.operation_id="+q(op)+
+                             " AND i.permit_id="+q(ident(f['permit']))+" AND i.digest="+q(f['digest'])+
+                             " AND r.owner_event="+q(owner)+" AND r.approver_event="+q(approver)+
+                             " AND r.owner_event=c.owner_event AND r.approver_event=c.approver_event AND r.consumed_at=c.consumed_at); COMMIT;")
+            try:
+                for role, password in passwords.items():
+                    admin(f"ALTER ROLE {role} LOGIN PASSWORD '{password}';")
+                cases = [('valid','1|1|1'),('race2','1|1|1'),('race10','1|1|1'),
+                         ('close-fault','1|1|1'),('unavailable','0|0|0'),('nonautocommit','0|0|0'),
+                         ('drift','1|1|1'),('swapped','0|0|0'),('legacy','1|0|0'),('rollback','1|1|1'),
+                         ('crash-after-close','1|1|1'),('login-denied','0|0|0')]
+                for index,(mode,expected) in enumerate(cases):
+                    base = 20000+index*20
+                    f = fixture(base,base+1)
+                    oe,ae = base+2,base+3
+                    java_case('register',f,oe,ae)
+                    seed(stepup_role,start_intent(f,oe,'OWNER',base+4))
+                    seed(stepup_role,event(oe,110,base+4,base+5),'')
+                    seed(stepup_role,start_intent(f,ae,'APPROVER',base+6))
+                    seed(stepup_role,event(ae,102,base+6,base+7),'')
+                    if observe(f,oe,ae) != '0|0|0':
+                        raise AssertionError('V3 fixture already consumed')
+                    if mode == 'legacy':
+                        seed(stepup_role,consume(base,oe,ae,f['digest']),'7')
+                    if mode == 'rollback':
+                        seed(stepup_role,'BEGIN; '+consume_intent(f,oe,ae)+' ROLLBACK;','7')
+                        if observe(f,oe,ae) != '0|0|0':
+                            raise AssertionError('V3 rollback left a partial row')
+                    if mode == 'login-denied':
+                        admin(f'ALTER ROLE {stepup_role} NOLOGIN;')
+                        try:
+                            java_case(mode,f,oe,ae)
+                        finally:
+                            admin(f'ALTER ROLE {stepup_role} LOGIN;')
+                    else:
+                        java_case(mode,f,oe,ae)
+                    if observe(f,oe,ae) != expected:
+                        raise AssertionError('V3 reconciliation mismatch: '+mode)
+                    if mode == 'crash-after-close':
+                        # A separate JVM may only demonstrate rejection of replay.
+                        # This is a negative test, never an automatic runtime retry.
+                        java_case('replay-only',f,oe,ae)
+                        if observe(f,oe,ae) != expected:
+                            raise AssertionError('V3 crash replay altered durable state')
+                    print('PASS V3 JDBC '+mode+': durable state '+expected,flush=True)
+                print('SOURCE EVIDENCE V3 JDBC POSTGRES PASS: 12 checks; disposable DB only',flush=True)
+            finally:
+                # Clear generated secrets; the surrounding runner destroys the container.
+                # Preserve existing test actor login state for the original remaining tests.
+                for role in passwords:
+                    admin(f'ALTER ROLE {role} PASSWORD NULL;')
         stale = fixture(1620,1720)
         ok(intent_role,register(stale),'t','register before revocation')
         ok(stepup_role,start_intent(stale,1820,'OWNER',1890),label='owner before revocation')

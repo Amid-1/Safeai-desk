@@ -252,6 +252,9 @@
                                 <argument>--image</argument>
                                 <argument>${attestation.postgres.image}</argument>
                                 <argument>--flyway</argument>
+                                <argument>--jdbc-v3</argument>
+                                <argument>--java</argument>
+                                <argument>${java.home}/bin/java</argument>
                             </arguments>
                         </configuration>
                     </execution>

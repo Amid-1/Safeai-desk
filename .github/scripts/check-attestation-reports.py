@@ -16,6 +16,7 @@ JAVA = {
     'stepUp': ('STEP-UP JAVA PASS: 36 checks; lab diagnostic only', 36),
     'candidateHandoff': ('CANDIDATE HANDOFF JAVA PASS: 31 checks; diagnostic only', 31),
     'persistentIntent': ('PERSISTENT INTENT JAVA PASS: 27 checks; lab only', 27),
+    'sourceEvidenceV3': ('SOURCE EVIDENCE V3 JAVA PASS: 29 checks; diagnostic only', 29),
     'securityHardening': ('ATTESTATION HARDENING JAVA PASS: 82 checks; offline only', 82),
 }
 SQL = {
@@ -24,10 +25,19 @@ SQL = {
     'PERMIT JOURNAL POSTGRES PASS': 30,
     'PERSISTENT INTENT POSTGRES PASS': 69,
 }
+JDBC_CASES = {
+    'valid': '1|1|1', 'race2': '1|1|1', 'race10': '1|1|1',
+    'close-fault': '1|1|1', 'unavailable': '0|0|0', 'nonautocommit': '0|0|0',
+    'drift': '1|1|1', 'swapped': '0|0|0', 'legacy': '1|0|0', 'rollback': '1|1|1',
+    'crash-after-close': '1|1|1', 'login-denied': '0|0|0',
+}
+JDBC_MARKER = 'SOURCE EVIDENCE V3 JDBC POSTGRES PASS: 12 checks; disposable DB only'
 PACKAGE = 'ru/safeai/attestation'
 CONTRACTS = 'ru/safeai/gateway/erasure'
-# Measured from the supplied 29.11.2026 JaCoCo XML, excluding generated contracts.
-BASELINE = {'LINE': (607, 846), 'BRANCH': (528, 863)}
+# Fix1 XML, 09.12.2026. Never lower the previous 528/863 branch floor.
+# 558/911 is the smallest integer numerator at the new denominator that
+# satisfies that former ratio. LINE and INSTRUCTION use the observed Fix1 counts.
+BASELINE = {'LINE': (681, 927), 'BRANCH': (558, 911), 'INSTRUCTION': (4639, 6116)}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -90,7 +100,7 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     contract_pkg = next(p for p in packages if p.attrib['name'] == CONTRACTS)
     actual = [s.attrib.get('name') for s in pkg.findall('sourcefile')]
     expected = {p.name for p in sources.glob('*.java') if p.is_file() and not p.is_symlink()}
-    need(len(expected) >= 16, 'Missing Attestation sources')
+    need(len(expected) >= 17 and 'LabSourceEvidenceV3.java' in expected, 'Missing Attestation sources')
     need(len(actual) == len(set(actual)) and set(actual) == expected, 'Missing or unexpected JaCoCo source files')
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
          ['ChatExecutionAuthorityReader.java', 'ChatExecutionPermitVerifier.java'],
@@ -113,12 +123,16 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
 def check_logs(java: str, psql: str, maven: str) -> None:
     for expected, _ in JAVA.values():
         marker(java, expected)
+        marker(maven, expected)
     for name, count in SQL.items():
         expected = f'{name}: {count} checks; disposable DB only'
         marker(psql, expected)
         marker(maven, expected)
     marker(psql, 'ATTESTATION MIGRATION PASS: 9 checks; transactional psql, no network')
     marker(maven, 'ATTESTATION MIGRATION PASS: 19 checks; real Flyway')
+    for mode, state in JDBC_CASES.items():
+        marker(maven, f'PASS V3 JDBC {mode}: durable state {state}')
+    marker(maven, JDBC_MARKER)
     marker(maven, 'ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI')
     need('BUILD SUCCESS' in lines(maven), 'Missing Maven BUILD SUCCESS')
     need('BUILD FAILURE' not in lines(maven), 'Maven BUILD FAILURE present')
@@ -140,10 +154,11 @@ def main() -> int:
                      (args.java_log, args.psql_log, args.maven_log)))
         text = ('## Attestation Service — результаты CI\n\n'
                 '| Проверка | Результат |\n|---|---:|\n'
-                '| JUnit (без пропусков) | 5/5 |\n'
-                '| Java-сценарии (автономный runner) | 207 |\n'
+                '| JUnit (без пропусков) | 6/6 |\n'
+                '| Java-сценарии (автономный runner) | 236 |\n'
                 '| PostgreSQL / psql, без сети | 202 + 9 |\n'
                 '| PostgreSQL / Flyway (Maven verify) | 202 + 19 |\n'
+                '| V3 real JDBC, disposable DB | 12/12 |\n'
                 '| JAR / CLI boundary | PASS |\n')
         for kind, (covered, total) in metrics.items():
             text += f'| JaCoCo {kind} (только Attestation) | {covered}/{total} ({covered/total:.2%}) |\n'

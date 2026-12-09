@@ -28,7 +28,7 @@ class ReportTests(unittest.TestCase):
         self.surefire = self.root / 'TEST-suite.xml'
         self.sources = self.root / 'sources'
         self.sources.mkdir()
-        self.junit = ET.Element('testsuite', tests='5', failures='0', errors='0', skipped='0')
+        self.junit = ET.Element('testsuite', tests=str(len(reports.JAVA)), failures='0', errors='0', skipped='0')
         for name, (message, _) in reports.JAVA.items():
             case = ET.SubElement(self.junit, 'testcase', name=name, classname=reports.CLASS)
             ET.SubElement(case, 'system-out').text = message
@@ -37,8 +37,8 @@ class ReportTests(unittest.TestCase):
         contract = ET.SubElement(self.jacoco, 'package', name=reports.CONTRACTS)
         for name in ('ChatExecutionAuthorityReader.java', 'ChatExecutionPermitVerifier.java'):
             ET.SubElement(contract, 'sourcefile', name=name)
-        for i in range(16):
-            name = f'Class{i}.java'
+        for i in range(17):
+            name = 'LabSourceEvidenceV3.java' if i == 16 else f'Class{i}.java'
             (self.sources / name).write_text('// fixture')
             src = ET.SubElement(self.pkg, 'sourcefile', name=name)
             if i == 0:
@@ -49,7 +49,8 @@ class ReportTests(unittest.TestCase):
         self.java = '\n'.join(m for m, _ in reports.JAVA.values())
         sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
         self.psql = sql + '\nATTESTATION MIGRATION PASS: 9 checks; transactional psql, no network'
-        self.maven = sql + '\nATTESTATION MIGRATION PASS: 19 checks; real Flyway\n' \
+        jdbc = '\n'.join(f'PASS V3 JDBC {mode}: durable state {state}' for mode, state in reports.JDBC_CASES.items())
+        self.maven = self.java + '\n' + sql + '\n' + jdbc + '\n' + reports.JDBC_MARKER + '\nATTESTATION MIGRATION PASS: 19 checks; real Flyway\n' \
             'ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI\n[INFO] BUILD SUCCESS'
 
     def junit_check(self):
@@ -81,13 +82,13 @@ class ReportTests(unittest.TestCase):
 
     def test_duplicate_case(self):
         self.junit.append(self.junit.find('testcase'))
-        self.junit.set('tests', '6')
+        self.junit.set('tests', str(len(reports.JAVA)+1))
         with self.assertRaises(ValueError):
             self.junit_check()
 
     def test_missing_case(self):
         self.junit.remove(self.junit.find('testcase'))
-        self.junit.set('tests', '4')
+        self.junit.set('tests', str(len(reports.JAVA)-1))
         with self.assertRaises(ValueError):
             self.junit_check()
 
@@ -107,6 +108,32 @@ class ReportTests(unittest.TestCase):
     def test_duplicate_markers_denied(self):
         with self.assertRaises(ValueError):
             reports.check_logs(self.java + '\n' + self.java, self.psql, self.maven)
+
+    def test_missing_jdbc_suite(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace(reports.JDBC_MARKER, 'SKIPPED'))
+
+    def test_missing_jdbc_case(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('PASS V3 JDBC race10:', 'SKIPPED:'))
+
+    def test_wrong_reconciliation_state(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('close-fault: durable state 1|1|1', 'close-fault: durable state 0|0|0'))
+
+    def test_duplicate_jdbc_case(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven+'\nPASS V3 JDBC valid: durable state 1|1|1')
+
+    def test_missing_maven_v3_marker(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace(reports.JAVA['sourceEvidenceV3'][0], 'SKIPPED'))
+
+    def test_missing_v3_source(self):
+        (self.sources / 'LabSourceEvidenceV3.java').unlink()
+        self.pkg.remove(self.pkg.find("sourcefile[@name='LabSourceEvidenceV3.java']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
 
     def test_missing_package_check(self):
         with self.assertRaises(ValueError):
@@ -129,14 +156,16 @@ class ReportTests(unittest.TestCase):
     def test_coverage_regression(self):
         for node in (self.pkg, self.pkg.find('sourcefile')):
             c = node.find("counter[@type='LINE']")
-            c.set('covered', '606')
-            c.set('missed', '240')
+            covered, total = reports.BASELINE['LINE']
+            c.set('covered', str(covered-1))
+            c.set('missed', str(total-covered+1))
         with self.assertRaisesRegex(ValueError, 'regression'):
             self.cov_check()
 
     def test_denominator_shrink(self):
         for node in (self.pkg, self.pkg.find('sourcefile')):
-            node.find("counter[@type='BRANCH']").set('missed', '334')
+            covered, total = reports.BASELINE['BRANCH']
+            node.find("counter[@type='BRANCH']").set('missed', str(total-covered-1))
         with self.assertRaisesRegex(ValueError, 'denominator'):
             self.cov_check()
 

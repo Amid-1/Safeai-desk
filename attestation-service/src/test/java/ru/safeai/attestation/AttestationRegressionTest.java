@@ -26,6 +26,10 @@ class AttestationRegressionTest {
         assertEquals(27, LabPersistentIntentTest.runChecks());
     }
     @Test
+    void sourceEvidenceV3() throws Exception {
+        assertEquals(29, LabSourceEvidenceV3Test.runChecks());
+    }
+    @Test
     void securityHardening() throws Exception {
         assertEquals(82, AttestationHardeningChecks.runChecks());
     }

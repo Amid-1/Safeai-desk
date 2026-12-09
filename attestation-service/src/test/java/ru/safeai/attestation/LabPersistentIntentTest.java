@@ -21,8 +21,8 @@ import java.util.UUID;
 
 /** Tests the exact JDBC call contract with simulated JDBC results, not a real database. */
 final class LabPersistentIntentTest {
-    private static final Instant START = Instant.parse("2026-11-29T12:00:00Z");
-    private static final UUID OWNER = UUID.randomUUID(), APPROVER = UUID.randomUUID();
+    static final Instant START = Instant.parse("2026-11-29T12:00:00Z");
+    static final UUID OWNER = UUID.randomUUID(), APPROVER = UUID.randomUUID();
     private static int count;
     @FunctionalInterface private interface Checked { void run() throws Exception; }
     private static void check(boolean b) { if (!b) throw new AssertionError("Check failed"); }
@@ -35,7 +35,7 @@ final class LabPersistentIntentTest {
         }
         throw new AssertionError("Expected denial: " + label);
     }
-    private static LabCandidateHandoff.Intent fixture() {
+    static LabCandidateHandoff.Intent fixture() {
         UUID org = UUID.randomUUID();
         var owner = new IdentityBindingService.Active(new IdentityBindingService.Reference(UUID.randomUUID(),
             StepUpOidc.ISSUER, UUID.randomUUID().toString(), 1), org, UUID.randomUUID());
@@ -83,8 +83,8 @@ final class LabPersistentIntentTest {
     private static <T> T proxy(Class<T> type, java.lang.reflect.InvocationHandler handler) {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(),new Class<?>[]{type},handler));
     }
-    private static final class Jdbc {
-        boolean autocommit = true, registered = true, nullValue;
+    static final class Jdbc {
+        boolean autocommit = true, registered = true, nullValue, failClose;
         int rows = 1, next, opened, closed, timeout;
         String sql;
         final Map<Integer,Object> params = new HashMap<>();
@@ -96,7 +96,7 @@ final class LabPersistentIntentTest {
                 return proxy(Connection.class,(c,cm,ca) -> switch(cm.getName()) {
                     case "getAutoCommit" -> autocommit;
                     case "prepareStatement" -> { sql=(String)ca[0]; yield statement(); }
-                    case "close" -> { closed++; yield null; }
+                    case "close" -> { closed++; if (failClose) throw new SQLException("Ambiguous commit"); yield null; }
                     default -> throw new AssertionError(cm.getName());
                 });
             });

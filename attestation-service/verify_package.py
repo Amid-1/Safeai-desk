@@ -41,7 +41,8 @@ def main():
         require(all(n.startswith(PACKAGE) or any(
             n == CONTRACTS + c + '.class' or n.startswith(CONTRACTS + c + '$') for c in NAMES)
             for n in entries if n.endswith('.class')), 'Unexpected executable class')
-        require(not any('Test' in n.rsplit('/', 1)[-1] for n in entries if n.endswith('.class')),
+        require(not any(('Test' in n.rsplit('/', 1)[-1] or 'JdbcIT' in n.rsplit('/', 1)[-1])
+                        for n in entries if n.endswith('.class')),
                 'Test class leaked into runtime')
         manifest = archive.read('META-INF/MANIFEST.MF').decode('utf-8').replace('\r\n ', '')
         require('Main-Class: ru.safeai.attestation.AttestationLabMain' in manifest, 'Wrong entry point')

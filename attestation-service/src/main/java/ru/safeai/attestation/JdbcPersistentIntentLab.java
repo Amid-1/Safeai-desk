@@ -74,12 +74,19 @@ final class JdbcPersistentIntentLab {
                 || new UUID(0, 0).equals(owner) || new UUID(0, 0).equals(approver)) {
                 throw new SQLException("Persistent intent request mismatch");
             }
-            return consume(intent, digest, owner, approver);
+            return consumeReceipt(intent, digest, owner, approver).consumed();
         };
     }
 
-    private JdbcStepUpLab.Consumed consume(LabCandidateHandoff.Intent intent, String digest,
-                                           UUID owner, UUID approver) throws Exception {
+    /** Returns the exact database receipt after all JDBC resources have closed successfully.
+     * Never retry automatically after a connection/commit failure. */
+    Receipt consumeReceipt(LabCandidateHandoff.Intent intent, String digest,
+                           UUID owner, UUID approver) throws Exception {
+        Objects.requireNonNull(intent);
+        if (!intent.digest().equals(digest) || owner == null || approver == null
+            || owner.equals(approver) || new UUID(0, 0).equals(owner) || new UUID(0, 0).equals(approver)) {
+            throw new SQLException("Persistent intent request mismatch");
+        }
         try (var c = verifier.getConnection()) {
             if (!c.getAutoCommit()) throw new SQLException("Fresh autocommit required");
             try (var p = c.prepareStatement("SELECT * FROM persistent_intent_lab.consume(?,?,?,?,?)")) {
@@ -96,7 +103,8 @@ final class JdbcPersistentIntentLab {
                         new JdbcStepUpLab.Consumed(epoch, time(rows, "owner_authenticated_at"),
                             time(rows, "approver_authenticated_at"), time(rows, "consumed_at")));
                     if (rows.next()) throw new SQLException("Unexpected receipt rows");
-                    return receipt.checked(intent, owner, approver);
+                    receipt.checked(intent, owner, approver);
+                    return receipt;
                 }
             }
         }

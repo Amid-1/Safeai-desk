@@ -4,9 +4,23 @@
 необратимого удаления данных в SafeAI Desk.
 
 **Версия Maven:** `0.0.1-SNAPSHOT`
-**Этап:** R3a.1d.4c.3 — Independent Flyway Migrations + CI/CD
-**Актуализация документации:** 29.11.2026
+**Этап:** R3a.1d.4b.2b — Source Evidence V3 Lab Fix2 (кандидат на приёмку)
+**Актуализация документации:** 09.12.2026
 **Статус:** диагностическая лаборатория, Production HOLD.
+
+**R3a.1d.4b.2b / Fix1:** диагностический кандидат Source Evidence V3 связывает
+Persistent Intent и атомарную Receipt. На Mac владельца 09.12.2026 подтверждены
+231 Java, 202 PostgreSQL, 19 Flyway, Maven clean verify и packaging. Это не
+доверенное подписанное evidence и не PERMIT. CI на новом SHA не подтверждён.
+
+**Fix2 (кандидат):** 236 автономных Java-проверок, в том числе 29 V3;
+добавлен обязательный набор из 12 сценариев реального pgJDBC/PostgreSQL 16
+в Maven verify, с read-only сверкой зафиксированного состояния после завершения
+тестовых JVM. Интеграционный набор ещё требует фактического прогона Docker/Maven.
+Authority и Inventory/Trust в нём синтетические, события аутентификации — SQL-фикстуры.
+Новые SQL-права и миграции не вводятся; production reconciliation API, подпись
+V3, PERMIT и execution отсутствуют. См. `docs/erasure/R3a.1d.4b.2b-v3-lab-fix2.md`
+от корня репозитория.
 
 Java 21 · Maven 3.9.x · PostgreSQL 16 · pgJDBC 42.7.15 · Keycloak · OpenBao ·
 JUnit 5 · JaCoCo · Python 3 · Docker · GitHub Actions
@@ -142,6 +156,8 @@ attestation-service/
     │   └── StrictJson.java
     └── test/java/ru/safeai/attestation/
         ├── AttestationHardeningChecks.java
+        ├── LabSourceEvidenceV3Test.java
+        ├── LabSourceEvidenceV3JdbcIT.java
         ├── AttestationRegressionTest.java
         ├── IdentityBindingServiceTest.java
         ├── LabCandidateHandoffTest.java
@@ -149,7 +165,7 @@ attestation-service/
         └── StepUpLabTest.java
 ```
 
-16 основных Java-файлов, 6 тестовых Java-файлов, 5 SQL-файлов, 12 корневых файлов.
+17 основных Java-файлов, 8 тестовых Java-файлов и 5 SQL-файлов.
 
 ### Генерируемые файлы (не входят в Git)
 
@@ -335,11 +351,13 @@ JSON-парсер для ограниченного лабораторного �
 | `LabCandidateHandoffTest.java` | Intent, handoff, replay, смена состояния и PERMIT domain. | 31 |
 | `LabPersistentIntentTest.java` | Эталонные хеши, JDBC-параметры и подмена квитанции. | 27 |
 | `AttestationHardeningChecks.java` | JDBC, HTTP allowlist, callback, UUID, время и JSON. | 82 |
-| `AttestationRegressionTest.java` | JUnit-адаптер, запускающий все пять наборов. | 5 методов |
+| `LabSourceEvidenceV3Test.java` | Диагностический V3, подмены, независимые наблюдения, время. | 29 |
+| `LabSourceEvidenceV3JdbcIT.java` | Реальный JDBC в одноразовой PostgreSQL; запускается Python runner, не JUnit. | 12 интеграционных сценариев |
+| `AttestationRegressionTest.java` | JUnit-адаптер шести автономных наборов. | 6 методов |
 
-Первые пять наборов можно запускать без Maven и сторонних тестовых библиотек.
-`AttestationRegressionTest` не добавляет ещё пять независимых сценариев к 207:
-он запускает эти же наборы внутри JUnit и проверяет точное количество проверок.
+Шесть автономных наборов можно запускать без Maven и сторонних тестовых библиотек.
+`AttestationRegressionTest` не добавляет шесть независимых сценариев к 236:
+он запускает эти же наборы внутри JUnit. JDBC IT запускается отдельно в Maven verify.
 
 ### 3.3. SQL-файлы
 
@@ -672,7 +690,7 @@ Spring Boot в Attestation только ради оформления Maven-мо
 
 ## 8. Тестирование и приёмка
 
-### 8.1. Java: 207 сценариев
+### 8.1. Java: 236 автономных сценариев
 
 | Набор | Проверок |
 | --- | ---: |
@@ -681,7 +699,8 @@ Spring Boot в Attestation только ради оформления Maven-мо
 | Candidate Handoff | 31 |
 | Persistent Intent | 27 |
 | Attestation Hardening | 82 |
-| **Всего** | **207** |
+| Source Evidence V3 (diagnostic) | 29 |
+| **Всего** | **236** |
 
 ```bash
 bash attestation-service/run.sh test
@@ -694,15 +713,16 @@ IDENTITY BINDING JAVA PASS: 31 tests
 STEP-UP JAVA PASS: 36 checks
 CANDIDATE HANDOFF JAVA PASS: 31 checks
 PERSISTENT INTENT JAVA PASS: 27 checks
+SOURCE EVIDENCE V3 JAVA PASS: 29 checks; diagnostic only
 ATTESTATION HARDENING JAVA PASS: 82 checks
 ```
 
-В JUnit ожидаются пять методов `AttestationRegressionTest`, выполняющих те же
-207 внутренних сценариев. Не складывать 5 и 207 как независимые проверки.
+В JUnit ожидаются шесть методов `AttestationRegressionTest`, выполняющих те же
+236 внутренних сценариев. Не складывать 6 и 236 как независимые проверки.
 Криптографические тесты используют реальные операции JCA RSA/Ed25519, а JDBC
 проверки — симулированные ответы драйвера. Это не проверка реального сетевого E2E.
 
-### 8.2. PostgreSQL: целевой набор 202 прежних сценариев + проверки миграций
+### 8.2. PostgreSQL: 202 прежних сценария + проверки миграций + V3 JDBC IT
 
 | Набор | Ожидается |
 | --- | ---: |
@@ -774,7 +794,12 @@ open attestation-service/target/site/jacoco/index.html
 
 На macOS `open` открывает отчёт в браузере. XML и текстовые отчёты находятся в
 `attestation-service/target/surefire-reports/`. JaCoCo измеряет покрытие кода,
-но текущий POM формирует отчёт без обязательного порога покрытия.
+а обязательные пороги проверяет `.github/scripts/check-attestation-reports.py` в CI.
+Fix2 поднимает/добавляет пороги собственного пакета Attestation: LINE 681/927,
+BRANCH 558/911 (не ниже прежнего 528/863), INSTRUCTION 4639/6116. Сгенерированные
+контракты остаются в общем отчёте и проверяются на наличие, без новых исключений.
+Покрытие Fix2 ещё предстоит измерить. Отдельные JDBC test JVM не включаются
+в отчёт Surefire JaCoCo.
 
 ```bash
 (cd backend && ./mvnw --batch-mode --no-transfer-progress clean verify)
@@ -784,6 +809,37 @@ open attestation-service/target/site/jacoco/index.html
 3238 тестов, 0 failures, 0 errors, 6 skipped. Это исторический baseline, а не
 гарантия результата после последующих обновлений Tomcat и JDBC.
 
+### 8.4a. Обязательный реальный JDBC V3 (Fix2)
+
+При работающем Docker и загруженном закреплённом образе PostgreSQL:
+
+```bash
+bash attestation-service/maven.sh clean verify
+```
+
+Фаза `integration-test` передаёт `--flyway --jdbc-v3` существующему runner.
+Он создаёт одноразовый PostgreSQL 16, публикует только случайный IPv4 loopback
+порт, применяет V1–V4 через Flyway и использует случайные временные SCRAM
+credentials трёх отдельных ролей. Тестовый JVM регистрирует Intent через
+`JdbcPersistentIntentLab`, читает Registry через `JdbcIdentityRegistry`,
+вызывает `LabSourceEvidenceV3.prepare` и реальный `consume`. В SQL-фикстурах
+создаются события (это не Keycloak/OIDC E2E). Параллельные 2/10 попыток,
+повторное использование, отказ подключения, rollback, смена контекста,
+legacy path, исключение после закрытия соединения и аварийное завершение
+тестового JVM проверяются по зафиксированным строкам. Привилегированная
+read-only сверка принадлежит только disposable runner, не runtime API.
+
+Ожидаемый отдельный маркер:
+
+```text
+SOURCE EVIDENCE V3 JDBC POSTGRES PASS: 12 checks; disposable DB only
+```
+
+Отсутствие классов/драйвера, неверный результат, потерянный маркер или ошибки
+runner блокируют CI. Старый psql-прогон без сети сохраняет 202 + 9 проверок;
+Maven verify должен завершить 202 + 19 SQL/Flyway и дополнительно 12 JDBC V3.
+Это ожидаемые результаты Fix2, не утверждение о пройденной приёмке.
+
 ### 8.5. Что подтверждено на момент актуализации
 
 | Проверка | Статус |
@@ -791,9 +847,11 @@ open attestation-service/target/site/jacoco/index.html
 | Persistent Intent: автономная Java-приёмка на Mac | 125/125 до Hardening. |
 | Hardening: журнал автономных тестов патча | 207/207. |
 | Maven generate-sources на Mac | BUILD SUCCESS; оба файла найдены. |
-| Maven clean verify после Hardening | Результат не предоставлен. |
-| Полные SQL-наборы после Persistent Intent | Результат не предоставлен. |
-| JaCoCo после Hardening | Требуется измерение. |
+| Maven clean verify на Mac, Fix1 | BUILD SUCCESS 09.12.2026. |
+| PostgreSQL/Flyway Fix1 | 202 + 19 PASS. |
+| Fix2 JDBC IT | Кандидат, 12 сценариев ожидают реального прогона. |
+| JaCoCo Fix1 | 5092/7431 instructions, 604/1077 branches (включая контракты). |
+| JaCoCo Fix2 | Требуется измерение. |
 | Docker, Trivy и новый CI | Требуется подтверждение. |
 | Живой Step-up E2E после ротации секретов | Требуется подтверждение. |
 
@@ -1027,13 +1085,13 @@ IdP credentials и независимому процессу проверки JW
 | R3a.1d.3c.3 | Durable Step-up + External Signing | Live E2E требует подтверждения. |
 | R3a.1d.4a | Permit Issuer Core + Journal | Ядро и journal lab; интеграция не завершена. |
 | R3a.1d.4b.1 | Candidate Handoff + Lab PERMIT | Автономный диагностический контракт. |
-| R3a.1d.4b.2a | Persistent Intent + Atomic Receipt | Реализован, полная SQL-приёмка ожидается. |
+| R3a.1d.4b.2a | Persistent Intent + Atomic Receipt | Java и SQL приёмка Fix1 пройдена. |
 | R3a.1d.4c.1 | Maven Packaging + Hardening | 207 offline; полная приёмка ожидается. |
-| R3a.1d.4b.2b | Trusted Source Evidence V3 | Следующий этап доверенного контракта. |
+| R3a.1d.4b.2b | Trusted Source Evidence V3 | Fix1 локально принят; Fix2 JDBC IT кандидат; Fix3/4 и доверенная подпись предстоят. |
 | R3a.1d.4b.3 | Independent PERMIT Signer | Предстоит. |
 | R3a.1d.5 | Replay, Concurrency & Security | Предстоит сквозная проверка. |
-| R3a.1d.4c.2 | SQL Hardening | Реализован; SQL-приёмка ожидается. |
-| R3a.1d.4c.3 | Independent Flyway migrations | Реализованы; реальная приёмка ожидается. |
+| R3a.1d.4c.2 | SQL Hardening | 202 SQL-проверки Fix1 пройдены. |
+| R3a.1d.4c.3 | Independent Flyway migrations | 19 Flyway-проверок Fix1 пройдены; CI нового SHA предстоит. |
 | R3a.1d.4c.4 | Production TLS, Secrets & Isolation | Предстоит. |
 | R3a.1d.6 | Интеграционная приёмка | Предстоит. |
 | R3a.2 | Atomic Consumption + Worker | Предстоит. |
