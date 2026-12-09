@@ -23,7 +23,7 @@ RUN set -eux; \
 FROM ${ENTRYPOINT_SOURCE_IMAGE} AS upstream-entrypoint
 
 FROM ${UBUNTU_IMAGE} AS postgres-core
-ARG POSTGRES_APT_VERSION=16.15-0ubuntu0.24.04.1
+ARG POSTGRES_APT_VERSION=16.16-0ubuntu0.24.04.1
 ARG SAFEAI_READER_GID=21001
 ENV DEBIAN_FRONTEND=noninteractive \
     PG_MAJOR=16 \
@@ -67,7 +67,7 @@ RUN set -eux; \
 
 # Build pgvector against exactly the same Ubuntu PostgreSQL ABI as the final runtime.
 FROM postgres-core AS vector-build
-ARG POSTGRES_APT_VERSION=16.15-0ubuntu0.24.04.1
+ARG POSTGRES_APT_VERSION=16.16-0ubuntu0.24.04.1
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
