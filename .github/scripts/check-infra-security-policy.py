@@ -57,7 +57,7 @@ def assert_policy(repo: Path) -> None:
                   f'ARG ENTRYPOINT_SOURCE_IMAGE={ENTRYPOINT}',
                   '29b939aa5bd4dc588af765b8248f6e39150d2565',
                   'f37c13f68b57d2c3472b2214fbcff699d6d34876',
-                  'POSTGRES_APT_VERSION=16.15-0ubuntu0.24.04.1',
+                  'POSTGRES_APT_VERSION=16.16-0ubuntu0.24.04.1',
                   'dpkg --compare-versions "$xml_ver" ge',
                   'COPY --from=gosu-build',
                   'COPY --from=vector-build',
