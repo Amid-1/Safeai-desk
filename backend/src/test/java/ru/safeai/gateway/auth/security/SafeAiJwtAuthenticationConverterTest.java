@@ -1105,6 +1105,7 @@ class SafeAiJwtAuthenticationConverterTest {
     private Map<String, Object> validClaims() {
         Map<String, Object> claims =
                 new LinkedHashMap<>();
+        claims.put("sid", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
 
         claims.put(
                 "userId",
@@ -1319,4 +1320,19 @@ class SafeAiJwtAuthenticationConverterTest {
             String expectedAuthority
     ) {
     }
+    @Test
+    void sessionClaimMustBePresentCanonicalAndNonNil() {
+        Map<String, Object> claims = validClaims();
+        claims.remove("sid");
+        assertRejected(jwt(USER_ID.toString(), claims), "sid");
+        for (Object invalid : List.of("0-0-0-0-0", "00000000-0000-0000-0000-000000000000",
+                "EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEEE", "1-1-1-1-1", 12L)) {
+            claims = validClaims();
+            claims.put("sid", invalid);
+            assertRejected(jwt(USER_ID.toString(), claims), "sid");
+        }
+        assertThat(convertPrincipal(USER_ID.toString(), validClaims()).getSessionId())
+                .isEqualTo(UUID.fromString("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"));
+    }
+
 }

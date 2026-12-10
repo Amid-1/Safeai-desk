@@ -36,6 +36,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class JwtServiceTest {
 
+    private static final UUID SESSION_ID = UUID.fromString("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+
     private static final UUID USER_ID =
             UUID.fromString(
                     "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -163,7 +165,7 @@ class JwtServiceTest {
                         12L,
                         Set.of(
                                 "USER"
-                        )
+                        ), SESSION_ID
                 );
 
         String token =
@@ -219,6 +221,8 @@ class JwtServiceTest {
 
         JwtClaimsSet claims =
                 parameters.getClaims();
+        assertThat(claims.getClaimAsString("sid")).isEqualTo(SESSION_ID.toString());
+
 
         assertThat(
                 claims.getIssuer()
@@ -397,7 +401,7 @@ class JwtServiceTest {
                         2L,
                         Set.of(
                                 "role_user"
-                        )
+                        ), SESSION_ID
                 );
 
         jwtService.generateToken(
@@ -440,7 +444,7 @@ class JwtServiceTest {
                         Set.of(
                                 "USER",
                                 "ADMIN"
-                        )
+                        ), SESSION_ID
                 )
         )
                 .isInstanceOf(
@@ -466,7 +470,7 @@ class JwtServiceTest {
                         Set.of(
                                 "USER",
                                 "role_user"
-                        )
+                        ), SESSION_ID
                 )
         )
                 .isInstanceOf(
@@ -482,7 +486,6 @@ class JwtServiceTest {
     }
 
     @Test
-    @SuppressWarnings("DataFlowIssue")
     void nullSubjectIsRejectedBeforeEncoding() {
         assertThatThrownBy(() ->
                 jwtService.generateToken(

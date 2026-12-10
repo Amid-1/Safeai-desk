@@ -1,5 +1,6 @@
 package ru.safeai.gateway.auth.integration;
 
+import ru.safeai.gateway.testsupport.PostgresTestMigrationBootstrap;
 import jakarta.persistence.EntityManager;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.AfterEach;
@@ -11,7 +12,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
@@ -25,6 +25,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -114,6 +116,7 @@ import static org.mockito.Mockito.when;
         RefreshReuseAuditService.class,
         RefreshSessionTransactionService.class,
         RefreshTokenService.class,
+        AccessSessionSecurityService.class,
         LoginSessionTransactionService.class,
         UserSecurityMutationTestService.class,
         UserSessionRevocationService.class,
@@ -142,9 +145,14 @@ class AuthPostgresConcurrencyIT {
     private static final int CONCURRENT_CLEANUP_BATCH_SIZE = 4;
 
     @Container
-    @ServiceConnection
     static final PostgreSQLContainer POSTGRES =
             new PostgreSQLContainer("pgvector/pgvector:pg17");
+
+    @DynamicPropertySource
+    static void isolatedMigrationProperties(DynamicPropertyRegistry registry) {
+        PostgresTestMigrationBootstrap.configureSpring(registry, POSTGRES);
+    }
+
 
     @Autowired
     private RefreshTokenService refreshTokenService;
@@ -188,6 +196,12 @@ class AuthPostgresConcurrencyIT {
     private JwtService jwtService;
 
     @MockitoBean
+    private AccessLogoutService accessLogoutService;
+
+    @Autowired
+    private AccessSessionSecurityService accessSessionSecurityService;
+
+    @MockitoBean
     private AuthEventService authEventService;
 
     @MockitoBean
@@ -222,6 +236,11 @@ class AuthPostgresConcurrencyIT {
         Clock clock() {
             return Clock.fixed(NOW, ZoneOffset.UTC);
         }
+    }
+
+    @Test
+    void migrationHistoryUsesIsolatedOwner() {
+        PostgresTestMigrationBootstrap.verifyMigratedSchema(jdbcTemplate, false);
     }
 
     @AfterEach
@@ -278,11 +297,25 @@ class AuthPostgresConcurrencyIT {
                 .hasSize(1);
 
         assertThat(activeFamilyRows(familyId)).isZero();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), familyId)).isEmpty();
         assertThat(familyReasons(familyId))
                 .containsExactlyInAnyOrder(
                         RefreshTokenRevocationReason.ROTATED.name(),
                         RefreshTokenRevocationReason.REUSE_DETECTED.name()
                 );
+    }
+
+    @Test
+    void retryAfterLostRotationResponseRevokesTheUnreceivedSuccessor() {
+        String original = createLoginRefreshToken(createSeed());
+        UUID familyId = familyIdForRawToken(original);
+
+        refreshTokenService.rotate(original, request("lost-refresh-response"));
+        assertThat(activeFamilyRows(familyId)).isEqualTo(1);
+
+        assertThatThrownBy(() -> refreshTokenService.rotate(original, request("retry-old-token")))
+                .isInstanceOf(RefreshTokenReuseDetectedException.class);
+        assertThat(activeFamilyRows(familyId)).isZero();
     }
 
     @Test
@@ -348,6 +381,7 @@ class AuthPostgresConcurrencyIT {
          */
         assertThat(usableActiveFamilyRows(familyId))
                 .isZero();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), familyId)).isEmpty();
 
         assertThat(revokedFamilyReasons(familyId))
                 .contains(mutation.reason().name());
@@ -1488,4 +1522,40 @@ class AuthPostgresConcurrencyIT {
             Instant lastUsedAt
     ) {
     }
+    @Test
+    void liveFamilySurvivesRotationButNotAccessLogoutAndOtherDeviceRemainsLive() {
+        Seed seed = createSeed();
+        String first = createLoginRefreshToken(seed);
+        String second = createLoginRefreshToken(seed);
+        UUID family = familyIdForRawToken(first);
+        UUID other = familyIdForRawToken(second);
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), family)).isPresent();
+        assertThat(accessSessionSecurityService.getStatus(UUID.randomUUID(), family)).isEmpty();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), UUID.randomUUID())).isEmpty();
+        var rotated = refreshTokenService.rotate(first, request("rotation-keeps-session"));
+        assertThat(rotated.accessTokenSubject().sessionId()).isEqualTo(family);
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), family)).isPresent();
+        var principal = SafeAiUserPrincipal.accessTokenPrincipal(seed.userId(), seed.organizationId(),
+                0L, 0L, Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")), family);
+        assertThat(refreshTokenService.revokeAccessSessionAndReturnSubject(principal)).isPresent();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), family)).isEmpty();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), other)).isPresent();
+        assertThat(refreshTokenService.revokeAccessSessionAndReturnSubject(principal)).isEmpty();
+    }
+
+    @Test
+    void concurrentRotationAndVerifiedAccessLogoutCannotLeaveLiveSession() throws Exception {
+        Seed seed = createSeed();
+        String raw = createLoginRefreshToken(seed);
+        UUID family = familyIdForRawToken(raw);
+        var principal = SafeAiUserPrincipal.accessTokenPrincipal(seed.userId(), seed.organizationId(),
+                0L, 0L, Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")), family);
+        var result = race(() -> rotateAttempt(raw, "access-logout-race"),
+                () -> refreshTokenService.revokeAccessSessionAndReturnSubject(principal));
+        assertThat(result.first()).isInstanceOfAny(RefreshSucceeded.class, RefreshRejected.class);
+        assertThat(result.second()).isPresent();
+        assertThat(accessSessionSecurityService.getStatus(seed.userId(), family)).isEmpty();
+        assertThat(activeFamilyRows(family)).isZero();
+    }
+
 }

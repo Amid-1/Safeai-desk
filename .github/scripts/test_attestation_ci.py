@@ -1,0 +1,488 @@
+# SafeAI-Desk/.github/scripts/test_attestation_ci.py
+"""Negative tests for independent report and migration gates."""
+import importlib.util
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+reports = load('attestation_reports', 'check-attestation-reports.py')
+flyway = load('attestation_migrations', 'check-flyway-migrations.py')
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.xml = self.root / 'jacoco.xml'
+        self.surefire = self.root / 'TEST-suite.xml'
+        self.sources = self.root / 'sources'
+        self.sources.mkdir()
+        self.junit = ET.Element('testsuite', tests=str(len(reports.JAVA)), failures='0', errors='0', skipped='0')
+        for name, (message, _) in reports.JAVA.items():
+            case = ET.SubElement(self.junit, 'testcase', name=name, classname=reports.CLASS)
+            ET.SubElement(case, 'system-out').text = message + ('\n' + reports.AUTHORITY_MARKER if name == 'sourceEvidenceV3' else '')
+        self.jacoco = ET.Element('report')
+        self.pkg = ET.SubElement(self.jacoco, 'package', name=reports.PACKAGE)
+        contract = ET.SubElement(self.jacoco, 'package', name=reports.CONTRACTS)
+        for name in reports.CONTRACT_SOURCES:
+            src = ET.SubElement(contract, 'sourcefile', name=name)
+            if name == 'ChatExecutionAuthorityReader.java':
+                for kind, (covered, total) in reports.AUTHORITY_BASELINE.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
+            elif name == 'ChatExecutionFrozenManifest.java':
+                for kind, percent in reports.MANIFEST_MIN.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+        limits = ET.SubElement(self.jacoco, 'package', name=reports.LIMITS_PACKAGE)
+        ET.SubElement(limits, 'sourcefile', name='ChatErasureLimits.java')
+        for i in range(18):
+            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java'}.get(i, f'Class{i}.java')
+            (self.sources / name).write_text('// fixture')
+            src = ET.SubElement(self.pkg, 'sourcefile', name=name)
+            if i == 0:
+                for kind, (covered, total) in reports.BASELINE.items():
+                    percent = reports.INVENTORY_MIN[kind]
+                    ET.SubElement(src, 'counter', type=kind, covered=str(covered-percent), missed=str(total-covered-(100-percent)))
+            if i == 17:
+                for kind, percent in reports.INVENTORY_MIN.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+        for kind, (covered, total) in reports.BASELINE.items():
+            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
+        self.java = '\n'.join(m for m, _ in reports.JAVA.values()) + '\n' + reports.AUTHORITY_MARKER
+        sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
+        self.psql = sql + '\nATTESTATION MIGRATION PASS: 9 checks; transactional psql, no network'
+        jdbc = '\n'.join(f'PASS V3 JDBC {mode}: durable state {state}' for mode, state in reports.JDBC_CASES.items())
+        self.maven = self.java + '\n' + sql + '\n' + jdbc + '\n' + reports.JDBC_MARKER + '\nATTESTATION MIGRATION PASS: 19 checks; real Flyway\n' \
+            'ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI\n[INFO] BUILD SUCCESS'
+
+    def junit_check(self):
+        ET.ElementTree(self.junit).write(self.surefire)
+        reports.check_junit(self.root)
+
+    def cov_check(self):
+        ET.ElementTree(self.jacoco).write(self.xml)
+        return reports.coverage(self.xml, self.sources)
+
+    def test_valid_reports(self):
+        self.junit_check()
+        self.assertEqual(self.cov_check(), reports.BASELINE)
+        reports.check_logs(self.java, self.psql, self.maven)
+
+    def test_missing_surefire(self):
+        with self.assertRaises(ValueError):
+            reports.check_junit(self.root)
+
+    def test_skipped_case(self):
+        ET.SubElement(self.junit.find('testcase'), 'skipped')
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_flaky_case(self):
+        ET.SubElement(self.junit.find('testcase'), 'flakyFailure')
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_duplicate_case(self):
+        self.junit.append(self.junit.find('testcase'))
+        self.junit.set('tests', str(len(reports.JAVA)+1))
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_missing_case(self):
+        self.junit.remove(self.junit.find('testcase'))
+        self.junit.set('tests', str(len(reports.JAVA)-1))
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_missing_suite_marker(self):
+        self.junit.find('testcase/system-out').text = 'PASS'
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_incomplete_sql(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('69 checks', '68 checks'))
+
+    def test_psql_cannot_replace_flyway(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.psql + '\nBUILD SUCCESS')
+
+    def test_duplicate_markers_denied(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java + '\n' + self.java, self.psql, self.maven)
+
+    def test_missing_jdbc_suite(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace(reports.JDBC_MARKER, 'SKIPPED'))
+
+    def test_missing_jdbc_case(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('PASS V3 JDBC race10:', 'SKIPPED:'))
+
+    def test_wrong_reconciliation_state(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('close-fault: durable state 1|1|1', 'close-fault: durable state 0|0|0'))
+
+    def test_duplicate_jdbc_case(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven+'\nPASS V3 JDBC valid: durable state 1|1|1')
+
+    def test_missing_maven_v3_marker(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace(reports.JAVA['sourceEvidenceV3'][0], 'SKIPPED'))
+
+    def test_missing_authority_marker_junit(self):
+        self.junit.find("testcase[@name='sourceEvidenceV3']/system-out").text = reports.JAVA['sourceEvidenceV3'][0]
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_missing_authority_marker_log(self):
+        for java, maven in ((self.java.replace(reports.AUTHORITY_MARKER, 'SKIPPED'), self.maven),
+                            (self.java, self.maven.replace(reports.AUTHORITY_MARKER, 'SKIPPED'))):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java, self.psql, maven)
+
+    def test_authority_coverage_regression(self):
+        src = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']/sourcefile[@name='ChatExecutionAuthorityReader.java']")
+        c = src.find("counter[@type='BRANCH']")
+        covered, total = reports.AUTHORITY_BASELINE['BRANCH']
+        c.set('covered',str(covered-1)); c.set('missed',str(total-covered+1))
+        with self.assertRaisesRegex(ValueError,'Authority BRANCH regression'):
+            self.cov_check()
+
+    def test_authority_missing_counter(self):
+        src = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']/sourcefile[@name='ChatExecutionAuthorityReader.java']")
+        src.remove(src.find("counter[@type='LINE']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_missing_v3_source(self):
+        (self.sources / 'LabSourceEvidenceV3.java').unlink()
+        self.pkg.remove(self.pkg.find("sourcefile[@name='LabSourceEvidenceV3.java']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_missing_package_check(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('ATTESTATION PACKAGE PASS:', 'SKIPPED:'))
+
+    def test_no_build_success(self):
+        with self.assertRaises(ValueError):
+            reports.check_logs(self.java, self.psql, self.maven.replace('BUILD SUCCESS', 'BUILD FAILURE'))
+
+    def test_missing_inventory_suite_marker(self):
+        self.junit.find("testcase[@name='inventoryVerification']/system-out").text = 'SKIPPED'
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_missing_inventory_marker_log(self):
+        marker = reports.JAVA['inventoryVerification'][0]
+        for java, maven in ((self.java.replace(marker, 'SKIPPED'), self.maven),
+                            (self.java, self.maven.replace(marker, 'SKIPPED'))):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java, self.psql, maven)
+
+    def test_missing_manifest_source(self):
+        pkg = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']")
+        pkg.remove(pkg.find("sourcefile[@name='ChatExecutionFrozenManifest.java']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_missing_inventory_source(self):
+        (self.sources / 'JdbcInventorySource.java').unlink()
+        self.pkg.remove(self.pkg.find("sourcefile[@name='JdbcInventorySource.java']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_inventory_coverage_regression(self):
+        src = self.pkg.find("sourcefile[@name='JdbcInventorySource.java']")
+        c = src.find("counter[@type='BRANCH']")
+        c.set('covered', str(reports.INVENTORY_MIN['BRANCH']-1))
+        c.set('missed', str(101-reports.INVENTORY_MIN['BRANCH']))
+        with self.assertRaisesRegex(ValueError, 'JdbcInventorySource.java BRANCH below'):
+            self.cov_check()
+
+    def test_manifest_coverage_regression(self):
+        src = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']/sourcefile[@name='ChatExecutionFrozenManifest.java']")
+        c = src.find("counter[@type='LINE']")
+        c.set('covered', str(reports.MANIFEST_MIN['LINE']-1))
+        c.set('missed', str(101-reports.MANIFEST_MIN['LINE']))
+        with self.assertRaisesRegex(ValueError, 'ChatExecutionFrozenManifest.java LINE below'):
+            self.cov_check()
+
+    def test_missing_limits_source(self):
+        pkg = self.jacoco.find("package[@name='ru/safeai/gateway/chat/service']")
+        pkg.remove(pkg.find('sourcefile'))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_missing_sourcefile(self):
+        self.pkg.remove(self.pkg.find('sourcefile'))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_missing_contract_package(self):
+        self.jacoco.remove(self.jacoco.findall('package')[1])
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_coverage_regression(self):
+        for node in (self.pkg, self.pkg.find('sourcefile')):
+            c = node.find("counter[@type='LINE']")
+            c.set('covered', str(int(c.get('covered'))-1))
+            c.set('missed', str(int(c.get('missed'))+1))
+        with self.assertRaisesRegex(ValueError, 'regression'):
+            self.cov_check()
+
+    def test_denominator_shrink(self):
+        for node in (self.pkg, self.pkg.find('sourcefile')):
+            c = node.find("counter[@type='BRANCH']")
+            c.set('missed', str(int(c.get('missed'))-1))
+        with self.assertRaisesRegex(ValueError, 'denominator'):
+            self.cov_check()
+
+    def test_inconsistent_counter(self):
+        self.pkg.find("counter[@type='LINE']").set('covered', '9999')
+        with self.assertRaisesRegex(ValueError, 'reconcile'):
+            self.cov_check()
+
+
+class V110AuthorityReportTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = load('v110_authority_reports', 'check-v110-authority-reports.py')
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.xml = self.root / f'TEST-{self.gate.CLASS}.xml'
+        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests=str(len(self.gate.CASES)), failures='0', errors='0', skipped='0')
+        for name in sorted(self.gate.CASES):
+            ET.SubElement(self.suite,'testcase',name=name,classname=self.gate.CLASS)
+
+    def verify(self):
+        ET.ElementTree(self.suite).write(self.xml)
+        self.gate.verify(self.root)
+
+    def test_real_suite_accepted(self):
+        self.verify()
+
+    def test_missing_real_case_denied(self):
+        self.suite.remove(self.suite.find('testcase'))
+        self.suite.set('tests',str(len(self.gate.CASES)-1))
+        with self.assertRaisesRegex(ValueError,'Missing real V110 cases'):
+            self.verify()
+
+    def test_skipped_real_case_denied(self):
+        ET.SubElement(self.suite.find('testcase'),'skipped')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_duplicate_real_case_denied(self):
+        self.suite.append(self.suite.find('testcase'))
+        self.suite.set('tests',str(len(self.gate.CASES)+1))
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_flaky_real_case_denied(self):
+        ET.SubElement(self.suite.find('testcase'),'flakyFailure')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+
+class V111InventoryReportTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = load('v111_inventory_reports', 'check-v111-inventory-reports.py')
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.xml = self.root / f'TEST-{self.gate.CLASS}.xml'
+        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='3', failures='0', errors='0', skipped='0')
+        self.case = ET.SubElement(self.suite,'testcase',name=self.gate.MAIN_CASE,classname=self.gate.CLASS)
+        self.output = ET.SubElement(self.case,'system-out')
+        self.output.text = '\n'.join(self.gate.MARKERS)
+        self.boundary = ET.SubElement(self.suite, 'testcase', name=self.gate.BOUNDARY_CASE, classname=self.gate.CLASS)
+        self.boundary_output = ET.SubElement(self.boundary, 'system-out')
+        self.boundary_output.text = self.gate.BOUNDARY_MARKER
+        self.retrieval = ET.SubElement(self.suite, 'testcase', name=self.gate.RETRIEVAL_CASE, classname=self.gate.CLASS)
+        self.retrieval_output = ET.SubElement(self.retrieval, 'system-out')
+        self.retrieval_output.text = self.gate.RETRIEVAL_MARKER + '\n' + self.gate.RETRIEVAL_PERFORMANCE_MARKER
+
+    def verify(self):
+        ET.ElementTree(self.suite).write(self.xml)
+        self.gate.verify(self.root)
+
+    def test_complete_suite(self):
+        self.verify()
+
+    def test_missing_marker(self):
+        self.output.text = '\n'.join(self.gate.MARKERS[:-1])
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_duplicate_marker(self):
+        self.output.text += '\n' + self.gate.MARKERS[0]
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_receipt_not_reconciled(self):
+        self.output.text = self.output.text.replace('post-consumption-hold 1|1|1','post-consumption-hold 0|0|0')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_missing_case(self):
+        self.suite.remove(self.case)
+        self.suite.set('tests','2')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_missing_boundary_case(self):
+        self.suite.remove(self.boundary)
+        self.suite.set('tests', '2')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_missing_retrieval_case(self):
+        self.suite.remove(self.retrieval)
+        self.suite.set('tests', '2')
+        with self.assertRaisesRegex(ValueError, 'Missing real V111 cases'):
+            self.verify()
+
+    def test_retrieval_marker_in_wrong_case(self):
+        self.retrieval_output.text = ''
+        self.output.text += '\n' + self.gate.RETRIEVAL_MARKER
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_retrieval_performance_marker_missing(self):
+        self.retrieval_output.text = self.gate.RETRIEVAL_MARKER
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_retrieval_performance_marker_duplicate(self):
+        self.retrieval_output.text += '\n' + self.gate.RETRIEVAL_PERFORMANCE_MARKER
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_boundary_marker_in_wrong_case(self):
+        self.boundary_output.text = ''
+        self.output.text += '\n' + self.gate.BOUNDARY_MARKER
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_failed_or_skipped_case(self):
+        for tag in ('failure','error','skipped','flakyFailure','rerunError'):
+            with self.subTest(tag=tag):
+                child=ET.SubElement(self.case,tag)
+                with self.assertRaises(ValueError):
+                    self.verify()
+                self.case.remove(child)
+
+
+class CodeqlWrapperStartupTests(unittest.TestCase):
+    """Run the actual workflow startup commands against a deterministic local stub.
+    No network, real Maven download, or CodeQL success is implied by this test."""
+    def setUp(self):
+        self.workflow = (Path(__file__).resolve().parents[1] / 'workflows' / 'security-ci.yml').read_text()
+        self.blocks = []
+        for module, init in (('Backend', 'Инициализация CodeQL'),
+                             ('Attestation', 'Инициализация CodeQL Attestation')):
+            pattern = (r'(?m)^      - name: Инициализация Maven Wrapper для ' + module
+                       + r'\n(?:(?!^      - name:)[\s\S])*?^        run: \|\n((?:^          .*\n)+)')
+            match = re.search(pattern, self.workflow)
+            self.assertIsNotNone(match, f'Missing Maven startup for {module}')
+            self.blocks.append('\n'.join(line[10:] for line in match[1].splitlines()))
+            self.assertLess(match.start(), self.workflow.index('      - name: ' + init + '\n'))
+
+    def run_startup(self, script, success_on):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wrapper = root / 'mvnw'
+            wrapper.write_text('#!/bin/sh\n'
+                               'test "$#" -eq 1 && test "$1" = --version || exit 99\n'
+                               'count=0\n'
+                               'if [ -f attempts ]; then count=$(cat attempts); fi\n'
+                               'count=$((count+1))\n'
+                               'printf "%s\\n" "$count" > attempts\n'
+                               f'test "$count" -ge {success_on}\n')
+            wrapper.chmod(0o700)
+            result = subprocess.run(['bash', '-c', 'sleep() { :; }\n' + script],
+                                    cwd=root, capture_output=True, text=True, timeout=10)
+            return result.returncode, int((root / 'attempts').read_text())
+
+    def test_startup_recovers_two_transient_failures(self):
+        for script in self.blocks:
+            self.assertEqual(self.run_startup(script, 3), (0, 3))
+
+    def test_startup_does_not_retry_success(self):
+        for script in self.blocks:
+            self.assertEqual(self.run_startup(script, 1), (0, 1))
+
+    def test_startup_fails_closed_after_three_attempts(self):
+        for script in self.blocks:
+            result, attempts = self.run_startup(script, 99)
+            self.assertNotEqual(result, 0)
+            self.assertEqual(attempts, 3)
+
+
+class MigrationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.directory = self.repo / flyway.ATTESTATION_MIGRATIONS
+        self.directory.mkdir(parents=True)
+        for name in ('V1__identity_binding.sql', 'V2__step_up.sql',
+                     'V3__permit_issuance.sql', 'V4__persistent_intent.sql'):
+            (self.directory / name).write_text('SELECT 1;\n')
+        for args in (('init', '-q'), ('config', 'user.email', 'ci@example.invalid'),
+                     ('config', 'user.name', 'CI'), ('add', '.'), ('commit', '-qm', 'fixture')):
+            subprocess.run(['git', *args], cwd=self.repo, check=True)
+
+    def check(self):
+        return flyway.validate_immutability(self.repo, 'HEAD', flyway.ATTESTATION_MIGRATIONS)
+
+    def test_unchanged(self):
+        self.assertEqual(self.check(), (4, 4))
+
+    def test_append(self):
+        (self.directory / 'V5__next.sql').write_text('SELECT 2;\n')
+        self.assertEqual(self.check(), (5, 4))
+
+    def test_edit_denied(self):
+        (self.directory / 'V1__identity_binding.sql').write_text('SELECT 2;\n')
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_delete_denied(self):
+        (self.directory / 'V4__persistent_intent.sql').unlink()
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_gap_denied(self):
+        (self.directory / 'V6__next.sql').write_text('SELECT 2;\n')
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_repeatable_denied(self):
+        (self.directory / 'R__bypass.sql').write_text('SELECT 2;\n')
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_symlink_denied(self):
+        (self.directory / 'V5__link.sql').symlink_to(self.directory / 'V1__identity_binding.sql')
+        with self.assertRaises(ValueError):
+            self.check()
+
+
+if __name__ == '__main__':
+    unittest.main()

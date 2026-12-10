@@ -9,6 +9,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Component;
 
 import ru.safeai.gateway.common.security.RoleAuthorityMapper;
+import ru.safeai.gateway.common.security.AccessJwtPolicy;
 import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
 
 import java.math.BigDecimal;
@@ -59,6 +60,7 @@ implements Converter<Jwt, AbstractAuthenticationToken> {
          * валидируется, чтобы подписанный token не мог обходить schema contract.
          */
         parseUuid(jwtId, "jti");
+        UUID sessionId = parseUuid(requiredStringClaim(jwt, "sid"), "sid");
 
         String userId = requiredStringClaim(
                 jwt,
@@ -136,7 +138,7 @@ implements Converter<Jwt, AbstractAuthenticationToken> {
                     ),
                     tokenVersion,
                     organizationAuthVersion,
-                    authorities
+                    authorities, sessionId
             );
         } catch (IllegalArgumentException
                  | NullPointerException exception) {
@@ -245,7 +247,7 @@ implements Converter<Jwt, AbstractAuthenticationToken> {
             String claimName
     ) {
         try {
-            return UUID.fromString(value);
+            return AccessJwtPolicy.parseCanonicalUuid(value);
         } catch (IllegalArgumentException exception) {
             throw new BadJwtException(
                     "JWT claim is not a valid UUID: "

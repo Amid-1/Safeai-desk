@@ -145,8 +145,8 @@ public final class ProductionSecurityInvariantValidator
                         .trustedProxyCidrs()
                         .stream()
                         .anyMatch(cidr ->
-                                "0.0.0.0/0".equals(cidr)
-                                        || "::/0".equals(cidr)
+                                cidr.contains("/")
+                                        && Integer.parseInt(cidr.substring(cidr.lastIndexOf('/') + 1)) == 0
                         );
 
         if (trustAll) {

@@ -162,4 +162,32 @@ class AuthCookieServiceTest {
                 .startsWith(name + "=")
                 .contains("Path=" + path, "Max-Age=0"));
     }
+    @Test
+    void duplicateCredentialCookiesAreRejectedEvenWhenBlankOrIdentical() {
+        AuthCookieService service = new AuthCookieService(settings(false, "Lax", null,
+                "safeai-access", "safeai-refresh"));
+        for (String second : List.of("", "secret-a", "secret-b")) {
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.setCookies(new Cookie("safeai-access", "secret-a"),
+                    new Cookie("safeai-access", second));
+            assertThatThrownBy(() -> service.extractAccessToken(request))
+                    .isInstanceOf(ru.safeai.gateway.auth.exception.AmbiguousAuthCookieException.class)
+                    .hasMessageNotContaining("secret");
+            request.setCookies(new Cookie("safeai-refresh", second),
+                    new Cookie("safeai-refresh", "secret-a"));
+            assertThatThrownBy(() -> service.extractRefreshToken(request))
+                    .isInstanceOf(ru.safeai.gateway.auth.exception.AmbiguousAuthCookieException.class);
+        }
+    }
+
+    @Test
+    void unrelatedDuplicateCookiesDoNotAffectAccessCredential() {
+        AuthCookieService service = new AuthCookieService(settings(false, "Lax", null,
+                "safeai-access", "safeai-refresh"));
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setCookies(new Cookie("other", "a"), new Cookie("other", "b"),
+                new Cookie("safeai-access", "access"));
+        assertThat(service.extractAccessToken(request)).isEqualTo("access");
+    }
+
 }
