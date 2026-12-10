@@ -33,3 +33,11 @@ WHERE indexdef ILIKE '%USING hnsw%'
 ORDER BY 1,2,3;
 \echo === Flyway history table (check manually if not in public) ===
 SELECT to_regclass('public.flyway_schema_history') AS flyway_history;
+
+\echo === V111 independent inventory metadata (no repair or enabling) ===
+SELECT rolname,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,rolinherit
+FROM pg_roles WHERE rolname='safeai_erasure_inventory_source';
+SELECT p.oid::regprocedure AS routine,pg_get_userbyid(p.proowner) AS owner,p.proacl,p.proconfig,
+       encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') AS body_sha256
+FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+WHERE n.nspname='public' AND p.proname='observe_execution_inventory_v111';

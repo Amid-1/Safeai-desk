@@ -46,7 +46,8 @@ class ChatExecutionInventoryReaderIT {
     @Container
     private static final GenericContainer<?> POSTGRES = new GenericContainer<>(DockerImageName.parse(IMAGE))
         .withEnv("POSTGRES_PASSWORD", ROOT_PASSWORD).withEnv("POSTGRES_DB", "inventory_test")
-        .withExposedPorts(5432).waitingFor(Wait.forLogMessage(".*database system is ready to accept connections.*\\n", 2).withStartupTimeout(Duration.ofMinutes(2)));
+        .withExposedPorts(5432).waitingFor(Wait.forLogMessage(".*database system is ready to accept connections.*\\n", 2)
+            .withStartupTimeout(Duration.ofMinutes(2)));
     private static final UUID REQUEST = id(1), ORG = id(2), OWNER = id(3), CHAT = id(4);
     private static final UUID OTHER_ORG = id(5), OTHER_OWNER = id(6), OTHER_CHAT = id(7), TURN = id(8);
     private static final List<Blocker> FOUNDATION = List.of(Blocker.VERIFIED_IDENTITY_REQUIRED,

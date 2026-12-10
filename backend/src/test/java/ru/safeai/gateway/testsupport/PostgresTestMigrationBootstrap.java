@@ -119,17 +119,30 @@ public final class PostgresTestMigrationBootstrap {
                 statement.execute("""
                         CREATE ROLE safeai_erasure_authority_source LOGIN PASSWORD 'test-only-v109-source-password'
                             NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+                        CREATE ROLE safeai_erasure_inventory_source NOLOGIN
+                            NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+                        GRANT USAGE ON SCHEMA public TO safeai_erasure_inventory_source;
                         CREATE ROLE safeai_migrator LOGIN PASSWORD 'test-only-shared-migrator-password'
                             NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
                         REVOKE CREATE ON SCHEMA public FROM PUBLIC;
                         ALTER SCHEMA public OWNER TO safeai_migrator;
                         CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+                        REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+                        ALTER DEFAULT PRIVILEGES FOR ROLE safeai_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+                        DO $vector_acl$ DECLARE f record; BEGIN
+                            FOR f IN SELECT p.oid::regprocedure AS signature FROM pg_proc p
+                                JOIN pg_depend d ON d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e'
+                                JOIN pg_extension e ON e.oid=d.refobjid AND e.extname='vector' WHERE NOT p.prosecdef
+                            LOOP
+                                EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO safeai_migrator,safeai_app,safeai_chat_erasure_worker,safeai_knowledge_erasure_worker',f.signature);
+                            END LOOP;
+                        END; $vector_acl$;
                         """);
                 statement.execute("""
                         DO $$ BEGIN
                             EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC',current_database());
                             EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO safeai_migrator',current_database());
-                            EXECUTE format('GRANT CONNECT ON DATABASE %I TO safeai_erasure_authority_source',current_database());
+                            EXECUTE format('GRANT CONNECT ON DATABASE %I TO safeai_erasure_authority_source,safeai_erasure_inventory_source',current_database());
                         END $$;
                         """);
                 if (recordedV0) {
@@ -166,7 +179,7 @@ public final class PostgresTestMigrationBootstrap {
     public static void verifyMigratedSchema(JdbcTemplate jdbc, boolean recordedV0) {
         Boolean history = jdbc.queryForObject("""
                 SELECT count(*) FILTER (WHERE version='0' AND success)=?
-                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,110) v) AND success)=110
+                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,111) v) AND success)=111
                     AND bool_and(success AND (version='0' OR installed_by='safeai_migrator'))
                 FROM public.flyway_schema_history WHERE version IS NOT NULL
                 """, Boolean.class, recordedV0 ? 1 : 0);
@@ -197,6 +210,7 @@ public final class PostgresTestMigrationBootstrap {
                     || !Files.isRegularFile(migrations.resolve("V108__erasure_review_guard_lock_privileges.sql"))
                     || !Files.isRegularFile(migrations.resolve("V109__execution_authority_registry.sql"))
                     || !Files.isRegularFile(migrations.resolve("V110__execution_authority_hardening.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V111__execution_inventory_source.sql"))
                     || Files.exists(migrations.resolve("V0__test_chat_erasure_roles.sql"))) {
                 throw new IllegalStateException("Expected isolated production migration directory");
             }

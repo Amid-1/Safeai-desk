@@ -296,11 +296,23 @@ cd ~/Workspace/Projects/Products/SafeAI-Desk/backend
 ./mvnw clean test
 ```
 
+Полная сборка без пропуска нагрузочных тестов:
+```bash
+./mvnw clean verify \
+  -Dsafeai.erasure.load-tests=true \
+  -Dsafeai.usage.performance=true
+```
+
 Полная проверка с тестами, сборкой JAR и отчётом JaCoCo:
 
 ```bash
 cd ~/Workspace/Projects/Products/SafeAI-Desk/backend
 ./mvnw clean verify
+```
+
+покрытие JaCoCo:
+```bash
+open target/site/jacoco/index.html
 ```
 
 Статическая проверка Java, последовательности миграций и изменений Git:

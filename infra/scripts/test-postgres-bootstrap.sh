@@ -126,6 +126,10 @@ assert_sql "V109 authority source is disabled and isolated by default" \
     "SELECT NOT (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit) AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=pg_roles.oid OR m.roleid=pg_roles.oid) FROM pg_roles WHERE rolname='safeai_erasure_authority_source'"
 assert_sql "authority source database capabilities are minimal" \
     "SELECT has_database_privilege('safeai_erasure_authority_source',current_database(),'CONNECT') AND NOT has_database_privilege('safeai_erasure_authority_source',current_database(),'CREATE,TEMP') AND NOT has_schema_privilege('safeai_erasure_authority_source','public','CREATE')"
+assert_sql "V111 inventory source is disabled and isolated by default" \
+    "SELECT NOT (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit) AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=pg_roles.oid OR m.roleid=pg_roles.oid) FROM pg_roles WHERE rolname='safeai_erasure_inventory_source'"
+assert_sql "inventory source database capabilities are minimal" \
+    "SELECT has_database_privilege('safeai_erasure_inventory_source',current_database(),'CONNECT') AND NOT has_database_privilege('safeai_erasure_inventory_source',current_database(),'CREATE,TEMP') AND NOT has_schema_privilege('safeai_erasure_inventory_source','public','CREATE') AND has_schema_privilege('safeai_erasure_inventory_source','public','USAGE')"
 assert_sql "runtime user has no elevated role attributes" \
     "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) FROM pg_roles WHERE rolname = 'safeai_app'"
 assert_sql "runtime user cannot CREATE on public schema" \

@@ -36,6 +36,22 @@ set +a
 echo 'STOPPING public-facing services. They will NOT be restarted automatically.'
 docker compose --env-file "$env_file" -f "$compose_file" stop nginx backend
 # No EXIT trap may restart backend or nginx after ANY outcome, including success.
+# An independent inventory session must not overlap destructive recovery.
+# Do not silently disable the role or terminate an active external session.
+inventory_restore_guard() {
+    docker compose --env-file "$env_file" -f "$compose_file" exec -T postgres \
+      sh -euc 'export PGPASSWORD="$(tr -d "\r\n" < /run/secrets/postgres_bootstrap_password)"; psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+DO $inventory_restore$
+BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname='safeai_erasure_inventory_source' AND rolcanlogin)
+       OR EXISTS (SELECT FROM pg_stat_activity WHERE usename='safeai_erasure_inventory_source') THEN
+        RAISE EXCEPTION 'Inventory source must be disabled and all sessions closed before restore';
+    END IF;
+END;
+$inventory_restore$;
+SQL
+}
+inventory_restore_guard
 echo 'Restoring live database from encrypted backup; this is destructive.'
 age --decrypt --identity "$SAFEAI_BACKUP_AGE_IDENTITY_FILE" "$backup_file" \
     | docker compose --env-file "$env_file" -f "$compose_file" exec -T postgres \
@@ -59,10 +75,14 @@ bootstrap_id="$(docker compose --env-file "$env_file" -f "$compose_file" ps -aq 
 [[ -n "$bootstrap_id" ]] || { echo 'db-bootstrap job missing' >&2; exit 1; }
 exit_code="$(docker wait "$bootstrap_id")"
 [[ "$exit_code" == 0 ]] || { echo "db-bootstrap failed ($exit_code)" >&2; exit 1; }
+inventory_restore_guard
 cat <<'NOTICE'
 RESTORE COMMAND COMPLETED; APPLICATION REMAINS OFFLINE.
 Before restoring service, perform the independent WORM/deletion-journal
 reconciliation, validate Flyway and database integrity, check data retention,
 review application and search indexes, and explicitly approve reopening traffic.
+V111: NOLOGIN is mandatory during recovery. --no-privileges removes routine
+ACLs; restore the reviewed exact grants offline and run RuntimeAclPolicy.
+Do not enable Inventory or Authority source credentials during recovery.
 This script intentionally never calls 'up -d backend nginx'.
 NOTICE

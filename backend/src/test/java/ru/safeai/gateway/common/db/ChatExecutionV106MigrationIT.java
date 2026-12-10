@@ -97,7 +97,7 @@ class ChatExecutionV106MigrationIT {
             }
             migrate(url);
             try (var c = connect(url, MIGRATOR)) {
-                assertEquals(110L, number(c, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(111L, number(c, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals("SEALED", text(c, "SELECT mode FROM public.chat_execution_cutover_v106"));
                 assertEquals("REVOKED", text(c, "SELECT state FROM public.erasure_execution_permits_v106 WHERE permit_id=" + lit(permit)));
                 assertEquals(8L, number(c, "SELECT count(*) FROM public.erasure_execution_identifiers_v106 WHERE permit_id=" + lit(permit)));
@@ -201,7 +201,7 @@ class ChatExecutionV106MigrationIT {
                  var worker = connect(url, WORKER); var knowledge = connect(url, KNOWLEDGE_WORKER);
                  var opA = connect(url, OPERATOR_A); var opB = connect(url, OPERATOR_B)) {
                 verifyV108Private(owner, app, worker, knowledge, opA, opB);
-                assertEquals(110L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(111L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals(authority, epoch(owner, "authority_epoch"));
                 assertEquals(holds, epoch(owner, "all_holds_epoch"));
                 assertEquals(438264452L, number(owner, "SELECT checksum FROM public.flyway_schema_history WHERE version='107' AND success"));
@@ -296,6 +296,22 @@ class ChatExecutionV106MigrationIT {
             + ",last_event_code='APPROVED_REVIEW_ONLY',last_key='v108-review-approval',"
             + "reason_code='VERIFIED_OWNER_REQUEST',updated_at=transaction_timestamp()"
             + " WHERE request_id=" + lit(REQUEST) + " AND organization_id=" + lit(ORG);
+    }
+
+    /** Use the same signed action/key as the existing V108 approval fixture.
+     * A wrong signed key must be rejected even in the disposable V111 database. */
+    private static void approveV111Fixture(Connection app) throws Exception {
+        assertFalse(app.getAutoCommit());
+        var savepoint = app.setSavepoint();
+        try {
+            actorProof(app, LEGAL_A, "APPROVED_REVIEW_ONLY", 1, "v111-mismatched-proof");
+            denied(app, "42501", reviewDecision(LEGAL_A));
+        } finally {
+            app.rollback(savepoint);
+            app.releaseSavepoint(savepoint);
+        }
+        actorProof(app, LEGAL_A, "APPROVED_REVIEW_ONLY", 1, "v108-review-approval");
+        execute(app, reviewDecision(LEGAL_A));
     }
 
     private static void rejectReviewDecision(Connection app, UUID actor, boolean validProof, String sqlState) throws Exception {
@@ -517,7 +533,7 @@ class ChatExecutionV106MigrationIT {
             try (var owner = connect(url, MIGRATOR); var app = connect(url, APP);
                  var worker = connect(url, WORKER); var knowledge = connect(url, KNOWLEDGE_WORKER);
                  var operatorA = connect(url, OPERATOR_A); var operatorB = connect(url, OPERATOR_B)) {
-                assertEquals(110L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(111L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals("LEGACY_COMPATIBILITY", text(owner, "SELECT mode FROM public.chat_execution_cutover_v106"));
                 assertEquals(initialAuthority, epoch(owner, "authority_epoch"));
                 assertEquals(initialHolds, epoch(owner, "all_holds_epoch"));
@@ -588,7 +604,7 @@ class ChatExecutionV106MigrationIT {
             try (var owner = connect(url, MIGRATOR); var app = connect(url, APP);
                  var source = connect(url, sourceLogin); var worker = connect(url, WORKER);
                  var knowledge = connect(url, KNOWLEDGE_WORKER); var opA = connect(url, OPERATOR_A)) {
-                assertEquals(110L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(111L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals(before, epoch(owner, "authority_epoch"));
                 assertEquals(sourceLogin, text(source, "SELECT session_user"));
                 assertEquals("LEGACY_COMPATIBILITY", text(owner, "SELECT mode FROM public.chat_execution_cutover_v106"));
@@ -838,6 +854,428 @@ class ChatExecutionV106MigrationIT {
         }
     }
 
+    @Test
+    void v111ProvisioningUpgradeAndInventoryIsolation() throws Exception {
+        try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
+                .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)
+                .withEnv("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256")) {
+            pg.start();
+            String url = pg.getJdbcUrl();
+            bootstrap(url, pg.getUsername());
+            migrateToHistoricalVersion(url, "110");
+            String history;
+            String login = "safeai_erasure_inventory_source";
+            String sql = "SELECT * FROM public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(ORG) + ")";
+            try (var root = connect(url, pg.getUsername()); var owner = connect(url, MIGRATOR)) {
+                seed(owner);
+                history = text(owner, "SELECT string_agg(version||':'||checksum,',' ORDER BY installed_rank) FROM public.flyway_schema_history WHERE version IS NOT NULL");
+                execute(root, "REVOKE CONNECT ON DATABASE " + DB + " FROM " + login);
+                execute(root, "REVOKE USAGE ON SCHEMA public FROM " + login);
+                execute(root, "DROP ROLE " + login);
+                assertTrue(assertThrows(Exception.class, () -> migrateToHistoricalVersion(url, "111"))
+                    .getMessage().contains("V111 unsafe or missing inventory role"));
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='111'"));
+                assertTrue(flag(owner, "SELECT to_regprocedure('public.observe_execution_inventory_v111(uuid,uuid)') IS NULL"));
+                var prepare = java.nio.file.Path.of("../infra/postgres/prepare-inventory-source-v111.sql");
+                if (!Files.isRegularFile(prepare)) {
+                    prepare = java.nio.file.Path.of("infra/postgres/prepare-inventory-source-v111.sql");
+                }
+                execute(root, Files.readString(prepare));
+                execute(root, "ALTER ROLE " + login + " LOGIN");
+                assertTrue(assertThrows(Exception.class, () -> migrateToHistoricalVersion(url, "111"))
+                    .getMessage().contains("V111 unsafe or missing inventory role"));
+                execute(root, "ALTER ROLE " + login + " NOLOGIN");
+                execute(owner, "GRANT SELECT(content) ON public.chat_messages TO " + login);
+                assertTrue(assertThrows(Exception.class, () -> migrateToHistoricalVersion(url, "111"))
+                    .getMessage().contains("V111 unexpected effective inventory privileges"));
+                execute(owner, "REVOKE SELECT(content) ON public.chat_messages FROM " + login);
+                // Mixed pg_class relation types must not cause SQLSTATE 42809, even
+                // when the planner reorders filters. An actual sequence grant must deny.
+                execute(owner, "CREATE SEQUENCE public.inventory_acl_probe_v111");
+                try {
+                    execute(owner, "GRANT USAGE ON SEQUENCE public.inventory_acl_probe_v111 TO " + login);
+                    assertTrue(assertThrows(Exception.class, () -> migrateToHistoricalVersion(url, "111"))
+                        .getMessage().contains("V111 unexpected effective inventory privileges"));
+                    execute(owner, "REVOKE USAGE ON SEQUENCE public.inventory_acl_probe_v111 FROM " + login);
+                } finally {
+                    execute(owner, "DROP SEQUENCE public.inventory_acl_probe_v111");
+                }
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='111'"));
+            }
+            migrate(url);
+            migrate(url);
+            try (var root = connect(url, pg.getUsername()); var owner = connect(url, MIGRATOR);
+                    var app = connect(url, APP); var authority = connect(url, "safeai_erasure_authority_source");
+                    var worker = connect(url, WORKER)) {
+                assertEquals(history, text(owner, "SELECT string_agg(version||':'||checksum,',' ORDER BY installed_rank) FROM public.flyway_schema_history WHERE version IS NOT NULL AND version<>'111'"));
+                assertEquals(1L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='111' AND success"));
+                assertFalse(flag(root, "SELECT rolcanlogin FROM pg_roles WHERE rolname='" + login + "'"));
+                for (var deniedRole : List.of(app, authority, worker, owner)) {
+                    denied(deniedRole, "42501", sql);
+                }
+                // The disposable test explicitly enables only its own independent login.
+                execute(root, "ALTER ROLE " + login + " LOGIN PASSWORD '" + PASSWORD + "'");
+                try (var source = connect(url, login)) {
+                    assertEquals(0L, number(source, "SELECT count(*) FROM (" + sql + ") observed"));
+                    denied(source, "42501", "SELECT * FROM public.chat_messages");
+                    denied(source, "42501", "UPDATE public.chat_messages SET content='forbidden'");
+                    denied(source, "42501", "CREATE TEMP TABLE forbidden(id int)");
+                    denied(source, "42501", "SET ROLE safeai_migrator");
+                    denied(source, "42501", "SELECT * FROM public.observe_execution_authority_v109(" + lit(REQUEST) + "," + lit(ORG) + "," + lit(LEGAL_B) + ")");
+                    execute(owner, "INSERT INTO public.erasure_review_actor_keys_v105(key_id,secret) VALUES (1,decode('" + PROOF_KEY + "','hex'))");
+                    execute(owner, "INSERT INTO public.erasure_review_authorities_v105(organization_id,user_id,authority,enabled) VALUES(" + lit(ORG) + "," + lit(LEGAL_A) + ",'REVIEW',true),(" + lit(ORG) + "," + lit(LEGAL_B) + ",'LEGAL',true)");
+                    app.setAutoCommit(false);
+                    try {
+                        approveV111Fixture(app);
+                        app.commit();
+                    } finally {
+                        app.rollback();
+                        app.setAutoCommit(true);
+                    }
+                    var ds = new DriverManagerDataSource(url, APP, PASSWORD);
+                    var jdbc = new JdbcTemplate(ds);
+                    var reader = new ChatExecutionInventoryReader(jdbc,
+                        new ChatExecutionAssessment(jdbc, new ErasureCaseAuthority(jdbc, new PlatformProperties(null))),
+                        new DataSourceTransactionManager(ds));
+                    var principal = SafeAiUserPrincipal.accessTokenPrincipal(OWNER, ORG, 0, 0,
+                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+                    var current = reader.collect(REQUEST, principal).manifest();
+                    try (var statement = source.createStatement(); var rs = statement.executeQuery(sql)) {
+                        assertTrue(rs.next());
+                        var scope = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest.Scope(
+                            current.scope().manifestRef(), rs.getObject("request_id", UUID.class),
+                            rs.getObject("organization_id", UUID.class), rs.getObject("owner_id", UUID.class),
+                            rs.getObject("chat_id", UUID.class), rs.getLong("case_version"),
+                            rs.getLong("resource_version"), rs.getString("intake_digest"));
+                        var messages = rs.getArray("message_ids");
+                        var retrievals = rs.getArray("retrieval_run_ids");
+                        try {
+                            var observed = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest(scope,
+                                List.of((UUID[]) messages.getArray()), List.of((UUID[]) retrievals.getArray()));
+                            assertEquals(current, observed);
+                            assertEquals(current.digest(), observed.digest());
+                            assertEquals(List.of(MESSAGE), observed.messageIds());
+                            assertNotNull(rs.getTimestamp("observed_at"));
+                            assertFalse(rs.next());
+                        } finally {
+                            messages.free();
+                            retrievals.free();
+                        }
+                    }
+                    assertEquals(0L, number(source, "SELECT count(*) FROM public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(UUID.randomUUID()) + ")"));
+                    denied(source, "22023", "SELECT * FROM public.observe_execution_inventory_v111(NULL," + lit(ORG) + ")");
+                    source.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                    source.setAutoCommit(false);
+                    try {
+                        denied(source, "23514", sql);
+                    } finally {
+                        source.rollback();
+                        source.setAutoCommit(true);
+                        source.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                    }
+                    execute(owner, "GRANT SELECT(content) ON public.chat_messages TO " + login);
+                    try {
+                        denied(source, "42501", sql);
+                    } finally {
+                        execute(owner, "REVOKE SELECT(content) ON public.chat_messages FROM " + login);
+                    }
+                    assertEquals(1L, number(source, "SELECT count(*) FROM (" + sql + ") observed"));
+                    verifyV111Hardening(root, owner, source, login, sql);
+                    runV111TwoDatabaseAcceptance(pg, root, owner, current);
+                    assertEquals(0L, number(source, "SELECT count(*) FROM (" + sql + ") observed"));
+                    assertEquals("V106 test content", text(owner, "SELECT content FROM public.chat_messages WHERE id=" + lit(MESSAGE)));
+                } finally {
+                    execute(root, "ALTER ROLE " + login + " NOLOGIN PASSWORD NULL");
+                }
+            }
+        }
+    }
+
+    @Test
+    void v111MessageBoundariesAndMutation() throws Exception {
+        // Separate fresh clusters ensure no historical migration or archive guard is bypassed.
+        for (int messages : List.of(10_000, 10_001)) {
+            try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
+                    .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)
+                    .withEnv("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256")) {
+                pg.start();
+                String url = pg.getJdbcUrl();
+                bootstrap(url, pg.getUsername());
+                migrate(url);
+                String login = "safeai_erasure_inventory_source";
+                try (var root = connect(url, pg.getUsername()); var owner = connect(url, MIGRATOR);
+                        var app = connect(url, APP)) {
+                    seed(owner, messages - 1);
+                    execute(owner, "INSERT INTO public.erasure_review_actor_keys_v105(key_id,secret) VALUES (1,decode('" + PROOF_KEY + "','hex'))");
+                    execute(owner, "INSERT INTO public.erasure_review_authorities_v105(organization_id,user_id,authority,enabled) VALUES(" + lit(ORG) + "," + lit(LEGAL_A) + ",'REVIEW',true)");
+                    app.setAutoCommit(false);
+                    try {
+                        approveV111Fixture(app);
+                        app.commit();
+                    } finally {
+                        app.rollback();
+                        app.setAutoCommit(true);
+                    }
+                    execute(root, "ALTER ROLE " + login + " LOGIN PASSWORD '" + PASSWORD + "'");
+                    try (var source = connect(url, login)) {
+                        String call = "public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(ORG) + ")";
+                        String rows = "SELECT count(*) FROM " + call;
+                        String size = "SELECT cardinality(message_ids) FROM " + call;
+                        assertEquals(messages + 1L, number(owner, "SELECT count(*) FROM public.chat_messages WHERE session_id=" + lit(CHAT)));
+                        assertEquals(messages == 10_000 ? 1L : 0L, number(source, rows));
+                        if (messages == 10_000) {
+                            assertEquals(10_000L, number(source, size));
+                            long started = System.nanoTime();
+                            try (var pool = Executors.newFixedThreadPool(4)) {
+                                var tasks = new java.util.ArrayList<java.util.concurrent.Future<Long>>();
+                                for (int i = 0; i < 8; i++) {
+                                    tasks.add(pool.submit(() -> {
+                                        try (var connection = connect(url, login); var statement = connection.createStatement()) {
+                                            statement.setQueryTimeout(5);
+                                            try (var result = statement.executeQuery(size)) {
+                                                assertTrue(result.next());
+                                                long actual = result.getLong(1);
+                                                assertFalse(result.wasNull());
+                                                assertFalse(result.next());
+                                                return actual;
+                                            }
+                                        }
+                                    }));
+                                }
+                                for (var task : tasks) assertEquals(10_000L, task.get(15, TimeUnit.SECONDS).longValue());
+                            }
+                            System.out.println("V111 MESSAGE LOAD: 8 observations, 4 clients, elapsed_ms="
+                                + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+                        }
+                        String definition = text(owner, "SELECT pg_get_functiondef('public.observe_execution_inventory_v111(uuid,uuid)'::regprocedure)");
+                        String predicate = messages == 10_000
+                            ? "AND m.content IS DISTINCT FROM '[СОДЕРЖИМОЕ УДАЛЕНО]'"
+                            : "AND cardinality(messages.ids)<=10000";
+                        assertEquals(1, definition.split(java.util.regex.Pattern.quote(predicate), -1).length - 1);
+                        try {
+                            execute(owner, definition.replace(predicate, ""));
+                            if (messages == 10_000) {
+                                assertEquals(0L, number(source, rows), "Redaction predicate mutation must violate the invariant");
+                            } else {
+                                assertEquals(10_001L, number(source, size), "Overflow predicate mutation must violate the invariant");
+                            }
+                        } finally {
+                            execute(owner, definition);
+                        }
+                        assertEquals(messages == 10_000 ? 1L : 0L, number(source, rows));
+                    } finally {
+                        execute(root, "ALTER ROLE " + login + " NOLOGIN PASSWORD NULL");
+                    }
+                }
+                migrate(url); // Verify restored function definition/ACL after the mutation.
+            }
+        }
+        System.out.println("V111 MESSAGE BOUNDARY PASS: 10000 accepted, 10001 denied; redaction and overflow predicates killed; 8 bounded queries");
+    }
+
+    /** Each committed ACL change is observed through the same already-open source login. */
+    private static void verifyV111Hardening(Connection root, Connection owner, Connection source,
+            String login, String sql) throws SQLException {
+        String count = "SELECT count(*) FROM (" + sql + ") observed";
+        assertEquals(1L, number(source, count));
+        for (String[] change : new String[][] {
+            {"ALTER ROLE " + login + " NOLOGIN", "ALTER ROLE " + login + " LOGIN"},
+            {"ALTER ROLE " + login + " VALID UNTIL '2000-01-01 UTC'", "ALTER ROLE " + login + " VALID UNTIL 'infinity'"},
+            {"GRANT CONNECT ON DATABASE " + DB + " TO " + login + " WITH GRANT OPTION",
+                "REVOKE GRANT OPTION FOR CONNECT ON DATABASE " + DB + " FROM " + login},
+            {"GRANT USAGE ON SCHEMA public TO " + login + " WITH GRANT OPTION",
+                "REVOKE GRANT OPTION FOR USAGE ON SCHEMA public FROM " + login},
+            {"CREATE SCHEMA inventory_probe AUTHORIZATION " + login, "DROP SCHEMA inventory_probe"},
+            {"ALTER DEFAULT PRIVILEGES FOR ROLE safeai_migrator GRANT SELECT ON TABLES TO " + login,
+                "ALTER DEFAULT PRIVILEGES FOR ROLE safeai_migrator REVOKE SELECT ON TABLES FROM " + login},
+            {"GRANT pg_read_all_data TO " + login, "REVOKE pg_read_all_data FROM " + login}
+        }) {
+            execute(root, change[0]);
+            try {
+                denied(source, "42501", sql);
+            } finally {
+                execute(root, change[1]);
+            }
+            assertEquals(1L, number(source, count), change[1]);
+        }
+        execute(root, "CREATE SCHEMA inventory_probe");
+        try {
+            execute(root, "CREATE TABLE inventory_probe.secret(id int)");
+            execute(root, "CREATE SEQUENCE inventory_probe.seq");
+            execute(root, "CREATE FUNCTION inventory_probe.probe() RETURNS int LANGUAGE sql AS 'SELECT 1'");
+            execute(root, "REVOKE ALL ON FUNCTION inventory_probe.probe() FROM PUBLIC");
+            for (String[] change : new String[][] {
+                {"GRANT USAGE ON SCHEMA inventory_probe TO " + login, "REVOKE USAGE ON SCHEMA inventory_probe FROM " + login},
+                {"GRANT SELECT(id) ON inventory_probe.secret TO " + login, "REVOKE SELECT(id) ON inventory_probe.secret FROM " + login},
+                {"GRANT USAGE ON SEQUENCE inventory_probe.seq TO " + login, "REVOKE USAGE ON SEQUENCE inventory_probe.seq FROM " + login},
+                {"GRANT EXECUTE ON FUNCTION inventory_probe.probe() TO PUBLIC", "REVOKE EXECUTE ON FUNCTION inventory_probe.probe() FROM PUBLIC"}
+            }) {
+                execute(root, change[0]);
+                try {
+                    denied(source, "42501", sql);
+                } finally {
+                    execute(root, change[1]);
+                }
+                assertEquals(1L, number(source, count), change[1]);
+            }
+        } finally {
+            execute(root, "DROP SCHEMA inventory_probe CASCADE");
+        }
+        String routine = "public.observe_execution_inventory_v111(uuid,uuid)";
+        execute(owner, "GRANT EXECUTE ON FUNCTION " + routine + " TO safeai_app");
+        try {
+            denied(source, "42501", sql);
+        } finally {
+            execute(owner, "REVOKE EXECUTE ON FUNCTION " + routine + " FROM safeai_app");
+        }
+        assertEquals(1L, number(source, count));
+        // Mutation is confined to this disposable database; restore the exact definition even on failure.
+        String definition = text(owner, "SELECT pg_get_functiondef('" + routine + "'::regprocedure)");
+        String predicate = "r.id=p_request AND r.organization_id=p_org";
+        assertEquals(1, definition.split(java.util.regex.Pattern.quote(predicate), -1).length - 1);
+        String wrongOrg = "SELECT count(*) FROM public.observe_execution_inventory_v111("
+            + lit(REQUEST) + "," + lit(UUID.randomUUID()) + ")";
+        assertEquals(0L, number(source, wrongOrg));
+        try {
+            // Organization is bound by multiple independent predicates. Removing just
+            // the first predicate is an equivalent mutant for this fixture. Mutate
+            // the entire caller-organization binding, not the redundant single check.
+            int where = definition.indexOf("WHERE " + predicate);
+            assertTrue(where >= 0);
+            String tail = definition.substring(where);
+            assertEquals(6, tail.split(java.util.regex.Pattern.quote("p_org"), -1).length - 1);
+            execute(owner, definition.substring(0, where) + tail.replace("p_org", "r.organization_id"));
+            assertEquals(1L, number(source, wrongOrg), "Composite tenant-binding mutation must violate the invariant");
+        } finally {
+            execute(owner, definition);
+        }
+        assertEquals(0L, number(source, wrongOrg));
+        assertEquals(1L, number(source, count));
+        System.out.println("V111 HARDENING PASS: 12 ACL mutations; tenant predicate killed");
+    }
+
+    /** Launch a different JVM and a second, disposable PostgreSQL. No Backend JAR or
+     * privileged Backend credentials are passed to the child. The only cross-process
+     * mutation is an explicit test fixture hold after the real receipt was committed. */
+    private static void runV111TwoDatabaseAcceptance(PostgreSQLContainer pg, Connection root,
+            Connection owner, ru.safeai.gateway.erasure.ChatExecutionFrozenManifest manifest) throws Exception {
+        assertTrue(List.of("localhost", "127.0.0.1").contains(pg.getHost()), "Local disposable Docker required");
+        String backendUrl = "jdbc:postgresql://127.0.0.1:" + pg.getMappedPort(5432) + "/" + DB;
+        var grant = UUID.randomUUID();
+        execute(owner, grantEvent(grant, LEGAL_B, UUID.randomUUID(), "GRANTED").replace("10 minutes", "30 minutes"));
+        String authorityPassword = UUID.randomUUID().toString();
+        String inventoryPassword = UUID.randomUUID().toString();
+        execute(root, "ALTER ROLE safeai_erasure_authority_source LOGIN PASSWORD '" + authorityPassword + "'");
+        execute(root, "ALTER ROLE safeai_erasure_inventory_source LOGIN PASSWORD '" + inventoryPassword + "'");
+        var authorityReader = new ChatExecutionAuthorityReader(new DriverManagerDataSource(backendUrl,
+            "safeai_erasure_authority_source", authorityPassword));
+        var sourceData = new DriverManagerDataSource(backendUrl, "safeai_erasure_inventory_source", inventoryPassword);
+        try (var source = sourceData.getConnection()) {
+            String sql = "SELECT count(*) FROM public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(ORG) + ")";
+            assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isPresent());
+            assertEquals(1L, number(source, sql));
+            for (UUID[] scope : new UUID[][] {{UUID.randomUUID(), ORG}, {REQUEST, UUID.randomUUID()}}) {
+                assertTrue(authorityReader.observe(scope[0], scope[1], LEGAL_B).isEmpty());
+                assertEquals(0L, number(source, "SELECT count(*) FROM public.observe_execution_inventory_v111("
+                    + lit(scope[0]) + "," + lit(scope[1]) + ")"));
+            }
+            // Inventory deliberately does not authorize the independent approver.
+            assertTrue(authorityReader.observe(REQUEST, ORG, OWNER).isEmpty());
+            assertEquals(1L, number(source, sql));
+        }
+        var authority = authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow();
+        assertEquals(grant, authority.grantId());
+        var fixture = Files.createTempDirectory("safeai-v111-e2e-");
+        Process process = null;
+        try {
+            var values = new java.util.Properties();
+            values.setProperty("backendUrl", backendUrl);
+            values.setProperty("request", REQUEST.toString());
+            values.setProperty("org", ORG.toString());
+            values.setProperty("owner", OWNER.toString());
+            values.setProperty("approver", LEGAL_B.toString());
+            values.setProperty("reviewer", LEGAL_A.toString());
+            values.setProperty("chat", CHAT.toString());
+            values.setProperty("caseVersion", Long.toString(authority.caseVersion()));
+            values.setProperty("resourceVersion", Long.toString(authority.resourceVersion()));
+            values.setProperty("reviewVersion", Long.toString(authority.reviewVersion()));
+            values.setProperty("holdRevision", Long.toString(authority.holdRevision()));
+            values.setProperty("ownerTokenVersion", Long.toString(authority.ownerTokenVersion()));
+            values.setProperty("reviewerTokenVersion", Long.toString(authority.reviewerTokenVersion()));
+            values.setProperty("approverTokenVersion", Long.toString(authority.approverTokenVersion()));
+            values.setProperty("orgVersion", Long.toString(authority.organizationAuthVersion()));
+            values.setProperty("policyVersion", Long.toString(authority.policyVersion()));
+            values.setProperty("authorityEpoch", Long.toString(authority.authorityEpoch()));
+            values.setProperty("allHoldsEpoch", Long.toString(authority.allHoldsEpoch()));
+            values.setProperty("intakeDigest", authority.intakeDigest());
+            values.setProperty("manifestDigest", manifest.digest());
+            values.setProperty("manifestRef", manifest.scope().manifestRef().toString());
+            values.setProperty("grant", grant.toString());
+            values.setProperty("grantRevision", Long.toString(authority.grantRevision()));
+            values.setProperty("grantExpires", authority.grantExpiresAt().toString());
+            var input = fixture.resolve("fixture.properties");
+            try (var out = Files.newOutputStream(input)) { values.store(out, "Disposable metadata only"); }
+            var runner = java.nio.file.Path.of("../attestation-service/test_inventory_v111_e2e.py").toAbsolutePath().normalize();
+            if (!Files.isRegularFile(runner)) {
+                runner = java.nio.file.Path.of("attestation-service/test_inventory_v111_e2e.py").toAbsolutePath().normalize();
+            }
+            assertTrue(Files.isRegularFile(runner), "Missing mandatory Attestation two-database runner");
+            var driver = java.nio.file.Path.of(org.postgresql.Driver.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            var log = fixture.resolve("acceptance.log");
+            var builder = new ProcessBuilder("python3", runner.toString(), input.toString(), driver.toString(), System.getProperty("java.home"));
+            builder.environment().put("SAFEAI_V111_AUTHORITY_PASSWORD", authorityPassword);
+            builder.environment().put("SAFEAI_V111_INVENTORY_PASSWORD", inventoryPassword);
+            process = builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(16);
+            boolean mutated = false;
+            while (process.isAlive()) {
+                if (Files.exists(fixture.resolve("mutate-ready")) && !mutated) {
+                    execute(owner, "INSERT INTO public.chat_retention_holds_v86(id,chat_id,organization_id,reason_code) VALUES("
+                        + lit(HOLD) + "," + lit(CHAT) + "," + lit(ORG) + ",'LEGAL_REQUEST')");
+                    Files.createFile(fixture.resolve("mutate-done"));
+                    mutated = true;
+                }
+                if (System.nanoTime() >= deadline) throw new AssertionError("Two-database acceptance timed out");
+                Thread.sleep(50);
+            }
+            String report = Files.readString(log).replace(authorityPassword, "[REDACTED]").replace(inventoryPassword, "[REDACTED]");
+            assertEquals(0, process.exitValue(), report);
+            assertTrue(mutated, "Missing real hold after consumption");
+            assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+            try (var source = sourceData.getConnection()) {
+                String sql = "SELECT count(*) FROM public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(ORG) + ")";
+                assertEquals(0L, number(source, sql));
+                String definition = text(owner, "SELECT pg_get_functiondef('public.observe_execution_inventory_v111(uuid,uuid)'::regprocedure)");
+                String predicate = "AND NOT EXISTS (SELECT FROM public.chat_retention_holds_v86 h WHERE h.chat_id=c.id AND h.organization_id=p_org AND h.released_at IS NULL)";
+                assertEquals(1, definition.split(java.util.regex.Pattern.quote(predicate), -1).length - 1);
+                try {
+                    execute(owner, definition.replace(predicate, ""));
+                    assertEquals(1L, number(source, sql), "Legal hold mutation must violate the invariant");
+                    assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                } finally {
+                    execute(owner, definition);
+                }
+                assertEquals(0L, number(source, sql));
+            }
+            System.out.println("V111 DIFFERENTIAL PASS: valid, wrong-request, wrong-org, approver-asymmetry, legal-hold; hold predicate killed");
+            for (String marker : List.of("valid 1|1|1", "wrong-manifest 0|0|0", "login-denied 0|0|0", "post-consumption-hold 1|1|1")) {
+                assertTrue(report.contains("V111 TWO DB RECONCILIATION PASS: " + marker), report);
+            }
+            assertTrue(report.contains("V111 TWO DB ACCEPTANCE PASS: 4 cases; synthetic Trust and step-up events; no PERMIT"), report);
+            System.out.print(report);
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+                process.waitFor(10, TimeUnit.SECONDS);
+            }
+            execute(root, "ALTER ROLE safeai_erasure_authority_source NOLOGIN PASSWORD NULL");
+            try (var paths = Files.walk(fixture)) {
+                for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
     private static String grantEvent(UUID grant, UUID subject, UUID operator, String event) {
         return """
             INSERT INTO public.erasure_execution_grant_events_v109
@@ -857,6 +1295,10 @@ class ChatExecutionV106MigrationIT {
                 CREATE ROLE safeai_erasure_authority_source LOGIN PASSWORD 'v106-test-only-password'
                     NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
                 GRANT CONNECT ON DATABASE safeai_v106_disposable TO safeai_erasure_authority_source;
+                CREATE ROLE safeai_erasure_inventory_source NOLOGIN
+                    NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+                GRANT CONNECT ON DATABASE safeai_v106_disposable TO safeai_erasure_inventory_source;
+                GRANT USAGE ON SCHEMA public TO safeai_erasure_inventory_source;
                 CREATE ROLE safeai_app LOGIN PASSWORD 'v106-test-only-password';
                 CREATE ROLE safeai_chat_erasure_worker LOGIN PASSWORD 'v106-test-only-password';
                 CREATE ROLE safeai_knowledge_erasure_worker LOGIN PASSWORD 'v106-test-only-password';
@@ -870,7 +1312,17 @@ class ChatExecutionV106MigrationIT {
                 REVOKE TEMPORARY ON DATABASE safeai_v106_disposable FROM PUBLIC;
                 GRANT TEMPORARY ON DATABASE safeai_v106_disposable TO safeai_migrator;
                 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+                REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
                 ALTER DEFAULT PRIVILEGES FOR ROLE safeai_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+                DO $vector_acl$ DECLARE f record; BEGIN
+                    FOR f IN SELECT p.oid::regprocedure AS signature FROM pg_proc p
+                        JOIN pg_depend d ON d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e'
+                        JOIN pg_extension e ON e.oid=d.refobjid AND e.extname='vector' WHERE NOT p.prosecdef
+                    LOOP
+                        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO safeai_migrator,safeai_app,safeai_chat_erasure_worker,safeai_knowledge_erasure_worker',f.signature);
+                    END LOOP;
+                END; $vector_acl$;
+
                 """);
         }
     }
@@ -913,6 +1365,7 @@ class ChatExecutionV106MigrationIT {
             assertNotNull(getResource("db/migration/V108__erasure_review_guard_lock_privileges.sql"));
             assertNotNull(getResource("db/migration/V109__execution_authority_registry.sql"));
             assertNotNull(getResource("db/migration/V110__execution_authority_hardening.sql"));
+            assertNotNull(getResource("db/migration/V111__execution_inventory_source.sql"));
             assertNotNull(getResource("db/acl/reviewed-migrations.sha256"));
             assertNull(getResource(TEST_V0), "Production migration path must never contain test V0");
             assertFalse(getResources(TEST_V0).hasMoreElements());
@@ -970,6 +1423,11 @@ class ChatExecutionV106MigrationIT {
     }
 
     private static void seed(Connection c) throws SQLException {
+        seed(c, 0);
+    }
+
+    private static void seed(Connection c, int extraMessages) throws SQLException {
+        assertTrue(extraMessages == 0 || extraMessages == 9_999 || extraMessages == 10_000);
         assertTrue(c.getAutoCommit(), "Fixture requires its own transaction");
         c.setAutoCommit(false);
         try {
@@ -991,6 +1449,21 @@ class ChatExecutionV106MigrationIT {
             }
             execute(c, "INSERT INTO public.chat_sessions(id,organization_id,user_id,title,title_source,created_at,updated_at,version) VALUES (" + lit(CHAT) + "," + lit(ORG) + "," + lit(OWNER) + ",'V106 chat','USER',transaction_timestamp(),transaction_timestamp(),0)");
             execute(c, "INSERT INTO public.chat_messages(id,session_id,organization_id,role,content,client_request_id,created_at,status,usage_status,pricing_status) VALUES (" + lit(MESSAGE) + "," + lit(CHAT) + "," + lit(ORG) + ",'USER','V106 test content',gen_random_uuid(),transaction_timestamp(),'COMPLETED','NOT_APPLICABLE','NOT_APPLICABLE')");
+            if (extraMessages > 0) {
+                try (var statement = c.prepareStatement("""
+                        INSERT INTO public.chat_messages(id,session_id,organization_id,role,content,client_request_id,
+                            created_at,status,usage_status,pricing_status)
+                        SELECT gen_random_uuid(),?,?,'USER',CASE WHEN n=0 THEN '[СОДЕРЖИМОЕ УДАЛЕНО]' ELSE 'boundary' END,
+                            gen_random_uuid(),transaction_timestamp(),'COMPLETED','NOT_APPLICABLE','NOT_APPLICABLE'
+                        FROM generate_series(0,?) AS g(n)
+                        """)) {
+                    statement.setObject(1, CHAT);
+                    statement.setObject(2, ORG);
+                    statement.setInt(3, extraMessages);
+                    statement.setQueryTimeout(120);
+                    assertEquals(extraMessages + 1, statement.executeUpdate());
+                }
+            }
             execute(c, "UPDATE public.chat_sessions SET archived_at=transaction_timestamp(),archived_by_user_id=" + lit(OWNER) + ",version=version+1 WHERE id=" + lit(CHAT));
             execute(c, "INSERT INTO public.erasure_previews_v103(id,organization_id,requester_user_id,resource_type,resource_id,operation,scope,resource_version,preview_digest,expires_at) SELECT " + lit(PREVIEW) + "," + lit(ORG) + "," + lit(OWNER) + ",'CHAT',id,'REDACT_CONTENT','FULL_CHAT_CONTENT',version,repeat('a',64),transaction_timestamp()+interval '10 minutes' FROM public.chat_sessions WHERE id=" + lit(CHAT));
             execute(c, "INSERT INTO public.erasure_requests_v103(id,organization_id,requested_by_user_id,resource_type,resource_id,operation,scope,reason_code,preview_id,preview_digest,expected_resource_version,idempotency_key,request_digest) SELECT " + lit(REQUEST) + ",organization_id,requester_user_id,resource_type,resource_id,operation,scope,'SELF_REQUEST',id,preview_digest,resource_version,'v106-draft-fixture',repeat('b',64) FROM public.erasure_previews_v103 WHERE id=" + lit(PREVIEW));

@@ -39,7 +39,7 @@ CONTRACTS = 'ru/safeai/gateway/erasure'
 LIMITS_PACKAGE = 'ru/safeai/gateway/chat/service'
 CONTRACT_SOURCES = ['ChatExecutionAuthorityReader.java', 'ChatExecutionFrozenManifest.java', 'ChatExecutionPermitVerifier.java']
 # Exact Fix3.1 XML (10.12.2026), no relaxation of previously accepted floors.
-BASELINE = {'LINE': (689, 934), 'BRANCH': (572, 921), 'INSTRUCTION': (4686, 6158)}
+BASELINE = {'LINE': (772, 1017), 'BRANCH': (655, 1009), 'INSTRUCTION': (5213, 6683)}
 AUTHORITY_BASELINE = {'LINE': (66, 66), 'BRANCH': (80, 96), 'INSTRUCTION': (501, 501)}
 # New source-specific minimums (targets, not measured coverage).
 INVENTORY_MIN = {'LINE': 90, 'BRANCH': 75, 'INSTRUCTION': 90}

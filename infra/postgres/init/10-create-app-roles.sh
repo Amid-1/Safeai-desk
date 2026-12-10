@@ -161,6 +161,14 @@ BEGIN
           OR EXISTS (SELECT FROM pg_auth_members m WHERE m.member=p.oid OR m.roleid=p.oid))) THEN
         RAISE EXCEPTION 'Unsafe authority source role; DBA review required';
     END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='safeai_erasure_inventory_source') THEN
+        CREATE ROLE safeai_erasure_inventory_source NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles p WHERE p.rolname='safeai_erasure_inventory_source'
+        AND (p.rolsuper OR p.rolcreatedb OR p.rolcreaterole OR p.rolreplication OR p.rolbypassrls OR p.rolinherit
+          OR EXISTS (SELECT FROM pg_auth_members m WHERE m.member=p.oid OR m.roleid=p.oid))) THEN
+        RAISE EXCEPTION 'Unsafe inventory source role; DBA review required';
+    END IF;
 END $roles$;
 
 -- The migration role owns the application database/schema. The runtime role
@@ -435,6 +443,17 @@ BEGIN
     END IF;
 END;
 $authority_acl$;
+SELECT format('GRANT CONNECT ON DATABASE %I TO safeai_erasure_inventory_source',current_database())
+\gexec
+GRANT USAGE ON SCHEMA public TO safeai_erasure_inventory_source;
+DO $inventory_acl$
+BEGIN
+    IF has_database_privilege('safeai_erasure_inventory_source',current_database(),'CREATE,TEMP')
+        OR has_schema_privilege('safeai_erasure_inventory_source','public','CREATE') THEN
+        RAISE EXCEPTION 'Unsafe inventory source capabilities; DBA review required';
+    END IF;
+END;
+$inventory_acl$;
 
 SELECT format(
     'ALTER ROLE %I SET search_path = public',

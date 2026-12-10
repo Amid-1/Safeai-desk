@@ -298,6 +298,70 @@ class V110AuthorityReportTests(unittest.TestCase):
             self.verify()
 
 
+class V111InventoryReportTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = load('v111_inventory_reports', 'check-v111-inventory-reports.py')
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.xml = self.root / f'TEST-{self.gate.CLASS}.xml'
+        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='2', failures='0', errors='0', skipped='0')
+        self.case = ET.SubElement(self.suite,'testcase',name=self.gate.MAIN_CASE,classname=self.gate.CLASS)
+        self.output = ET.SubElement(self.case,'system-out')
+        self.output.text = '\n'.join(self.gate.MARKERS)
+        self.boundary = ET.SubElement(self.suite, 'testcase', name=self.gate.BOUNDARY_CASE, classname=self.gate.CLASS)
+        self.boundary_output = ET.SubElement(self.boundary, 'system-out')
+        self.boundary_output.text = self.gate.BOUNDARY_MARKER
+
+    def verify(self):
+        ET.ElementTree(self.suite).write(self.xml)
+        self.gate.verify(self.root)
+
+    def test_complete_suite(self):
+        self.verify()
+
+    def test_missing_marker(self):
+        self.output.text = '\n'.join(self.gate.MARKERS[:-1])
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_duplicate_marker(self):
+        self.output.text += '\n' + self.gate.MARKERS[0]
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_receipt_not_reconciled(self):
+        self.output.text = self.output.text.replace('post-consumption-hold 1|1|1','post-consumption-hold 0|0|0')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_missing_case(self):
+        self.suite.remove(self.case)
+        self.suite.set('tests','1')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_missing_boundary_case(self):
+        self.suite.remove(self.boundary)
+        self.suite.set('tests', '1')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_boundary_marker_in_wrong_case(self):
+        self.boundary_output.text = ''
+        self.output.text += '\n' + self.gate.BOUNDARY_MARKER
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_failed_or_skipped_case(self):
+        for tag in ('failure','error','skipped','flakyFailure','rerunError'):
+            with self.subTest(tag=tag):
+                child=ET.SubElement(self.case,tag)
+                with self.assertRaises(ValueError):
+                    self.verify()
+                self.case.remove(child)
+
+
 class MigrationTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -212,7 +212,7 @@ DO $critical$
 DECLARE f record; worker text;
 BEGIN
     IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-        WHERE n.nspname='public' AND p.prosecdef) <> 18 THEN
+        WHERE n.nspname='public' AND p.prosecdef) <> 19 THEN
         RAISE EXCEPTION 'Unexpected SECURITY DEFINER inventory';
     END IF;
     FOR f IN SELECT p.oid,p.proname,p.proowner FROM pg_proc p
@@ -643,3 +643,75 @@ END;
 $v110_acl$;
 
 SELECT * FROM acl_matrix ORDER BY name;
+
+-- V111 metadata-only source: reject all privilege or definition drift.
+DO $v111_acl$
+DECLARE source_role constant text := 'safeai_erasure_inventory_source';
+    routine constant text := 'public.observe_execution_inventory_v111(uuid,uuid)';
+    r record;
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles p WHERE p.rolname=source_role
+        AND NOT (p.rolsuper OR p.rolcreatedb OR p.rolcreaterole OR p.rolreplication OR p.rolbypassrls OR p.rolinherit)
+        AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=p.oid OR m.roleid=p.oid))
+        OR has_database_privilege(source_role,current_database(),'CREATE,TEMP')
+        OR NOT has_database_privilege(source_role,current_database(),'CONNECT')
+        OR has_schema_privilege(source_role,'public','CREATE')
+        OR NOT has_schema_privilege(source_role,'public','USAGE')
+        OR has_database_privilege(source_role,current_database(),'CONNECT WITH GRANT OPTION')
+        OR has_schema_privilege(source_role,'public','USAGE WITH GRANT OPTION')
+        OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname NOT IN ('pg_catalog','information_schema','pg_toast') AND n.nspname !~ '^pg_(temp|toast_temp)_[0-9]+$'
+            AND n.nspname<>'public' AND has_schema_privilege(source_role,n.oid,'USAGE,CREATE'))
+        OR EXISTS (SELECT FROM pg_shdepend d WHERE d.refclassid='pg_authid'::regclass
+            AND d.refobjid=source_role::regrole AND d.deptype='o')
+        OR EXISTS (SELECT FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) x
+            WHERE x.grantee=source_role::regrole) THEN
+        RAISE EXCEPTION 'V111 unsafe inventory role';
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure(routine)
+        AND p.proowner='safeai_migrator'::regrole AND p.prosecdef AND p.proretset
+        AND p.prokind='f' AND p.provolatile='s' AND NOT p.proisstrict AND NOT p.proleakproof AND p.proparallel='u'
+        AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+        AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+        AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='45aa59689f97be89196098e139afe6cea94478c4513a4f79415e935fd72381eb') THEN
+        RAISE EXCEPTION 'V111 function definition drift';
+    END IF;
+    IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='public' AND p.proname ~ '_v111$')<>1
+        OR NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure(routine)
+            AND p.prorettype='record'::regtype
+            AND p.proargnames=ARRAY['p_request','p_org','request_id','organization_id','owner_id','chat_id',
+                'case_version','resource_version','intake_digest','observed_at','message_ids','retrieval_run_ids']
+            AND p.proallargtypes=ARRAY['uuid'::regtype::oid,'uuid'::regtype::oid,
+                'uuid'::regtype::oid,'uuid'::regtype::oid,'uuid'::regtype::oid,'uuid'::regtype::oid,
+                'bigint'::regtype::oid,'bigint'::regtype::oid,'text'::regtype::oid,'timestamptz'::regtype::oid,
+                'uuid[]'::regtype::oid,'uuid[]'::regtype::oid]) THEN
+        RAISE EXCEPTION 'V111 result contract drift';
+    END IF;
+    IF EXISTS (SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x
+        WHERE p.oid=to_regprocedure(routine) AND x.grantee<>p.proowner
+          AND NOT (x.grantee=source_role::regrole AND x.privilege_type='EXECUTE' AND NOT x.is_grantable)) THEN
+        RAISE EXCEPTION 'V111 direct routine ACL drift';
+    END IF;
+    IF EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname NOT IN ('pg_catalog','information_schema','pg_toast') AND n.nspname !~ '^pg_(temp|toast_temp)_[0-9]+$' AND CASE WHEN c.relkind IN ('r','p','v','m','f') THEN
+                (has_table_privilege(source_role,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          OR has_any_column_privilege(source_role,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')) ELSE false END)
+        OR EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname NOT IN ('pg_catalog','information_schema','pg_toast') AND n.nspname !~ '^pg_(temp|toast_temp)_[0-9]+$' AND CASE WHEN c.relkind='S' THEN has_sequence_privilege(source_role,c.oid,'USAGE,SELECT,UPDATE') ELSE false END) THEN
+        RAISE EXCEPTION 'V111 inventory direct relation access';
+    END IF;
+    IF EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname NOT IN ('pg_catalog','information_schema','pg_toast') AND n.nspname !~ '^pg_(temp|toast_temp)_[0-9]+$'
+        AND (has_function_privilege(source_role,p.oid,'EXECUTE') IS DISTINCT FROM (p.oid=to_regprocedure(routine))
+        OR has_function_privilege(source_role,p.oid,'EXECUTE WITH GRANT OPTION'))) THEN
+        RAISE EXCEPTION 'V111 unexpected inventory routine access';
+    END IF;
+    FOR r IN SELECT name FROM (VALUES ('safeai_app'),('safeai_chat_erasure_worker'),('safeai_knowledge_erasure_worker'),
+        ('safeai_chat_erasure_operator'),('safeai_knowledge_erasure_operator'),('safeai_erasure_authority_source'),(source_role)) roles(name) LOOP
+        IF has_function_privilege(r.name,routine,'EXECUTE') IS DISTINCT FROM (r.name=source_role)
+            OR has_function_privilege(r.name,routine,'EXECUTE WITH GRANT OPTION') THEN
+            RAISE EXCEPTION 'V111 routine effective ACL drift: %',r.name;
+        END IF;
+    END LOOP;
+END;
+$v111_acl$;
