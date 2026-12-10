@@ -67,6 +67,10 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p 'test_ratelimit_acceptance.py' -v
           python3 .github/scripts/check-ratelimit-acceptance.py backend/target/surefire-reports
 
+      - name: Обязательная приёмка независимого JDBC Authority V110
+        working-directory: .
+        run: python3 .github/scripts/check-v110-authority-reports.py backend/target/surefire-reports
+
       - name: Контроль всех локальных IT и инвентаризация модулей
         working-directory: .
         run: python3 .github/scripts/check-backend-test-discovery.py

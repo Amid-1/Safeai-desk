@@ -4,6 +4,8 @@ package ru.safeai.gateway.erasure;
 import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier.Binding;
 
 import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,6 +22,8 @@ import java.util.UUID;
  */
 public final class ChatExecutionAuthorityReader {
     private static final Duration MAX_OBSERVATION_AGE = Duration.ofSeconds(15);
+    private static final Duration MAX_GRANT_WINDOW = Duration.ofHours(24);
+    private static final UUID NIL = new UUID(0, 0);
     private final DataSource source;
 
     public ChatExecutionAuthorityReader(DataSource source) {
@@ -36,7 +40,7 @@ public final class ChatExecutionAuthorityReader {
         /** Metadata comparison only, never a signature or a permit. */
         public boolean matches(Binding b, long expectedHoldRevision, Instant now) {
             return b != null && now != null && grantId != null && grantRevision > 0
-                && observedAt != null && grantExpiresAt != null && !now.isBefore(observedAt)
+                && !NIL.equals(grantId) && observedAt != null && grantExpiresAt != null && !now.isBefore(observedAt)
                 && now.isBefore(observedAt.plus(MAX_OBSERVATION_AGE)) && now.isBefore(grantExpiresAt)
                 && b.requestId().equals(requestId) && b.organizationId().equals(organizationId)
                 && b.executionApproverId().equals(approverId) && b.ownerId().equals(ownerId)
@@ -57,6 +61,9 @@ public final class ChatExecutionAuthorityReader {
         Objects.requireNonNull(approver);
         try (var connection = source.getConnection()) {
             if (!connection.getAutoCommit()) throw new SQLException("Authority source requires a fresh autocommit connection");
+            if (connection.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED) {
+                throw new SQLException("Authority source requires READ COMMITTED");
+            }
             try (var statement = connection.prepareStatement("""
                     SELECT * FROM public.observe_execution_authority_v109(?,?,?)
                     """)) {
@@ -67,20 +74,50 @@ public final class ChatExecutionAuthorityReader {
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next()) return Optional.empty();
                     var observed = new Observation(request, organization, approver,
-                        rows.getObject("grant_id", UUID.class), rows.getLong("grant_revision"),
-                        rows.getObject("grant_expires_at", OffsetDateTime.class).toInstant(),
-                        rows.getObject("observed_at", OffsetDateTime.class).toInstant(),
-                        rows.getObject("owner_id", UUID.class), rows.getObject("reviewer_id", UUID.class),
-                        rows.getObject("chat_id", UUID.class), rows.getLong("case_version"),
-                        rows.getLong("resource_version"), rows.getLong("review_version"), rows.getLong("hold_revision"),
-                        rows.getLong("owner_token_version"), rows.getLong("reviewer_token_version"),
-                        rows.getLong("approver_token_version"), rows.getLong("organization_auth_version"),
-                        rows.getLong("policy_version"), rows.getLong("authority_epoch"), rows.getLong("all_holds_epoch"),
-                        rows.getString("intake_digest"));
+                        requiredId(rows, "grant_id"), requiredVersion(rows, "grant_revision"),
+                        requiredTime(rows, "grant_expires_at"),
+                        requiredTime(rows, "observed_at"),
+                        requiredId(rows, "owner_id"), requiredId(rows, "reviewer_id"),
+                        requiredId(rows, "chat_id"), requiredVersion(rows, "case_version"),
+                        requiredVersion(rows, "resource_version"), requiredVersion(rows, "review_version"), requiredVersion(rows, "hold_revision"),
+                        requiredVersion(rows, "owner_token_version"), requiredVersion(rows, "reviewer_token_version"),
+                        requiredVersion(rows, "approver_token_version"), requiredVersion(rows, "organization_auth_version"),
+                        requiredVersion(rows, "policy_version"), requiredVersion(rows, "authority_epoch"), requiredVersion(rows, "all_holds_epoch"),
+                        requiredDigest(rows));
+                    if (observed.grantRevision() == 0 || !observed.grantExpiresAt().isAfter(observed.observedAt())
+                        || Duration.between(observed.observedAt(), observed.grantExpiresAt()).compareTo(MAX_GRANT_WINDOW) > 0
+                        || observed.ownerId().equals(observed.reviewerId())
+                        || observed.ownerId().equals(approver) || observed.reviewerId().equals(approver)) {
+                        throw new SQLException("Invalid authority observation");
+                    }
                     if (rows.next()) throw new SQLException("Non-unique authority observation");
                     return Optional.of(observed);
                 }
             }
         }
+    }
+
+    private static long requiredVersion(ResultSet rows, String column) throws SQLException {
+        long value = rows.getLong(column);
+        if (rows.wasNull() || value < 0) throw new SQLException("Invalid authority version: " + column);
+        return value;
+    }
+
+    private static UUID requiredId(ResultSet rows, String column) throws SQLException {
+        UUID value = rows.getObject(column, UUID.class);
+        if (value == null || NIL.equals(value)) throw new SQLException("Invalid authority identity: " + column);
+        return value;
+    }
+
+    private static Instant requiredTime(ResultSet rows, String column) throws SQLException {
+        OffsetDateTime value = rows.getObject(column, OffsetDateTime.class);
+        if (value == null) throw new SQLException("Missing authority timestamp: " + column);
+        return value.toInstant();
+    }
+
+    private static String requiredDigest(ResultSet rows) throws SQLException {
+        String value = rows.getString("intake_digest");
+        if (value == null || !value.matches("[a-f0-9]{64}")) throw new SQLException("Invalid authority digest");
+        return value;
     }
 }

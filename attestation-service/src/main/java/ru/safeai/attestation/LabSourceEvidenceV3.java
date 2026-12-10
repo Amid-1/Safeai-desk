@@ -58,10 +58,18 @@ final class LabSourceEvidenceV3 {
             }
             var secondPair = registry.readPair(owner, approver).orElseThrow();
             var second = context.read();
+            // A second independent call must not reuse the first JDBC observation.
+            var confirmation = authority.observe(b.requestId(), b.organizationId(), b.executionApproverId())
+                .orElseThrow();
             Instant end = clock.instant();
             if (observed.isBefore(start) || end.isBefore(observed) || !end.isBefore(start.plusSeconds(15))
                 || !pair.equals(secondPair) || !first.equals(second)
-                || !observation.matches(b, first.holdRevision(), end)) {
+                || !observation.matches(b, first.holdRevision(), end)
+                || !confirmation.matches(b, first.holdRevision(), end)
+                || confirmation.observedAt().isBefore(observation.observedAt())
+                || !observation.grantId().equals(confirmation.grantId())
+                || observation.grantRevision() != confirmation.grantRevision()
+                || !observation.grantExpiresAt().equals(confirmation.grantExpiresAt())) {
                 throw new IllegalStateException("Observation changed or expired");
             }
             return new LabCandidateHandoff.State(b, pair, first.holdRevision(), observation.grantId(),

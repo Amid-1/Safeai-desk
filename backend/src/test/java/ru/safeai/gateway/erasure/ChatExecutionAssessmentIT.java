@@ -5,6 +5,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -15,12 +16,17 @@ import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
 import ru.safeai.gateway.erasure.ErasureCaseTypes.*;
 import ru.safeai.gateway.erasure.ErasureReviewTypes.*;
 import ru.safeai.gateway.testsupport.AbstractPostgresIntegrationTest;
+import ru.safeai.gateway.testsupport.PostgresTestMigrationBootstrap;
+
+import java.sql.Connection;
+import java.sql.SQLException;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static ru.safeai.gateway.erasure.ChatExecutionAssessment.Blocker.*;
@@ -203,6 +209,185 @@ class ChatExecutionAssessmentIT extends AbstractPostgresIntegrationTest {
                 .isInstanceOf(ResourceNotFoundException.class);
         assertThatThrownBy(() -> gate.assess(UUID.randomUUID(),owner()))
                 .isInstanceOf(ResourceNotFoundException.class);
+        noIntent();
+    }
+
+    // Real V110 function and test-only LOGIN credentials from the existing disposable
+    // Testcontainers bootstrap. No ALTER ROLE, ACL changes or runtime endpoints.
+    private DriverManagerDataSource authoritySource() {
+        return new DriverManagerDataSource(POSTGRES.getJdbcUrl(),
+                "safeai_erasure_authority_source", "test-only-v109-source-password");
+    }
+
+    private void executionGrant(UUID grantId, String event) throws SQLException {
+        executionGrant(grantId,event,600);
+    }
+
+    private void executionGrant(UUID grantId, String event, int ttlSeconds) throws SQLException {
+        // Only the offline fixture migrator can insert a grant event. The source
+        // under test never receives this connection or its credentials.
+        try (var c = PostgresTestMigrationBootstrap.migrationDataSource(POSTGRES).getConnection();
+             var st = c.prepareStatement("""
+                INSERT INTO public.erasure_execution_grant_events_v109
+                    (event_id,organization_id,approver_id,grant_id,event_type,
+                     operator_ref,approval_ref,approval_digest,expires_at)
+                VALUES (?,?,?,?,?,?,?,?,clock_timestamp()+make_interval(secs=>?))
+                """)) {
+            st.setObject(1, UUID.randomUUID()); st.setObject(2, org); st.setObject(3, legal);
+            st.setObject(4, grantId); st.setString(5, event);
+            st.setObject(6, UUID.randomUUID()); st.setObject(7, UUID.randomUUID());
+            st.setString(8, "a".repeat(64)); st.setInt(9,ttlSeconds);
+            assertThat(st.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private UUID approvedAuthorityCase(UUID grantId) throws SQLException {
+        PostgresTestMigrationBootstrap.verifyMigratedSchema(jdbcTemplate, false);
+        UUID request = submitted();
+        approve(request);
+        executionGrant(grantId, "GRANTED");
+        return request;
+    }
+
+    private static void deniedSql(Connection c, String sql, String state) {
+        SQLException error = assertThrows(SQLException.class, () -> {
+            try (var st = c.createStatement()) { st.execute(sql); }
+        });
+        assertThat(error.getSQLState()).isEqualTo(state);
+    }
+
+    @Test void v110IndependentJdbcSourceObservesAndRevocationIsImmediate() throws Exception {
+        UUID grantId = UUID.randomUUID();
+        UUID request = approvedAuthorityCase(grantId);
+        var reader = new ChatExecutionAuthorityReader(authoritySource());
+        var first = reader.observe(request, org, legal).orElseThrow();
+        var second = reader.observe(request, org, legal).orElseThrow();
+        assertThat(first.requestId()).isEqualTo(request);
+        assertThat(first.organizationId()).isEqualTo(org);
+        assertThat(first.ownerId()).isEqualTo(owner);
+        assertThat(first.reviewerId()).isEqualTo(reviewer);
+        assertThat(first.approverId()).isEqualTo(legal);
+        assertThat(first.chatId()).isEqualTo(chat);
+        assertThat(first.grantId()).isEqualTo(grantId);
+        assertThat(first.grantRevision()).isEqualTo(1L);
+        assertThat(first.grantExpiresAt()).isAfter(first.observedAt());
+        assertThat(second.observedAt()).isAfterOrEqualTo(first.observedAt());
+        assertThat(second.grantId()).isEqualTo(first.grantId());
+        assertThat(second.grantRevision()).isEqualTo(first.grantRevision());
+        assertThat(second.grantExpiresAt()).isEqualTo(first.grantExpiresAt());
+        assertThat(second.authorityEpoch()).isEqualTo(first.authorityEpoch());
+        assertThat(reader.observe(request, UUID.randomUUID(), legal)).isEmpty();
+        assertThat(reader.observe(request, org, owner)).isEmpty();
+        assertThat(reader.observe(UUID.randomUUID(), org, legal)).isEmpty();
+        executionGrant(grantId, "REVOKED");
+        assertThat(reader.observe(request, org, legal)).isEmpty();
+        UUID replacement = UUID.randomUUID();
+        executionGrant(replacement, "GRANTED");
+        var after = reader.observe(request, org, legal).orElseThrow();
+        assertThat(after.grantId()).isEqualTo(replacement);
+        assertThat(after.grantRevision()).isEqualTo(3L);
+        assertThat(after.authorityEpoch()).isGreaterThan(first.authorityEpoch());
+        noIntent();
+    }
+
+    @Test void v110AuthoritySourceHasOnlyFunctionPrivilegeAndRealIsolationCheck() throws Exception {
+        UUID request = approvedAuthorityCase(UUID.randomUUID());
+        var source = authoritySource();
+        assertThat(new ChatExecutionAuthorityReader(source).observe(request,org,legal)).isPresent();
+        try (var c = source.getConnection()) {
+            assertThat(c.getAutoCommit()).isTrue();
+            assertThat(c.getTransactionIsolation()).isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+            deniedSql(c,"SELECT * FROM public.erasure_execution_grant_events_v109","42501");
+            deniedSql(c,"SELECT * FROM public.users","42501");
+            deniedSql(c,"UPDATE public.erasure_execution_grant_events_v109 SET approval_digest=approval_digest","42501");
+            deniedSql(c,"CREATE TEMP TABLE authority_forbidden(id int)","42501");
+            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            deniedSql(c,"SET ROLE safeai_migrator","42501");
+            SQLException isolationFailure = assertThrows(SQLException.class, () -> {
+                try (var st = c.prepareStatement("SELECT * FROM public.observe_execution_authority_v109(?,?,?)")) {
+                    st.setObject(1,request); st.setObject(2,org); st.setObject(3,legal);
+                    st.executeQuery().close();
+                }
+            });
+            assertThat(isolationFailure.getSQLState()).isEqualTo("23514");
+        }
+        // Authenticate as the actual application login, never SET ROLE from root.
+        var app = new DriverManagerDataSource(POSTGRES.getJdbcUrl(),"safeai_app","test-only-app-password");
+        SQLException rejected = assertThrows(SQLException.class,
+                () -> new ChatExecutionAuthorityReader(app).observe(request,org,legal));
+        assertThat(rejected.getSQLState()).isEqualTo("42501");
+        noIntent();
+    }
+
+    @Test void v110AuthoritySourceDeniesNewHold() throws Exception {
+        UUID request = approvedAuthorityCase(UUID.randomUUID());
+        var reader = new ChatExecutionAuthorityReader(authoritySource());
+        assertThat(reader.observe(request,org,legal)).isPresent();
+        jdbcTemplate.update("""
+                INSERT INTO public.chat_retention_holds_v86(id,chat_id,organization_id,reason_code)
+                VALUES (?,?,?,'LEGAL_REQUEST')
+                """, UUID.randomUUID(),chat,org);
+        assertThat(reader.observe(request,org,legal)).isEmpty();
+        noIntent();
+    }
+
+    @Test void v110AuthoritySourceDeniesChangedResourceVersion() throws Exception {
+        UUID request = approvedAuthorityCase(UUID.randomUUID());
+        var reader = new ChatExecutionAuthorityReader(authoritySource());
+        assertThat(reader.observe(request,org,legal)).isPresent();
+        jdbcTemplate.update("UPDATE public.chat_sessions SET version=version+1 WHERE id=?",chat);
+        assertThat(reader.observe(request,org,legal)).isEmpty();
+        noIntent();
+    }
+
+    @Test void v110AuthoritySourceDeniesChangedUserVersion() throws Exception {
+        UUID request = approvedAuthorityCase(UUID.randomUUID());
+        var reader = new ChatExecutionAuthorityReader(authoritySource());
+        assertThat(reader.observe(request,org,legal)).isPresent();
+        jdbcTemplate.update("UPDATE public.users SET token_version=token_version+1 WHERE id=?",legal);
+        assertThat(reader.observe(request,org,legal)).isEmpty();
+        noIntent();
+    }
+
+    @Test void v110AuthoritySourceDeniesChangedOrganizationVersion() throws Exception {
+        UUID request = approvedAuthorityCase(UUID.randomUUID());
+        var reader = new ChatExecutionAuthorityReader(authoritySource());
+        assertThat(reader.observe(request,org,legal)).isPresent();
+        jdbcTemplate.update("UPDATE public.organizations SET auth_version=auth_version+1 WHERE id=?",org);
+        assertThat(reader.observe(request,org,legal)).isEmpty();
+        noIntent();
+    }
+
+    @Test void v110AuthoritySourceDeniesRevokedReviewer() throws Exception {
+        UUID request = approvedAuthorityCase(UUID.randomUUID());
+        var reader = new ChatExecutionAuthorityReader(authoritySource());
+        assertThat(reader.observe(request,org,legal)).isPresent();
+        jdbcTemplate.update("""
+                UPDATE public.erasure_review_authorities_v105 SET enabled=false
+                WHERE organization_id=? AND user_id=? AND authority='REVIEW'
+                """,org,reviewer);
+        assertThat(reader.observe(request,org,legal)).isEmpty();
+        noIntent();
+    }
+    @Test void v110AuthoritySourceDeniesWithdrawnCase() throws Exception {
+        UUID request = approvedAuthorityCase(UUID.randomUUID());
+        var reader = new ChatExecutionAuthorityReader(authoritySource());
+        assertThat(reader.observe(request,org,legal)).isPresent();
+        mutations.withdraw(request,1,key(),owner());
+        assertThat(reader.observe(request,org,legal)).isEmpty();
+        noIntent();
+    }
+
+    @Test void v110AuthoritySourceDeniesExpiredGrant() throws Exception {
+        UUID request = submitted();
+        approve(request);
+        executionGrant(UUID.randomUUID(),"GRANTED",10);
+        var reader = new ChatExecutionAuthorityReader(authoritySource());
+        var before = reader.observe(request,org,legal).orElseThrow();
+        // Wait on the disposable DB clock, not an arbitrary client-side delay.
+        assertThat(jdbcTemplate.queryForObject("SELECT 1 FROM pg_sleep_until(?::timestamptz)",Integer.class,
+                before.grantExpiresAt().atOffset(java.time.ZoneOffset.UTC))).isEqualTo(1);
+        assertThat(reader.observe(request,org,legal)).isEmpty();
         noIntent();
     }
 }

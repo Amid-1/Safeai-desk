@@ -16,7 +16,7 @@ JAVA = {
     'stepUp': ('STEP-UP JAVA PASS: 36 checks; lab diagnostic only', 36),
     'candidateHandoff': ('CANDIDATE HANDOFF JAVA PASS: 31 checks; diagnostic only', 31),
     'persistentIntent': ('PERSISTENT INTENT JAVA PASS: 27 checks; lab only', 27),
-    'sourceEvidenceV3': ('SOURCE EVIDENCE V3 JAVA PASS: 29 checks; diagnostic only', 29),
+    'sourceEvidenceV3': ('SOURCE EVIDENCE V3 JAVA PASS: 120 checks; diagnostic only', 120),
     'securityHardening': ('ATTESTATION HARDENING JAVA PASS: 82 checks; offline only', 82),
 }
 SQL = {
@@ -31,13 +31,15 @@ JDBC_CASES = {
     'drift': '1|1|1', 'swapped': '0|0|0', 'legacy': '1|0|0', 'rollback': '1|1|1',
     'crash-after-close': '1|1|1', 'login-denied': '0|0|0',
 }
+AUTHORITY_MARKER = 'AUTHORITY JDBC HARDENING PASS: 91 checks; simulated JDBC'
 JDBC_MARKER = 'SOURCE EVIDENCE V3 JDBC POSTGRES PASS: 12 checks; disposable DB only'
 PACKAGE = 'ru/safeai/attestation'
 CONTRACTS = 'ru/safeai/gateway/erasure'
-# Fix1 XML, 09.12.2026. Never lower the previous 528/863 branch floor.
-# 558/911 is the smallest integer numerator at the new denominator that
-# satisfies that former ratio. LINE and INSTRUCTION use the observed Fix1 counts.
-BASELINE = {'LINE': (681, 927), 'BRANCH': (558, 911), 'INSTRUCTION': (4639, 6116)}
+# Exact Fix2 XML (09.12.2026). All three package floors are stronger than Fix1.
+BASELINE = {'LINE': (682, 927), 'BRANCH': (561, 911), 'INSTRUCTION': (4644, 6116)}
+# Previously this shared contract had no independent floor. Preserve at least its
+# measured Fix2 coverage until the next actual JaCoCo run can raise the threshold.
+AUTHORITY_BASELINE = {'LINE': (14, 45), 'BRANCH': (32, 66), 'INSTRUCTION': (219, 380)}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -77,7 +79,10 @@ def check_junit(reports: Path) -> None:
             need(not any(case.find(t) is not None for t in
                          ('skipped', 'failure', 'error', 'flakyFailure', 'flakyError',
                           'rerunFailure', 'rerunError')), f'Failed, skipped or flaky test: {name}')
-            marker(case.findtext('system-out') or '', JAVA[name][0])
+            output = case.findtext('system-out') or ''
+            marker(output, JAVA[name][0])
+            if name == 'sourceEvidenceV3':
+                marker(output, AUTHORITY_MARKER)
             seen.add(name)
     need(seen == set(JAVA), f'Missing tests: {sorted(set(JAVA) - seen)}')
 
@@ -105,6 +110,14 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
          ['ChatExecutionAuthorityReader.java', 'ChatExecutionPermitVerifier.java'],
          'Unexpected generated contract sources')
+    authority = contract_pkg.find("sourcefile[@name='ChatExecutionAuthorityReader.java']")
+    need(authority is not None, 'Missing Authority contract coverage')
+    for kind, (floor_covered, floor_total) in AUTHORITY_BASELINE.items():
+        covered, missed = counter(authority, kind)
+        total = covered + missed
+        need(total >= floor_total, f'Authority {kind} denominator shrank: {total} < {floor_total}')
+        need(covered * floor_total >= floor_covered * total,
+             f'Authority {kind} regression: {covered}/{total} < {floor_covered}/{floor_total}')
     results = {}
     for kind, (floor_covered, floor_total) in BASELINE.items():
         covered, missed = counter(pkg, kind)
@@ -124,6 +137,8 @@ def check_logs(java: str, psql: str, maven: str) -> None:
     for expected, _ in JAVA.values():
         marker(java, expected)
         marker(maven, expected)
+    marker(java, AUTHORITY_MARKER)
+    marker(maven, AUTHORITY_MARKER)
     for name, count in SQL.items():
         expected = f'{name}: {count} checks; disposable DB only'
         marker(psql, expected)
@@ -155,7 +170,8 @@ def main() -> int:
         text = ('## Attestation Service — результаты CI\n\n'
                 '| Проверка | Результат |\n|---|---:|\n'
                 '| JUnit (без пропусков) | 6/6 |\n'
-                '| Java-сценарии (автономный runner) | 236 |\n'
+                '| Java-сценарии (автономный runner) | 327 |\n'
+                '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
                 '| PostgreSQL / psql, без сети | 202 + 9 |\n'
                 '| PostgreSQL / Flyway (Maven verify) | 202 + 19 |\n'
                 '| V3 real JDBC, disposable DB | 12/12 |\n'

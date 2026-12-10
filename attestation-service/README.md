@@ -1113,3 +1113,10 @@ rollback policy, deployment и обязательных CI checks.
 
 **Production HOLD: лаборатория не выдаёт доверенные разрешения и не исполняет
 необратимые операции.**
+
+### R3a.1d.4b.2b Fix3.1 — Authority JDBC hardening
+
+See `docs/erasure/R3a.1d.4b.2b-v3-lab-fix3.1.md`. Fix3.1a offline suite now
+expects 327 Java checks (V3: 120, including 91 Authority JDBC checks). Fix3.1b
+adds nine real backend V110 integration methods, pending full Docker/Maven
+acceptance. V3 still diagnostic-only; real two-database integration is pending.

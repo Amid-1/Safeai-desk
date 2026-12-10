@@ -31,12 +31,15 @@ class ReportTests(unittest.TestCase):
         self.junit = ET.Element('testsuite', tests=str(len(reports.JAVA)), failures='0', errors='0', skipped='0')
         for name, (message, _) in reports.JAVA.items():
             case = ET.SubElement(self.junit, 'testcase', name=name, classname=reports.CLASS)
-            ET.SubElement(case, 'system-out').text = message
+            ET.SubElement(case, 'system-out').text = message + ('\n' + reports.AUTHORITY_MARKER if name == 'sourceEvidenceV3' else '')
         self.jacoco = ET.Element('report')
         self.pkg = ET.SubElement(self.jacoco, 'package', name=reports.PACKAGE)
         contract = ET.SubElement(self.jacoco, 'package', name=reports.CONTRACTS)
         for name in ('ChatExecutionAuthorityReader.java', 'ChatExecutionPermitVerifier.java'):
-            ET.SubElement(contract, 'sourcefile', name=name)
+            src = ET.SubElement(contract, 'sourcefile', name=name)
+            if name == 'ChatExecutionAuthorityReader.java':
+                for kind, (covered, total) in reports.AUTHORITY_BASELINE.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
         for i in range(17):
             name = 'LabSourceEvidenceV3.java' if i == 16 else f'Class{i}.java'
             (self.sources / name).write_text('// fixture')
@@ -46,7 +49,7 @@ class ReportTests(unittest.TestCase):
                     ET.SubElement(src, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
         for kind, (covered, total) in reports.BASELINE.items():
             ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
-        self.java = '\n'.join(m for m, _ in reports.JAVA.values())
+        self.java = '\n'.join(m for m, _ in reports.JAVA.values()) + '\n' + reports.AUTHORITY_MARKER
         sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
         self.psql = sql + '\nATTESTATION MIGRATION PASS: 9 checks; transactional psql, no network'
         jdbc = '\n'.join(f'PASS V3 JDBC {mode}: durable state {state}' for mode, state in reports.JDBC_CASES.items())
@@ -129,6 +132,31 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reports.check_logs(self.java, self.psql, self.maven.replace(reports.JAVA['sourceEvidenceV3'][0], 'SKIPPED'))
 
+    def test_missing_authority_marker_junit(self):
+        self.junit.find("testcase[@name='sourceEvidenceV3']/system-out").text = reports.JAVA['sourceEvidenceV3'][0]
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_missing_authority_marker_log(self):
+        for java, maven in ((self.java.replace(reports.AUTHORITY_MARKER, 'SKIPPED'), self.maven),
+                            (self.java, self.maven.replace(reports.AUTHORITY_MARKER, 'SKIPPED'))):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java, self.psql, maven)
+
+    def test_authority_coverage_regression(self):
+        src = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']/sourcefile[@name='ChatExecutionAuthorityReader.java']")
+        c = src.find("counter[@type='BRANCH']")
+        covered, total = reports.AUTHORITY_BASELINE['BRANCH']
+        c.set('covered',str(covered-1)); c.set('missed',str(total-covered+1))
+        with self.assertRaisesRegex(ValueError,'Authority BRANCH regression'):
+            self.cov_check()
+
+    def test_authority_missing_counter(self):
+        src = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']/sourcefile[@name='ChatExecutionAuthorityReader.java']")
+        src.remove(src.find("counter[@type='LINE']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
     def test_missing_v3_source(self):
         (self.sources / 'LabSourceEvidenceV3.java').unlink()
         self.pkg.remove(self.pkg.find("sourcefile[@name='LabSourceEvidenceV3.java']"))
@@ -173,6 +201,47 @@ class ReportTests(unittest.TestCase):
         self.pkg.find("counter[@type='LINE']").set('covered', '9999')
         with self.assertRaisesRegex(ValueError, 'reconcile'):
             self.cov_check()
+
+
+class V110AuthorityReportTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = load('v110_authority_reports', 'check-v110-authority-reports.py')
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.xml = self.root / f'TEST-{self.gate.CLASS}.xml'
+        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests=str(len(self.gate.CASES)), failures='0', errors='0', skipped='0')
+        for name in sorted(self.gate.CASES):
+            ET.SubElement(self.suite,'testcase',name=name,classname=self.gate.CLASS)
+
+    def verify(self):
+        ET.ElementTree(self.suite).write(self.xml)
+        self.gate.verify(self.root)
+
+    def test_real_suite_accepted(self):
+        self.verify()
+
+    def test_missing_real_case_denied(self):
+        self.suite.remove(self.suite.find('testcase'))
+        self.suite.set('tests',str(len(self.gate.CASES)-1))
+        with self.assertRaisesRegex(ValueError,'Missing real V110 cases'):
+            self.verify()
+
+    def test_skipped_real_case_denied(self):
+        ET.SubElement(self.suite.find('testcase'),'skipped')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_duplicate_real_case_denied(self):
+        self.suite.append(self.suite.find('testcase'))
+        self.suite.set('tests',str(len(self.gate.CASES)+1))
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_flaky_real_case_denied(self):
+        ET.SubElement(self.suite.find('testcase'),'flakyFailure')
+        with self.assertRaises(ValueError):
+            self.verify()
 
 
 class MigrationTests(unittest.TestCase):
