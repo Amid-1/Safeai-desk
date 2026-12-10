@@ -175,6 +175,84 @@ public final class PostgresTestMigrationBootstrap {
         }
     }
 
+    private static final WeakHashMap<PostgreSQLContainer, String> WORKER_ACL_PREPARED = new WeakHashMap<>();
+
+    /** Apply only the reviewed production invoker-routine grants to the shared fixture.
+     * The fixture uses ordinary Flyway, not DatabaseMigrationMain's post-Flyway ACL step.
+     * Never apply this to an external database, or silently repair drift during a test. */
+    static synchronized void installReviewedInvokerAcl(PostgreSQLContainer container) {
+        if (!container.isRunning() || !"safeai_test".equals(container.getDatabaseName())
+                || !"safeai".equals(container.getUsername()) || container.getContainerId() == null) {
+            throw new IllegalStateException("Expected shared disposable PostgreSQL fixture");
+        }
+        String id = container.getContainerId();
+        if (id.equals(WORKER_ACL_PREPARED.get(container))) return;
+        try (var owner = migrationDataSource(container).getConnection();
+             var input = DatabaseMigrationMain.class.getResourceAsStream("/db/acl/runtime-v90.sql")) {
+            if (input == null) throw new IllegalStateException("Missing reviewed runtime ACL");
+            String acl = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+            String begin = "DO $routines$";
+            String end = "END $routines$;";
+            int start = acl.indexOf(begin);
+            int finish = acl.indexOf(end);
+            if (start < 0 || finish <= start || start != acl.lastIndexOf(begin)
+                    || finish != acl.lastIndexOf(end)) {
+                throw new IllegalStateException("Reviewed invoker ACL section is missing or ambiguous");
+            }
+            owner.setAutoCommit(false);
+            try (var st = owner.createStatement()) {
+                st.execute("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='120s'");
+                try (var rs = st.executeQuery("""
+                        SELECT current_database()='safeai_test' AND current_user='safeai_migrator'
+                            AND session_user=current_user
+                            AND (SELECT nspowner=current_user::regrole FROM pg_namespace WHERE nspname='public')
+                            AND (SELECT count(*)=111 AND count(DISTINCT version)=111
+                                AND bool_and(success AND installed_by='safeai_migrator')
+                                FROM public.flyway_schema_history WHERE version IS NOT NULL)
+                        """)) {
+                    if (!rs.next() || !rs.getBoolean(1)) {
+                        throw new IllegalStateException("Invoker ACL requires complete disposable V111 history");
+                    }
+                }
+                st.execute(acl.substring(start, finish + end.length()));
+                // Positive controls for the invoker helper calls made by V81/V82/V86 triggers;
+                // negative controls for the independent source and protected operator routines.
+                try (var rs = st.executeQuery("""
+                        SELECT has_function_privilege('safeai_knowledge_erasure_worker',
+                                'public.is_knowledge_base_erasure_owner_v82(uuid)','EXECUTE')
+                            AND has_function_privilege('safeai_knowledge_erasure_worker',
+                                'public.is_knowledge_erasure_lease_owner_v81(uuid)','EXECUTE')
+                            AND has_function_privilege('safeai_chat_erasure_worker',
+                                'public.chat_erasure_authorized_v86(uuid)','EXECUTE')
+                            AND has_function_privilege('safeai_chat_erasure_worker',
+                                'public.chat_erasure_operation_owner_v86(uuid,uuid)','EXECUTE')
+                            AND has_function_privilege('safeai_chat_erasure_worker',
+                                'public.chat_has_active_execution_v86(uuid)','EXECUTE')
+                            AND NOT has_function_privilege('safeai_app',
+                                'public.chat_operator_resolve_erasure_v86(uuid,text,text)','EXECUTE')
+                            AND NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                                WHERE n.nspname='public' AND p.oid<>
+                                    'public.observe_execution_inventory_v111(uuid,uuid)'::regprocedure
+                                AND has_function_privilege('safeai_erasure_inventory_source',p.oid,'EXECUTE'))
+                            AND NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                                CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                                WHERE n.nspname='public' AND a.grantee=0 AND a.privilege_type='EXECUTE')
+                        """)) {
+                    if (!rs.next() || !rs.getBoolean(1)) {
+                        throw new IllegalStateException("Reviewed worker routine ACL isolation failed");
+                    }
+                }
+                owner.commit();
+                WORKER_ACL_PREPARED.put(container, id);
+            } catch (SQLException | RuntimeException failure) {
+                owner.rollback();
+                throw failure;
+            }
+        } catch (SQLException | IOException failure) {
+            throw new IllegalStateException("Shared fixture reviewed invoker ACL failed", failure);
+        }
+    }
+
     /** Positive control after latest migration, also detects a root-owned guard. */
     public static void verifyMigratedSchema(JdbcTemplate jdbc, boolean recordedV0) {
         Boolean history = jdbc.queryForObject("""

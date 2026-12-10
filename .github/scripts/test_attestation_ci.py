@@ -1,6 +1,7 @@
 # SafeAI-Desk/.github/scripts/test_attestation_ci.py
 """Negative tests for independent report and migration gates."""
 import importlib.util
+import re
 import subprocess
 import tempfile
 import unittest
@@ -305,13 +306,16 @@ class V111InventoryReportTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.xml = self.root / f'TEST-{self.gate.CLASS}.xml'
-        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='2', failures='0', errors='0', skipped='0')
+        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='3', failures='0', errors='0', skipped='0')
         self.case = ET.SubElement(self.suite,'testcase',name=self.gate.MAIN_CASE,classname=self.gate.CLASS)
         self.output = ET.SubElement(self.case,'system-out')
         self.output.text = '\n'.join(self.gate.MARKERS)
         self.boundary = ET.SubElement(self.suite, 'testcase', name=self.gate.BOUNDARY_CASE, classname=self.gate.CLASS)
         self.boundary_output = ET.SubElement(self.boundary, 'system-out')
         self.boundary_output.text = self.gate.BOUNDARY_MARKER
+        self.retrieval = ET.SubElement(self.suite, 'testcase', name=self.gate.RETRIEVAL_CASE, classname=self.gate.CLASS)
+        self.retrieval_output = ET.SubElement(self.retrieval, 'system-out')
+        self.retrieval_output.text = self.gate.RETRIEVAL_MARKER + '\n' + self.gate.RETRIEVAL_PERFORMANCE_MARKER
 
     def verify(self):
         ET.ElementTree(self.suite).write(self.xml)
@@ -337,14 +341,36 @@ class V111InventoryReportTests(unittest.TestCase):
 
     def test_missing_case(self):
         self.suite.remove(self.case)
-        self.suite.set('tests','1')
+        self.suite.set('tests','2')
         with self.assertRaises(ValueError):
             self.verify()
 
     def test_missing_boundary_case(self):
         self.suite.remove(self.boundary)
-        self.suite.set('tests', '1')
+        self.suite.set('tests', '2')
         with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_missing_retrieval_case(self):
+        self.suite.remove(self.retrieval)
+        self.suite.set('tests', '2')
+        with self.assertRaisesRegex(ValueError, 'Missing real V111 cases'):
+            self.verify()
+
+    def test_retrieval_marker_in_wrong_case(self):
+        self.retrieval_output.text = ''
+        self.output.text += '\n' + self.gate.RETRIEVAL_MARKER
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_retrieval_performance_marker_missing(self):
+        self.retrieval_output.text = self.gate.RETRIEVAL_MARKER
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_retrieval_performance_marker_duplicate(self):
+        self.retrieval_output.text += '\n' + self.gate.RETRIEVAL_PERFORMANCE_MARKER
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
             self.verify()
 
     def test_boundary_marker_in_wrong_case(self):
@@ -360,6 +386,52 @@ class V111InventoryReportTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.verify()
                 self.case.remove(child)
+
+
+class CodeqlWrapperStartupTests(unittest.TestCase):
+    """Run the actual workflow startup commands against a deterministic local stub.
+    No network, real Maven download, or CodeQL success is implied by this test."""
+    def setUp(self):
+        self.workflow = (Path(__file__).resolve().parents[1] / 'workflows' / 'security-ci.yml').read_text()
+        self.blocks = []
+        for module, init in (('Backend', 'Инициализация CodeQL'),
+                             ('Attestation', 'Инициализация CodeQL Attestation')):
+            pattern = (r'(?m)^      - name: Инициализация Maven Wrapper для ' + module
+                       + r'\n(?:(?!^      - name:)[\s\S])*?^        run: \|\n((?:^          .*\n)+)')
+            match = re.search(pattern, self.workflow)
+            self.assertIsNotNone(match, f'Missing Maven startup for {module}')
+            self.blocks.append('\n'.join(line[10:] for line in match[1].splitlines()))
+            self.assertLess(match.start(), self.workflow.index('      - name: ' + init + '\n'))
+
+    def run_startup(self, script, success_on):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wrapper = root / 'mvnw'
+            wrapper.write_text('#!/bin/sh\n'
+                               'test "$#" -eq 1 && test "$1" = --version || exit 99\n'
+                               'count=0\n'
+                               'if [ -f attempts ]; then count=$(cat attempts); fi\n'
+                               'count=$((count+1))\n'
+                               'printf "%s\\n" "$count" > attempts\n'
+                               f'test "$count" -ge {success_on}\n')
+            wrapper.chmod(0o700)
+            result = subprocess.run(['bash', '-c', 'sleep() { :; }\n' + script],
+                                    cwd=root, capture_output=True, text=True, timeout=10)
+            return result.returncode, int((root / 'attempts').read_text())
+
+    def test_startup_recovers_two_transient_failures(self):
+        for script in self.blocks:
+            self.assertEqual(self.run_startup(script, 3), (0, 3))
+
+    def test_startup_does_not_retry_success(self):
+        for script in self.blocks:
+            self.assertEqual(self.run_startup(script, 1), (0, 1))
+
+    def test_startup_fails_closed_after_three_attempts(self):
+        for script in self.blocks:
+            result, attempts = self.run_startup(script, 99)
+            self.assertNotEqual(result, 0)
+            self.assertEqual(attempts, 3)
 
 
 class MigrationTests(unittest.TestCase):

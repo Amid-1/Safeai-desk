@@ -174,6 +174,10 @@ public abstract class AbstractPostgresIntegrationTest {
         Objects.requireNonNull(transactionManager,
                 "Spring Test не внедрил PlatformTransactionManager");
 
+        // Ordinary Spring Flyway does not run DatabaseMigrationMain's reviewed routine grants.
+        // Restore exactly that production ACL subsection before the first shared-fixture test.
+        PostgresTestMigrationBootstrap.installReviewedInvokerAcl(POSTGRES);
+
         int attempt = 0;
         while (true) {
             attempt++;

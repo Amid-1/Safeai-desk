@@ -7,11 +7,15 @@ from xml.etree import ElementTree as ET
 CLASS = 'ru.safeai.gateway.common.db.ChatExecutionV106MigrationIT'
 MAIN_CASE = 'v111ProvisioningUpgradeAndInventoryIsolation'
 BOUNDARY_CASE = 'v111MessageBoundariesAndMutation'
-CASES = frozenset({MAIN_CASE, BOUNDARY_CASE})
+RETRIEVAL_CASE = 'v111HistoricalRetrievalBoundaries'
+CASES = frozenset({MAIN_CASE, BOUNDARY_CASE, RETRIEVAL_CASE})
+RETRIEVAL_MARKER = 'V111 HISTORICAL RETRIEVAL PASS: V75 upgrade; exact 10000 UUIDs; 10001 denied; 2 mutations killed'
+RETRIEVAL_PERFORMANCE_MARKER = 'V111 RETRIEVAL PERFORMANCE PASS: analyzed plans; all source calls bounded at 5s'
 BOUNDARY_MARKER = 'V111 MESSAGE BOUNDARY PASS: 10000 accepted, 10001 denied; redaction and overflow predicates killed; 8 bounded queries'
 
 
 MARKERS = (
+    'V111 POLICY DRIFT PASS: both sources deny; policy predicate killed; restored',
     'V111 DIFFERENTIAL PASS: valid, wrong-request, wrong-org, approver-asymmetry, legal-hold; hold predicate killed',
     'V111 HARDENING PASS: 12 ACL mutations; tenant predicate killed',
     'V111 TWO DB RECONCILIATION PASS: valid 1|1|1',
@@ -40,7 +44,8 @@ def verify(directory: Path) -> None:
         need(not any(case.find(t) is not None for t in ('failure', 'error', 'skipped', 'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError')), f'Failed, skipped or flaky case: {name}')
         if name in CASES:
             output = (case.findtext('system-out') or '').splitlines()
-            for marker in (MARKERS if name == MAIN_CASE else (BOUNDARY_MARKER,)):
+            for marker in {MAIN_CASE: MARKERS, BOUNDARY_CASE: (BOUNDARY_MARKER,),
+                           RETRIEVAL_CASE: (RETRIEVAL_MARKER, RETRIEVAL_PERFORMANCE_MARKER)}[name]:
                 need(output.count(marker) == 1, f'Missing or duplicate V111 result: {marker}')
         seen.add(name)
     need(CASES <= seen, f'Missing real V111 cases: {sorted(CASES - seen)}')

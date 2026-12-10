@@ -1073,6 +1073,248 @@ class ChatExecutionV106MigrationIT {
         System.out.println("V111 MESSAGE BOUNDARY PASS: 10000 accepted, 10001 denied; redaction and overflow predicates killed; 8 bounded queries");
     }
 
+    @Test
+    void v111HistoricalRetrievalBoundaries() throws Exception {
+        for (int limit : List.of(10_000, 10_001)) {
+            try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
+                    .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)
+                    .withEnv("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256")) {
+                pg.start();
+                String url = pg.getJdbcUrl();
+                bootstrap(url, pg.getUsername());
+                migrateToHistoricalVersion(url, "75");
+                List<UUID> expected;
+                try (var owner = connect(url, MIGRATOR)) {
+                    expected = seedHistoricalRetrievals(owner, limit);
+                }
+                migrateToHistoricalVersion(url, "76");
+                try (var owner = connect(url, MIGRATOR)) {
+                    // V76 must forbid new plaintext without destroying historical rows.
+                    var error = assertThrows(SQLException.class, () -> execute(owner, """
+                        INSERT INTO public.knowledge_retrieval_runs(id,organization_id,user_id,
+                            knowledge_base_id,query_text,query_sha256,embedding_model,top_k,candidate_limit,rrf_k,
+                            started_at,completed_at)
+                        SELECT gen_random_uuid(),organization_id,user_id,knowledge_base_id,'new-plaintext',
+                            query_sha256,embedding_model,top_k,candidate_limit,rrf_k,
+                            transaction_timestamp(),transaction_timestamp()
+                        FROM public.knowledge_retrieval_runs LIMIT 1
+                        """));
+                    assertEquals("23514", error.getSQLState());
+                    assertTrue(error.getMessage().contains("chk_knowledge_retrieval_query_redacted_v76"));
+                    assertEquals(limit + 1L, number(owner, "SELECT count(*) FROM public.knowledge_retrieval_runs"));
+                }
+                migrate(url);
+                String login = "safeai_erasure_inventory_source";
+                try (var root = connect(url, pg.getUsername()); var owner = connect(url, MIGRATOR);
+                        var app = connect(url, APP)) {
+                    assertEquals(limit + 1L, number(owner, "SELECT count(*) FROM public.knowledge_retrieval_runs"));
+                    assertEquals(limit, number(owner, "SELECT count(*) FROM public.knowledge_retrieval_runs "
+                        + "WHERE query_text='historical-fixture'"));
+                    assertTrue(flag(owner, "SELECT NOT convalidated FROM pg_constraint WHERE "
+                        + "conname='chk_knowledge_retrieval_query_redacted_v76' AND "
+                        + "conrelid='public.knowledge_retrieval_runs'::regclass"));
+                    seedHistoricalCase(owner);
+                    execute(owner, "INSERT INTO public.erasure_review_actor_keys_v105(key_id,secret) VALUES (1,decode('" + PROOF_KEY + "','hex'))");
+                    execute(owner, "INSERT INTO public.erasure_review_authorities_v105(organization_id,user_id,authority,enabled) VALUES(" + lit(ORG) + "," + lit(LEGAL_A) + ",'REVIEW',true)");
+                    app.setAutoCommit(false);
+                    try {
+                        approveV111Fixture(app);
+                        app.commit();
+                    } finally {
+                        app.rollback();
+                        app.setAutoCommit(true);
+                    }
+                    // Bulk historical import followed immediately by observation must not rely
+                    // on an asynchronous autovacuum/analyze cycle or planner defaults.
+                    explainHistoricalInventory(owner, limit, "before-statistics", false);
+                    execute(owner, "ANALYZE public.chat_messages, public.chat_turns, public.knowledge_retrieval_runs, "
+                        + "public.erasure_requests_v103, public.erasure_reviews_v105, public.chat_sessions, "
+                        + "public.users, public.organizations, public.user_roles, public.roles, "
+                        + "public.erasure_review_authorities_v105, public.erasure_review_events_v105, "
+                        + "public.platform_erasure_policy_v102, public.chat_retention_holds_v86, "
+                        + "public.erasure_review_holds_v105, public.chat_erasure_operations_v86, "
+                        + "public.model_execution_attempts, public.model_execution_plans, "
+                        + "public.knowledge_rag_execution_permits_v85, public.knowledge_rag_execution_attempt_leases_v85");
+                    explainHistoricalInventory(owner, limit, "after-statistics", false);
+                    explainHistoricalInventory(owner, limit, "after-statistics-execution", true);
+                    execute(root, "ALTER ROLE " + login + " LOGIN PASSWORD '" + PASSWORD + "'");
+                    try (var source = connect(url, login)) {
+                        String call = "public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(ORG) + ")";
+                        // All real source calls, including mutation probes, are bounded server-side.
+                        execute(source, "SET statement_timeout='5s'");
+                        String rows = "SELECT count(*) FROM " + call;
+                        long started = System.nanoTime();
+                        if (limit == 10_000) {
+                            try (var st = source.createStatement()) {
+                                st.setQueryTimeout(5);
+                                try (var rs = st.executeQuery("SELECT message_ids,retrieval_run_ids FROM " + call)) {
+                                    assertTrue(rs.next());
+                                    var messages = rs.getArray(1);
+                                    var retrievals = rs.getArray(2);
+                                    try {
+                                        assertEquals(0, ((UUID[]) messages.getArray()).length);
+                                        assertEquals(expected, List.of((UUID[]) retrievals.getArray()));
+                                    } finally {
+                                        messages.free();
+                                        retrievals.free();
+                                    }
+                                    assertFalse(rs.next());
+                                }
+                            }
+                        } else {
+                            assertEquals(0L, number(source, rows));
+                        }
+                        System.out.println("V111 RETRIEVAL OBSERVATION: limit=" + limit + ", elapsed_ms="
+                            + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+                        String definition = text(owner, "SELECT pg_get_functiondef('public.observe_execution_inventory_v111(uuid,uuid)'::regprocedure)");
+                        String predicate = limit == 10_000
+                            ? "AND rr.query_text IS DISTINCT FROM '[REDACTED:SHA256_ONLY]'"
+                            : "AND cardinality(retrievals.ids)<=10000";
+                        assertEquals(1, definition.split(java.util.regex.Pattern.quote(predicate), -1).length - 1);
+                        try {
+                            execute(owner, definition.replace(predicate, ""));
+                            if (limit == 10_000) {
+                                assertEquals(0L, number(source, rows), "Removing redaction filter must reject a previously valid scope");
+                            } else {
+                                assertEquals(10_001L, number(source, "SELECT cardinality(retrieval_run_ids) FROM " + call));
+                            }
+                        } finally {
+                            execute(owner, definition);
+                        }
+                        assertEquals(limit == 10_000 ? 1L : 0L, number(source, rows));
+                    } finally {
+                        execute(root, "ALTER ROLE " + login + " NOLOGIN PASSWORD NULL");
+                    }
+                }
+                migrate(url);
+            }
+        }
+        System.out.println("V111 RETRIEVAL PERFORMANCE PASS: analyzed plans; all source calls bounded at 5s");
+        System.out.println("V111 HISTORICAL RETRIEVAL PASS: V75 upgrade; exact 10000 UUIDs; 10001 denied; 2 mutations killed");
+    }
+
+    /** Capture the exact immutable V111 inner query with fixture-only scope literals.
+     * EXPLAIN of the outer PL/pgSQL call would show only a Function Scan. The inner plan
+     * is diagnostic (not proof of the cached PL/pgSQL plan); the actual source call is
+     * independently bounded and checked. No planner GUC is forced. */
+    private static void explainHistoricalInventory(Connection owner, int limit, String phase, boolean analyzed) throws SQLException {
+        String definition = text(owner, "SELECT pg_get_functiondef('public.observe_execution_inventory_v111(uuid,uuid)'::regprocedure)");
+        String marker = "RETURN QUERY";
+        int start = definition.indexOf(marker);
+        assertTrue(start >= 0 && start == definition.lastIndexOf(marker));
+        int end = definition.indexOf(';', start);
+        assertTrue(end > start);
+        String query = definition.substring(start + marker.length(), end)
+            .replace("p_request", lit(REQUEST)).replace("p_org", lit(ORG));
+        String options = analyzed ? "ANALYZE, BUFFERS, SETTINGS" : "COSTS, SETTINGS";
+        try (var statement = owner.createStatement()) {
+            statement.setQueryTimeout(5);
+            try (var rs = statement.executeQuery("EXPLAIN (" + options + ") " + query)) {
+                System.out.println("V111 RETRIEVAL PLAN: limit=" + limit + ", phase=" + phase);
+                int lines = 0;
+                while (rs.next()) {
+                    System.out.println(rs.getString(1));
+                    lines++;
+                }
+                assertTrue(lines > 0);
+            }
+        }
+    }
+
+    /** Historical plaintext exists only in a disposable V75 fixture. Each run has a real
+     * terminal turn, matching message and knowledge base. No production guard is bypassed. */
+    private static List<UUID> seedHistoricalRetrievals(Connection c, int limit) throws SQLException {
+        assertTrue(c.getAutoCommit());
+        c.setAutoCommit(false);
+        try {
+            execute(c, "INSERT INTO public.organizations(id,name,enabled,created_at,updated_at) VALUES (" + lit(ORG) + ",'V106 migration fixture',true,transaction_timestamp(),transaction_timestamp())");
+            for (UUID id : List.of(OWNER, LEGAL_A, LEGAL_B)) {
+                insertFixtureUser(c, id);
+                try (var statement = c.prepareStatement("""
+                    INSERT INTO public.user_roles(user_id, role_id)
+                    SELECT ?, id FROM public.roles WHERE name = 'ADMIN'
+                    """)) {
+                    statement.setObject(1, id);
+                    assertEquals(1, statement.executeUpdate(), "Exactly one ADMIN role must be assigned");
+                }
+            }
+            execute(c, "INSERT INTO public.chat_sessions(id,organization_id,user_id,title,title_source,created_at,updated_at,version) VALUES (" + lit(CHAT) + "," + lit(ORG) + "," + lit(OWNER) + ",'V106 chat','USER',transaction_timestamp(),transaction_timestamp(),0)");
+            UUID base = UUID.randomUUID();
+            execute(c, "INSERT INTO public.knowledge_bases(id,organization_id,name,visibility,created_by_user_id) VALUES ("
+                + lit(base) + "," + lit(ORG) + ",'historical-fixture','ORGANIZATION'," + lit(OWNER) + ")");
+            try (var st = c.prepareStatement("""
+                INSERT INTO public.chat_messages(id,session_id,organization_id,role,content,client_request_id,
+                    created_at,status,usage_status,pricing_status)
+                SELECT gen_random_uuid(),?,?,'USER','[СОДЕРЖИМОЕ УДАЛЕНО]',gen_random_uuid(),
+                    transaction_timestamp(),'COMPLETED','NOT_APPLICABLE','NOT_APPLICABLE'
+                FROM generate_series(1,?)
+                """)) {
+                st.setObject(1, CHAT);
+                st.setObject(2, ORG);
+                st.setInt(3, limit + 1);
+                st.setQueryTimeout(120);
+                assertEquals(limit + 1, st.executeUpdate());
+            }
+            try (var st = c.prepareStatement("""
+                INSERT INTO public.chat_turns(id,session_id,organization_id,user_id,client_request_id,
+                    request_content_hash,provider_operation_id,user_message_id,state,created_at,updated_at,
+                    completed_at,failure_code,knowledge_base_id,knowledge_mode)
+                SELECT gen_random_uuid(),session_id,organization_id,?,client_request_id,repeat('a',64),
+                    gen_random_uuid(),id,'FAILED',transaction_timestamp(),transaction_timestamp(),
+                    transaction_timestamp(),'FIXTURE_FAILED',?,'KNOWLEDGE_ASSISTED'
+                FROM public.chat_messages WHERE session_id=?
+                """)) {
+                st.setObject(1, OWNER);
+                st.setObject(2, base);
+                st.setObject(3, CHAT);
+                st.setQueryTimeout(120);
+                assertEquals(limit + 1, st.executeUpdate());
+            }
+            try (var st = c.prepareStatement("""
+                INSERT INTO public.knowledge_retrieval_runs(id,chat_turn_id,organization_id,user_id,
+                    knowledge_base_id,query_text,query_sha256,embedding_model,top_k,candidate_limit,rrf_k,
+                    started_at,completed_at)
+                SELECT gen_random_uuid(),id,organization_id,user_id,knowledge_base_id,
+                    CASE WHEN row_number() OVER (ORDER BY id)=1 THEN '[REDACTED:SHA256_ONLY]'
+                        ELSE 'historical-fixture' END,
+                    repeat('b',64),'fixture-embedding',1,1,60,transaction_timestamp(),transaction_timestamp()
+                FROM public.chat_turns WHERE session_id=?
+                """)) {
+                st.setObject(1, CHAT);
+                st.setQueryTimeout(120);
+                assertEquals(limit + 1, st.executeUpdate());
+            }
+            var expected = new java.util.ArrayList<UUID>();
+            try (var st = c.createStatement(); var rs = st.executeQuery("SELECT id FROM public.knowledge_retrieval_runs "
+                    + "WHERE query_text='historical-fixture' ORDER BY id")) {
+                while (rs.next()) expected.add(rs.getObject(1, UUID.class));
+            }
+            assertEquals(limit, expected.size());
+            c.commit();
+            return List.copyOf(expected);
+        } finally {
+            c.rollback();
+            c.setAutoCommit(true);
+        }
+    }
+
+    private static void seedHistoricalCase(Connection c) throws SQLException {
+        assertTrue(c.getAutoCommit());
+        c.setAutoCommit(false);
+        try {
+            execute(c, "UPDATE public.chat_sessions SET archived_at=transaction_timestamp(),archived_by_user_id=" + lit(OWNER) + ",version=version+1 WHERE id=" + lit(CHAT));
+            execute(c, "INSERT INTO public.erasure_previews_v103(id,organization_id,requester_user_id,resource_type,resource_id,operation,scope,resource_version,preview_digest,expires_at) SELECT " + lit(PREVIEW) + "," + lit(ORG) + "," + lit(OWNER) + ",'CHAT',id,'REDACT_CONTENT','FULL_CHAT_CONTENT',version,repeat('a',64),transaction_timestamp()+interval '10 minutes' FROM public.chat_sessions WHERE id=" + lit(CHAT));
+            execute(c, "INSERT INTO public.erasure_requests_v103(id,organization_id,requested_by_user_id,resource_type,resource_id,operation,scope,reason_code,preview_id,preview_digest,expected_resource_version,idempotency_key,request_digest) SELECT " + lit(REQUEST) + ",organization_id,requester_user_id,resource_type,resource_id,operation,scope,'SELF_REQUEST',id,preview_digest,resource_version,'v106-draft-fixture',repeat('b',64) FROM public.erasure_previews_v103 WHERE id=" + lit(PREVIEW));
+            execute(c, "INSERT INTO public.erasure_request_events_v103(id,request_id,organization_id,actor_user_id,event_type,version) VALUES(gen_random_uuid()," + lit(REQUEST) + "," + lit(ORG) + "," + lit(OWNER) + ",'DRAFT_CREATED',0)");
+            execute(c, "UPDATE public.erasure_requests_v103 SET state='SUBMITTED',version=1,submitted_at=transaction_timestamp(),updated_at=transaction_timestamp(),submit_key='v106-submit-fixture' WHERE id=" + lit(REQUEST));
+            execute(c, "INSERT INTO public.erasure_request_events_v103(id,request_id,organization_id,actor_user_id,event_type,version) VALUES(gen_random_uuid()," + lit(REQUEST) + "," + lit(ORG) + "," + lit(OWNER) + ",'SUBMITTED',1)");
+            c.commit();
+        } finally {
+            c.rollback();
+            c.setAutoCommit(true);
+        }
+    }
+
     /** Each committed ACL change is observed through the same already-open source login. */
     private static void verifyV111Hardening(Connection root, Connection owner, Connection source,
             String login, String sql) throws SQLException {
@@ -1182,6 +1424,29 @@ class ChatExecutionV106MigrationIT {
             // Inventory deliberately does not authorize the independent approver.
             assertTrue(authorityReader.observe(REQUEST, ORG, OWNER).isEmpty());
             assertEquals(1L, number(source, sql));
+            // Policy drift is committed by the fixture owner, then read through the
+            // independent logins. A stale snapshot must never authorize a later call.
+            execute(owner, "UPDATE public.platform_erasure_policy_v102 SET chat_allowed=false,version=version+1 WHERE singleton");
+            try {
+                assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                assertEquals(0L, number(source, sql));
+                String definition = text(owner, "SELECT pg_get_functiondef('public.observe_execution_inventory_v111(uuid,uuid)'::regprocedure)");
+                String predicate = "AND p.chat_allowed";
+                assertEquals(1, definition.split(java.util.regex.Pattern.quote(predicate), -1).length - 1);
+                try {
+                    execute(owner, definition.replace(predicate, ""));
+                    assertEquals(1L, number(source, sql), "Policy mutation must violate the invariant");
+                    assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                } finally {
+                    execute(owner, definition);
+                }
+                assertEquals(0L, number(source, sql));
+            } finally {
+                execute(owner, "UPDATE public.platform_erasure_policy_v102 SET chat_allowed=true,version=version+1 WHERE singleton");
+            }
+            assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isPresent());
+            assertEquals(1L, number(source, sql));
+            System.out.println("V111 POLICY DRIFT PASS: both sources deny; policy predicate killed; restored");
         }
         var authority = authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow();
         assertEquals(grant, authority.grantId());
@@ -1236,7 +1501,7 @@ class ChatExecutionV106MigrationIT {
                     mutated = true;
                 }
                 if (System.nanoTime() >= deadline) throw new AssertionError("Two-database acceptance timed out");
-                Thread.sleep(50);
+                process.waitFor(50, TimeUnit.MILLISECONDS);
             }
             String report = Files.readString(log).replace(authorityPassword, "[REDACTED]").replace(inventoryPassword, "[REDACTED]");
             assertEquals(0, process.exitValue(), report);

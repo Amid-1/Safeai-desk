@@ -50,6 +50,15 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Инициализация Maven Wrapper для Backend
+        if: matrix.language == 'java-kotlin'
+        shell: bash
+        working-directory: backend
+        run: |
+          set -Eeuo pipefail
+          MVNW_VERBOSE=true ./mvnw --version \
+            || (sleep 5 && MVNW_VERBOSE=true ./mvnw --version) \
+            || (sleep 15 && MVNW_VERBOSE=true ./mvnw --version)
       - name: Инициализация CodeQL
         uses: github/codeql-action/init@v4
         with:
@@ -84,6 +93,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # Warm the same pinned Maven Wrapper before CodeQL starts tracing.
+      # Only startup is retried; the actual instrumented build must succeed once.
+      - name: Инициализация Maven Wrapper для Attestation
+        shell: bash
+        working-directory: backend
+        run: |
+          set -Eeuo pipefail
+          MVNW_VERBOSE=true ./mvnw --version \
+            || (sleep 5 && MVNW_VERBOSE=true ./mvnw --version) \
+            || (sleep 15 && MVNW_VERBOSE=true ./mvnw --version)
       - name: Инициализация CodeQL Attestation
         uses: github/codeql-action/init@v4
         with:
