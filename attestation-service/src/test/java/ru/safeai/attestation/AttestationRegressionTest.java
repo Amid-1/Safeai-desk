@@ -30,6 +30,10 @@ class AttestationRegressionTest {
         assertEquals(120, LabSourceEvidenceV3Test.runChecks());
     }
     @Test
+    void inventoryVerification() throws Exception {
+        assertEquals(130, LabIndependentInventoryTest.runChecks());
+    }
+    @Test
     void securityHardening() throws Exception {
         assertEquals(82, AttestationHardeningChecks.runChecks());
     }

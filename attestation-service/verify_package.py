@@ -8,8 +8,12 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = 'ru/safeai/attestation/'
-CONTRACTS = 'ru/safeai/gateway/erasure/'
-NAMES = ('ChatExecutionPermitVerifier', 'ChatExecutionAuthorityReader')
+CONTRACTS = (
+    'ru/safeai/gateway/erasure/ChatExecutionPermitVerifier',
+    'ru/safeai/gateway/erasure/ChatExecutionAuthorityReader',
+    'ru/safeai/gateway/erasure/ChatExecutionFrozenManifest',
+    'ru/safeai/gateway/chat/service/ChatErasureLimits',
+)
 
 
 def require(ok, message):
@@ -22,8 +26,8 @@ def main():
     parser.add_argument('--java', default='java')
     args = parser.parse_args()
     target = HERE / 'target'
-    for contract_name in NAMES:
-        rel = Path(CONTRACTS) / (contract_name + '.java')
+    for contract_name in CONTRACTS:
+        rel = Path(contract_name + '.java')
         source = HERE.parent / 'backend/src/main/java' / rel
         copied = target / 'generated-sources/contracts' / rel
         require(source.read_bytes() == copied.read_bytes(), 'Backend contract drift: ' + contract_name)
@@ -35,11 +39,13 @@ def main():
     with zipfile.ZipFile(jar) as archive:
         entries = archive.namelist()
         require(len(entries) == len(set(entries)), 'Duplicate jar entry')
-        for contract_name in NAMES:
-            require(CONTRACTS + contract_name + '.class' in entries, 'Missing contract: ' + contract_name)
+        for contract_name in CONTRACTS:
+            require(contract_name + '.class' in entries, 'Missing contract: ' + contract_name)
         require(PACKAGE + 'AttestationLabMain.class' in entries, 'Missing entry point')
+        require(PACKAGE + 'JdbcInventorySource.class' in entries, 'Missing independent inventory adapter')
+        require(PACKAGE + 'LabSourceEvidenceV3.class' in entries, 'Missing V3 diagnostic boundary')
         require(all(n.startswith(PACKAGE) or any(
-            n == CONTRACTS + c + '.class' or n.startswith(CONTRACTS + c + '$') for c in NAMES)
+            n == c + '.class' or n.startswith(c + '$') for c in CONTRACTS)
             for n in entries if n.endswith('.class')), 'Unexpected executable class')
         require(not any(('Test' in n.rsplit('/', 1)[-1] or 'JdbcIT' in n.rsplit('/', 1)[-1])
                         for n in entries if n.endswith('.class')),

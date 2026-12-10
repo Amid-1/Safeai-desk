@@ -136,6 +136,10 @@
                                       todir="${project.build.directory}/generated-sources/contracts/ru/safeai/gateway/erasure"/>
                                 <copy file="${project.basedir}/../backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionAuthorityReader.java"
                                       todir="${project.build.directory}/generated-sources/contracts/ru/safeai/gateway/erasure"/>
+                                <copy file="${project.basedir}/../backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionFrozenManifest.java"
+                                      todir="${project.build.directory}/generated-sources/contracts/ru/safeai/gateway/erasure"/>
+                                <copy file="${project.basedir}/../backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java"
+                                      todir="${project.build.directory}/generated-sources/contracts/ru/safeai/gateway/chat/service"/>
                             </target>
                         </configuration>
                     </execution>

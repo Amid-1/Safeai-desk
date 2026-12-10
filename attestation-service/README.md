@@ -1120,3 +1120,25 @@ See `docs/erasure/R3a.1d.4b.2b-v3-lab-fix3.1.md`. Fix3.1a offline suite now
 expects 327 Java checks (V3: 120, including 91 Authority JDBC checks). Fix3.1b
 adds nine real backend V110 integration methods, pending full Docker/Maven
 acceptance. V3 still diagnostic-only; real two-database integration is pending.
+
+### Fix3.2a–d: independent Inventory contract (diagnostic)
+
+The module stages **four exact backend source files**: the existing PermitVerifier
+and AuthorityReader, plus `ChatExecutionFrozenManifest` and `ChatErasureLimits`.
+The existing wire format and row limits are unchanged. `JdbcInventorySource`
+expects `observe_execution_inventory_v111(uuid,uuid)` on an independently
+provisioned source login. This patch deliberately does **not** install V111 or
+provision that login. No Spring datasource, application role, direct table query,
+content disclosure, signing or execution is introduced. `prepareWithInventory`
+recomputes the canonical V1 manifest on every context read (four reads per valid
+handoff); missing/invalid/stale results deny with no retry, no fallback and no
+undo of a consumed receipt. Existing synthetic diagnostic fixtures are retained;
+they are not trusted runtime entry points.
+
+The mandatory offline suite now contains 457 checks, including 130 Inventory
+checks. Its JDBC doubles do not establish PostgreSQL function semantics. The
+report gate requires seven JUnit wrapper methods, exact Inventory markers,
+unchanged previous PostgreSQL/Flyway/JDBC suites, Fix3.1 coverage floors, and
+additional source-specific Inventory/Manifest coverage thresholds. Actual Maven,
+JaCoCo, Docker and GitHub acceptance remains required. See
+`docs/erasure/R3a.1d.4b.2b-v3-lab-fix3.2a-d.md` for the SQL boundary and next stage.

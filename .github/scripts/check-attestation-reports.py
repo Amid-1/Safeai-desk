@@ -17,6 +17,7 @@ JAVA = {
     'candidateHandoff': ('CANDIDATE HANDOFF JAVA PASS: 31 checks; diagnostic only', 31),
     'persistentIntent': ('PERSISTENT INTENT JAVA PASS: 27 checks; lab only', 27),
     'sourceEvidenceV3': ('SOURCE EVIDENCE V3 JAVA PASS: 120 checks; diagnostic only', 120),
+    'inventoryVerification': ('INDEPENDENT INVENTORY JAVA PASS: 130 checks; simulated JDBC, V111 not provisioned', 130),
     'securityHardening': ('ATTESTATION HARDENING JAVA PASS: 82 checks; offline only', 82),
 }
 SQL = {
@@ -35,11 +36,14 @@ AUTHORITY_MARKER = 'AUTHORITY JDBC HARDENING PASS: 91 checks; simulated JDBC'
 JDBC_MARKER = 'SOURCE EVIDENCE V3 JDBC POSTGRES PASS: 12 checks; disposable DB only'
 PACKAGE = 'ru/safeai/attestation'
 CONTRACTS = 'ru/safeai/gateway/erasure'
-# Exact Fix2 XML (09.12.2026). All three package floors are stronger than Fix1.
-BASELINE = {'LINE': (682, 927), 'BRANCH': (561, 911), 'INSTRUCTION': (4644, 6116)}
-# Previously this shared contract had no independent floor. Preserve at least its
-# measured Fix2 coverage until the next actual JaCoCo run can raise the threshold.
-AUTHORITY_BASELINE = {'LINE': (14, 45), 'BRANCH': (32, 66), 'INSTRUCTION': (219, 380)}
+LIMITS_PACKAGE = 'ru/safeai/gateway/chat/service'
+CONTRACT_SOURCES = ['ChatExecutionAuthorityReader.java', 'ChatExecutionFrozenManifest.java', 'ChatExecutionPermitVerifier.java']
+# Exact Fix3.1 XML (10.12.2026), no relaxation of previously accepted floors.
+BASELINE = {'LINE': (689, 934), 'BRANCH': (572, 921), 'INSTRUCTION': (4686, 6158)}
+AUTHORITY_BASELINE = {'LINE': (66, 66), 'BRANCH': (80, 96), 'INSTRUCTION': (501, 501)}
+# New source-specific minimums (targets, not measured coverage).
+INVENTORY_MIN = {'LINE': 90, 'BRANCH': 75, 'INSTRUCTION': 90}
+MANIFEST_MIN = {'LINE': 80, 'BRANCH': 65, 'INSTRUCTION': 80}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -95,21 +99,37 @@ def counter(node: ET.Element, kind: str) -> tuple[int, int]:
     return covered, missed
 
 
+def check_minimum(source: ET.Element, thresholds: dict[str, int]) -> None:
+    for kind, percent in thresholds.items():
+        covered, missed = counter(source, kind)
+        total = covered + missed
+        need(total > 0 and covered * 100 >= percent * total,
+             f'{source.get("name")} {kind} below {percent}%: {covered}/{total}')
+
+
 def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     root = ET.parse(report).getroot()
     need(root.tag == 'report', 'Invalid JaCoCo report')
     packages = root.findall('package')
-    need(sorted(p.attrib.get('name', '') for p in packages) == sorted([PACKAGE, CONTRACTS]),
+    need(sorted(p.attrib.get('name', '') for p in packages) == sorted([PACKAGE, CONTRACTS, LIMITS_PACKAGE]),
          'JaCoCo must contain the Attestation and generated-contract packages exactly once')
     pkg = next(p for p in packages if p.attrib['name'] == PACKAGE)
     contract_pkg = next(p for p in packages if p.attrib['name'] == CONTRACTS)
     actual = [s.attrib.get('name') for s in pkg.findall('sourcefile')]
     expected = {p.name for p in sources.glob('*.java') if p.is_file() and not p.is_symlink()}
-    need(len(expected) >= 17 and 'LabSourceEvidenceV3.java' in expected, 'Missing Attestation sources')
+    need(len(expected) >= 18 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java'} <= expected, 'Missing Attestation sources')
     need(len(actual) == len(set(actual)) and set(actual) == expected, 'Missing or unexpected JaCoCo source files')
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
-         ['ChatExecutionAuthorityReader.java', 'ChatExecutionPermitVerifier.java'],
+         CONTRACT_SOURCES,
          'Unexpected generated contract sources')
+    limits_pkg = next(p for p in packages if p.attrib['name'] == LIMITS_PACKAGE)
+    need([f.get('name') for f in limits_pkg.findall('sourcefile')] == ['ChatErasureLimits.java'],
+         'Missing or unexpected shared row-limit source')
+    manifest = contract_pkg.find("sourcefile[@name='ChatExecutionFrozenManifest.java']")
+    inventory = pkg.find("sourcefile[@name='JdbcInventorySource.java']")
+    need(manifest is not None and inventory is not None, 'Missing inventory coverage')
+    check_minimum(manifest, MANIFEST_MIN)
+    check_minimum(inventory, INVENTORY_MIN)
     authority = contract_pkg.find("sourcefile[@name='ChatExecutionAuthorityReader.java']")
     need(authority is not None, 'Missing Authority contract coverage')
     for kind, (floor_covered, floor_total) in AUTHORITY_BASELINE.items():
@@ -169,9 +189,10 @@ def main() -> int:
                      (args.java_log, args.psql_log, args.maven_log)))
         text = ('## Attestation Service — результаты CI\n\n'
                 '| Проверка | Результат |\n|---|---:|\n'
-                '| JUnit (без пропусков) | 6/6 |\n'
-                '| Java-сценарии (автономный runner) | 327 |\n'
+                '| JUnit (без пропусков) | 7/7 |\n'
+                '| Java-сценарии (автономный runner) | 457 |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
+                '| Inventory contract / simulated JDBC | 130/130 (included in Java total; V111 pending) |\n'
                 '| PostgreSQL / psql, без сети | 202 + 9 |\n'
                 '| PostgreSQL / Flyway (Maven verify) | 202 + 19 |\n'
                 '| V3 real JDBC, disposable DB | 12/12 |\n'

@@ -35,18 +35,27 @@ class ReportTests(unittest.TestCase):
         self.jacoco = ET.Element('report')
         self.pkg = ET.SubElement(self.jacoco, 'package', name=reports.PACKAGE)
         contract = ET.SubElement(self.jacoco, 'package', name=reports.CONTRACTS)
-        for name in ('ChatExecutionAuthorityReader.java', 'ChatExecutionPermitVerifier.java'):
+        for name in reports.CONTRACT_SOURCES:
             src = ET.SubElement(contract, 'sourcefile', name=name)
             if name == 'ChatExecutionAuthorityReader.java':
                 for kind, (covered, total) in reports.AUTHORITY_BASELINE.items():
                     ET.SubElement(src, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
-        for i in range(17):
-            name = 'LabSourceEvidenceV3.java' if i == 16 else f'Class{i}.java'
+            elif name == 'ChatExecutionFrozenManifest.java':
+                for kind, percent in reports.MANIFEST_MIN.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+        limits = ET.SubElement(self.jacoco, 'package', name=reports.LIMITS_PACKAGE)
+        ET.SubElement(limits, 'sourcefile', name='ChatErasureLimits.java')
+        for i in range(18):
+            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java'}.get(i, f'Class{i}.java')
             (self.sources / name).write_text('// fixture')
             src = ET.SubElement(self.pkg, 'sourcefile', name=name)
             if i == 0:
                 for kind, (covered, total) in reports.BASELINE.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
+                    percent = reports.INVENTORY_MIN[kind]
+                    ET.SubElement(src, 'counter', type=kind, covered=str(covered-percent), missed=str(total-covered-(100-percent)))
+            if i == 17:
+                for kind, percent in reports.INVENTORY_MIN.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         for kind, (covered, total) in reports.BASELINE.items():
             ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
         self.java = '\n'.join(m for m, _ in reports.JAVA.values()) + '\n' + reports.AUTHORITY_MARKER
@@ -171,6 +180,52 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reports.check_logs(self.java, self.psql, self.maven.replace('BUILD SUCCESS', 'BUILD FAILURE'))
 
+    def test_missing_inventory_suite_marker(self):
+        self.junit.find("testcase[@name='inventoryVerification']/system-out").text = 'SKIPPED'
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_missing_inventory_marker_log(self):
+        marker = reports.JAVA['inventoryVerification'][0]
+        for java, maven in ((self.java.replace(marker, 'SKIPPED'), self.maven),
+                            (self.java, self.maven.replace(marker, 'SKIPPED'))):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java, self.psql, maven)
+
+    def test_missing_manifest_source(self):
+        pkg = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']")
+        pkg.remove(pkg.find("sourcefile[@name='ChatExecutionFrozenManifest.java']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_missing_inventory_source(self):
+        (self.sources / 'JdbcInventorySource.java').unlink()
+        self.pkg.remove(self.pkg.find("sourcefile[@name='JdbcInventorySource.java']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_inventory_coverage_regression(self):
+        src = self.pkg.find("sourcefile[@name='JdbcInventorySource.java']")
+        c = src.find("counter[@type='BRANCH']")
+        c.set('covered', str(reports.INVENTORY_MIN['BRANCH']-1))
+        c.set('missed', str(101-reports.INVENTORY_MIN['BRANCH']))
+        with self.assertRaisesRegex(ValueError, 'JdbcInventorySource.java BRANCH below'):
+            self.cov_check()
+
+    def test_manifest_coverage_regression(self):
+        src = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']/sourcefile[@name='ChatExecutionFrozenManifest.java']")
+        c = src.find("counter[@type='LINE']")
+        c.set('covered', str(reports.MANIFEST_MIN['LINE']-1))
+        c.set('missed', str(101-reports.MANIFEST_MIN['LINE']))
+        with self.assertRaisesRegex(ValueError, 'ChatExecutionFrozenManifest.java LINE below'):
+            self.cov_check()
+
+    def test_missing_limits_source(self):
+        pkg = self.jacoco.find("package[@name='ru/safeai/gateway/chat/service']")
+        pkg.remove(pkg.find('sourcefile'))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
     def test_missing_sourcefile(self):
         self.pkg.remove(self.pkg.find('sourcefile'))
         with self.assertRaises(ValueError):
@@ -184,16 +239,15 @@ class ReportTests(unittest.TestCase):
     def test_coverage_regression(self):
         for node in (self.pkg, self.pkg.find('sourcefile')):
             c = node.find("counter[@type='LINE']")
-            covered, total = reports.BASELINE['LINE']
-            c.set('covered', str(covered-1))
-            c.set('missed', str(total-covered+1))
+            c.set('covered', str(int(c.get('covered'))-1))
+            c.set('missed', str(int(c.get('missed'))+1))
         with self.assertRaisesRegex(ValueError, 'regression'):
             self.cov_check()
 
     def test_denominator_shrink(self):
         for node in (self.pkg, self.pkg.find('sourcefile')):
-            covered, total = reports.BASELINE['BRANCH']
-            node.find("counter[@type='BRANCH']").set('missed', str(total-covered-1))
+            c = node.find("counter[@type='BRANCH']")
+            c.set('missed', str(int(c.get('missed'))-1))
         with self.assertRaisesRegex(ValueError, 'denominator'):
             self.cov_check()
 

@@ -1,6 +1,7 @@
 package ru.safeai.attestation;
 
 import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier.Binding;
+import ru.safeai.attestation.JdbcInventorySource.Observation;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -118,6 +119,30 @@ final class LabSourceEvidenceV3 {
             }
             return buffer.toByteArray();
         }
+    }
+
+    @FunctionalInterface interface InventorySource {
+        Optional<Observation> observe(UUID requestId, UUID organizationId) throws Exception;
+    }
+
+    /**
+     * New diagnostic path. Recompute Inventory V1 from each independently read
+     * set of row IDs. The existing lab-only synthetic path remains for old fixtures;
+     * this entry point never falls back to that path on missing/invalid Inventory.
+     * Real V111 provisioning and a trusted runtime entry point are separate work.
+     */
+    static Optional<Prepared> prepareWithInventory(LabCandidateHandoff.Intent intent, UUID ownerEvent,
+        UUID approverEvent, IdentityBindingService.Registry registry, IdentityBindingService.Authority authority,
+        ContextSource context, InventorySource inventory, JdbcPersistentIntentLab jdbc, Clock clock) {
+        return prepare(intent, ownerEvent, approverEvent, registry, authority, () -> {
+            var expected = intent.state().binding();
+            var candidate = Objects.requireNonNull(context.read());
+            if (!expected.equals(candidate.binding())) throw new IllegalStateException("Inventory binding mismatch");
+            Instant start = clock.instant();
+            var actual = inventory.observe(expected.requestId(), expected.organizationId()).orElseThrow();
+            if (!actual.matches(expected, start, clock.instant())) throw new IllegalStateException("Inventory mismatch");
+            return candidate;
+        }, jdbc, clock);
     }
 
     /**
