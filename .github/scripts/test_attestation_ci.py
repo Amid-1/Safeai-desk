@@ -306,7 +306,7 @@ class V111InventoryReportTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.xml = self.root / f'TEST-{self.gate.CLASS}.xml'
-        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='3', failures='0', errors='0', skipped='0')
+        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='4', failures='0', errors='0', skipped='0')
         self.case = ET.SubElement(self.suite,'testcase',name=self.gate.MAIN_CASE,classname=self.gate.CLASS)
         self.output = ET.SubElement(self.case,'system-out')
         self.output.text = '\n'.join(self.gate.MARKERS)
@@ -316,6 +316,9 @@ class V111InventoryReportTests(unittest.TestCase):
         self.retrieval = ET.SubElement(self.suite, 'testcase', name=self.gate.RETRIEVAL_CASE, classname=self.gate.CLASS)
         self.retrieval_output = ET.SubElement(self.retrieval, 'system-out')
         self.retrieval_output.text = self.gate.RETRIEVAL_MARKER + '\n' + self.gate.RETRIEVAL_PERFORMANCE_MARKER
+        self.concurrency = ET.SubElement(self.suite, 'testcase', name=self.gate.CONCURRENCY_CASE, classname=self.gate.CLASS)
+        self.concurrency_output = ET.SubElement(self.concurrency, 'system-out')
+        self.concurrency_output.text = '\n'.join(self.gate.CONCURRENCY_MARKERS)
 
     def verify(self):
         ET.ElementTree(self.suite).write(self.xml)
@@ -341,19 +344,19 @@ class V111InventoryReportTests(unittest.TestCase):
 
     def test_missing_case(self):
         self.suite.remove(self.case)
-        self.suite.set('tests','2')
+        self.suite.set('tests','3')
         with self.assertRaises(ValueError):
             self.verify()
 
     def test_missing_boundary_case(self):
         self.suite.remove(self.boundary)
-        self.suite.set('tests', '2')
+        self.suite.set('tests', '3')
         with self.assertRaises(ValueError):
             self.verify()
 
     def test_missing_retrieval_case(self):
         self.suite.remove(self.retrieval)
-        self.suite.set('tests', '2')
+        self.suite.set('tests', '3')
         with self.assertRaisesRegex(ValueError, 'Missing real V111 cases'):
             self.verify()
 
@@ -377,6 +380,35 @@ class V111InventoryReportTests(unittest.TestCase):
         self.boundary_output.text = ''
         self.output.text += '\n' + self.gate.BOUNDARY_MARKER
         with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_old_fix32m_report_is_not_accepted(self):
+        self.suite.remove(self.concurrency)
+        self.suite.set('tests', '3')
+        with self.assertRaisesRegex(ValueError, 'Missing real V111 cases'):
+            self.verify()
+
+    def test_every_concurrency_marker_is_mandatory(self):
+        for marker in self.gate.CONCURRENCY_MARKERS:
+            with self.subTest(marker=marker):
+                self.concurrency_output.text = '\n'.join(m for m in self.gate.CONCURRENCY_MARKERS if m != marker)
+                with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+                    self.verify()
+
+    def test_duplicate_concurrency_marker(self):
+        self.concurrency_output.text += '\n' + self.gate.CONCURRENCY_MARKERS[-1]
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_concurrency_markers_in_wrong_case(self):
+        self.output.text += '\n' + self.concurrency_output.text
+        self.concurrency_output.text = ''
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_concurrency_skipped_even_with_markers(self):
+        ET.SubElement(self.concurrency, 'skipped')
+        with self.assertRaisesRegex(ValueError, 'Failed, skipped or flaky case'):
             self.verify()
 
     def test_failed_or_skipped_case(self):

@@ -8,7 +8,16 @@ CLASS = 'ru.safeai.gateway.common.db.ChatExecutionV106MigrationIT'
 MAIN_CASE = 'v111ProvisioningUpgradeAndInventoryIsolation'
 BOUNDARY_CASE = 'v111MessageBoundariesAndMutation'
 RETRIEVAL_CASE = 'v111HistoricalRetrievalBoundaries'
-CASES = frozenset({MAIN_CASE, BOUNDARY_CASE, RETRIEVAL_CASE})
+CONCURRENCY_CASE = 'v111ConcurrentObservationsAndDrift'
+CASES = frozenset({MAIN_CASE, BOUNDARY_CASE, RETRIEVAL_CASE, CONCURRENCY_CASE})
+CONCURRENCY_MARKERS = (
+    'V111 CONCURRENCY POLICY PASS: uncommitted hidden; committed visible in READ COMMITTED; stale isolation rejected',
+    'V111 CONCURRENCY AUTHORITY PASS: revocation commit; inventory asymmetry; new grant generation',
+    'V111 CONCURRENCY HOLD PASS: rollback invisible; commit denies both; two-person release changes epoch',
+    'V111 CONCURRENCY LOCK PASS: source lock timeout; same connection recovered; exactly one deadlock victim',
+    'V111 CONCURRENCY INVENTORY PASS: archived write denied; restore and rearchive invalidate old scope; no permit or deletion',
+    'V111 CONCURRENCY PASS: 5 parallel batches of 4 clients; policy, authority, hold, timeout, deadlock and inventory drift',
+)
 RETRIEVAL_MARKER = 'V111 HISTORICAL RETRIEVAL PASS: V75 upgrade; exact 10000 UUIDs; 10001 denied; 2 mutations killed'
 RETRIEVAL_PERFORMANCE_MARKER = 'V111 RETRIEVAL PERFORMANCE PASS: analyzed plans; all source calls bounded at 5s'
 BOUNDARY_MARKER = 'V111 MESSAGE BOUNDARY PASS: 10000 accepted, 10001 denied; redaction and overflow predicates killed; 8 bounded queries'
@@ -45,7 +54,8 @@ def verify(directory: Path) -> None:
         if name in CASES:
             output = (case.findtext('system-out') or '').splitlines()
             for marker in {MAIN_CASE: MARKERS, BOUNDARY_CASE: (BOUNDARY_MARKER,),
-                           RETRIEVAL_CASE: (RETRIEVAL_MARKER, RETRIEVAL_PERFORMANCE_MARKER)}[name]:
+                           RETRIEVAL_CASE: (RETRIEVAL_MARKER, RETRIEVAL_PERFORMANCE_MARKER),
+                           CONCURRENCY_CASE: CONCURRENCY_MARKERS}[name]:
                 need(output.count(marker) == 1, f'Missing or duplicate V111 result: {marker}')
         seen.add(name)
     need(CASES <= seen, f'Missing real V111 cases: {sorted(CASES - seen)}')

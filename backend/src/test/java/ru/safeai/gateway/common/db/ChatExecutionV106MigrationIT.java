@@ -1193,6 +1193,305 @@ class ChatExecutionV106MigrationIT {
         System.out.println("V111 HISTORICAL RETRIEVAL PASS: V75 upgrade; exact 10000 UUIDs; 10001 denied; 2 mutations killed");
     }
 
+    @Test
+    void v111ConcurrentObservationsAndDrift() throws Exception {
+        try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
+                .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)
+                .withEnv("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256")) {
+            pg.start();
+            String url = pg.getJdbcUrl();
+            bootstrap(url, pg.getUsername());
+            migrate(url);
+            String login = "safeai_erasure_inventory_source";
+            String call = "public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(ORG) + ")";
+            String rows = "SELECT count(*) FROM " + call;
+            String authorityCall = "SELECT * FROM public.observe_execution_authority_v109("
+                + lit(REQUEST) + "," + lit(ORG) + "," + lit(LEGAL_B) + ")";
+            var authorityReader = new ChatExecutionAuthorityReader(
+                new DriverManagerDataSource(url, "safeai_erasure_authority_source", PASSWORD));
+            try (var root = connect(url, pg.getUsername()); var owner = connect(url, MIGRATOR);
+                    var app = connect(url, APP); var authority = connect(url, "safeai_erasure_authority_source")) {
+                seed(owner);
+                execute(owner, "INSERT INTO public.erasure_review_actor_keys_v105(key_id,secret) VALUES (1,decode('" + PROOF_KEY + "','hex'))");
+                execute(owner, "INSERT INTO public.erasure_review_authorities_v105(organization_id,user_id,authority,enabled) VALUES("
+                    + lit(ORG) + "," + lit(LEGAL_A) + ",'REVIEW',true)");
+                app.setAutoCommit(false);
+                try {
+                    approveV111Fixture(app);
+                    app.commit();
+                } finally {
+                    app.rollback();
+                    app.setAutoCommit(true);
+                }
+                UUID grant = UUID.randomUUID(), operator = UUID.randomUUID();
+                execute(owner, grantEvent(grant, LEGAL_B, operator, "GRANTED"));
+                execute(root, "ALTER ROLE " + login + " LOGIN PASSWORD '" + PASSWORD + "'");
+                try (var source = connect(url, login)) {
+                    execute(source, "SET statement_timeout='5s'");
+                    execute(authority, "SET statement_timeout='5s'");
+                    var baseline = authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow();
+                    assertEquals(grant, baseline.grantId());
+                    var originalBinding = v111ObservationBinding(baseline);
+                    assertTrue(baseline.matches(originalBinding, baseline.holdRevision(), baseline.observedAt()));
+                    assertEquals(1L, number(source, rows));
+                    assertEquals("{" + MESSAGE + "}", text(source, "SELECT message_ids::text FROM " + call));
+                    assertV111Parallel(url, login, authorityReader, rows, true, true);
+
+                    // Both real source functions reject stronger isolation levels; READ COMMITTED
+                    // can keep a transaction open but must use a new snapshot on each statement.
+                    for (var role : List.of(source, authority)) {
+                        for (int isolation : List.of(Connection.TRANSACTION_REPEATABLE_READ,
+                                Connection.TRANSACTION_SERIALIZABLE)) {
+                            role.setTransactionIsolation(isolation);
+                            role.setAutoCommit(false);
+                            try {
+                                denied(role, "23514", role == source ? rows : authorityCall);
+                            } finally {
+                                role.rollback();
+                                role.setAutoCommit(true);
+                                role.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                            }
+                        }
+                    }
+                    source.setAutoCommit(false);
+                    authority.setAutoCommit(false);
+                    owner.setAutoCommit(false);
+                    try {
+                        execute(owner, "UPDATE public.platform_erasure_policy_v102 SET chat_allowed=false,version=version+1 WHERE singleton");
+                        assertEquals(1L, number(source, rows), "Uncommitted policy must not leak");
+                        assertEquals(1L, number(authority, "SELECT count(*) FROM (" + authorityCall + ") a"));
+                        owner.commit();
+                        assertEquals(0L, number(source, rows), "Same READ COMMITTED transaction must see committed policy");
+                        assertEquals(0L, number(authority, "SELECT count(*) FROM (" + authorityCall + ") a"));
+                    } finally {
+                        owner.rollback();
+                        owner.setAutoCommit(true);
+                        source.rollback();
+                        source.setAutoCommit(true);
+                        authority.rollback();
+                        authority.setAutoCommit(true);
+                    }
+                    execute(owner, "UPDATE public.platform_erasure_policy_v102 SET chat_allowed=true,version=version+1 WHERE singleton");
+                    var afterPolicy = authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow();
+                    assertTrue(afterPolicy.policyVersion() > baseline.policyVersion());
+                    assertTrue(afterPolicy.authorityEpoch() > baseline.authorityEpoch());
+                    assertFalse(afterPolicy.matches(originalBinding, baseline.holdRevision(), afterPolicy.observedAt()));
+                    var policyBinding = v111ObservationBinding(afterPolicy);
+                    assertTrue(afterPolicy.matches(policyBinding, afterPolicy.holdRevision(), afterPolicy.observedAt()));
+                    assertEquals(1L, number(source, rows));
+                    System.out.println("V111 CONCURRENCY POLICY PASS: uncommitted hidden; committed visible in READ COMMITTED; stale isolation rejected");
+
+                    // A valid Inventory observation is deliberately not an independent approval.
+                    owner.setAutoCommit(false);
+                    try {
+                        execute(owner, grantEvent(grant, LEGAL_B, operator, "REVOKED"));
+                        assertEquals(grant, authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow().grantId());
+                        assertEquals(1L, number(source, rows));
+                        owner.commit();
+                    } finally {
+                        owner.rollback();
+                        owner.setAutoCommit(true);
+                    }
+                    assertV111Parallel(url, login, authorityReader, rows, false, true);
+                    UUID renewed = UUID.randomUUID();
+                    execute(owner, grantEvent(renewed, LEGAL_B, operator, "GRANTED"));
+                    var afterGrant = authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow();
+                    assertEquals(renewed, afterGrant.grantId());
+                    assertTrue(afterGrant.grantRevision() > afterPolicy.grantRevision());
+                    assertTrue(afterGrant.authorityEpoch() > afterPolicy.authorityEpoch());
+                    assertFalse(afterGrant.matches(policyBinding, afterPolicy.holdRevision(), afterGrant.observedAt()));
+                    var grantBinding = v111ObservationBinding(afterGrant);
+                    assertTrue(afterGrant.matches(grantBinding, afterGrant.holdRevision(), afterGrant.observedAt()));
+                    System.out.println("V111 CONCURRENCY AUTHORITY PASS: revocation commit; inventory asymmetry; new grant generation");
+
+                    String hold = "INSERT INTO public.chat_retention_holds_v86(id,chat_id,organization_id,reason_code) VALUES("
+                        + lit(HOLD) + "," + lit(CHAT) + "," + lit(ORG) + ",'LEGAL_REQUEST')";
+                    owner.setAutoCommit(false);
+                    try {
+                        execute(owner, hold);
+                        assertEquals(1L, number(source, rows));
+                        assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isPresent());
+                        owner.rollback();
+                    } finally {
+                        owner.rollback();
+                        owner.setAutoCommit(true);
+                    }
+                    assertEquals(0L, number(owner, "SELECT count(*) FROM public.chat_retention_holds_v86 WHERE id=" + lit(HOLD)));
+                    assertEquals(afterGrant.allHoldsEpoch(), authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow().allHoldsEpoch());
+                    assertEquals(1L, number(source, rows));
+                    owner.setAutoCommit(false);
+                    try {
+                        execute(owner, hold);
+                        assertEquals(1L, number(source, rows));
+                        assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isPresent());
+                        owner.commit();
+                    } finally {
+                        owner.rollback();
+                        owner.setAutoCommit(true);
+                    }
+                    assertV111Parallel(url, login, authorityReader, rows, false, false);
+                    try (var opA = connect(url, OPERATOR_A); var opB = connect(url, OPERATOR_B)) {
+                        for (var op : List.of(opA, opB)) {
+                            execute(op, "SELECT public.chat_operator_approve_v86('RELEASE_HOLD'," + lit(HOLD) + ",'V111-RACE-HOLD')");
+                        }
+                        execute(opA, "SELECT public.chat_operator_release_hold_v86(" + lit(HOLD) + ",'V111-RACE-HOLD')");
+                    }
+                    var afterHold = authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow();
+                    assertTrue(afterHold.allHoldsEpoch() > afterGrant.allHoldsEpoch());
+                    assertFalse(afterHold.matches(grantBinding, afterGrant.holdRevision(), afterHold.observedAt()));
+                    assertEquals(1L, number(source, rows));
+                    System.out.println("V111 CONCURRENCY HOLD PASS: rollback invisible; commit denies both; two-person release changes epoch");
+
+                    // Real lock timeout on the exact inventory source, then reuse the same
+                    // autocommit JDBC connection. No failure may be interpreted as an empty result.
+                    owner.setAutoCommit(false);
+                    try {
+                        execute(owner, "LOCK TABLE public.chat_messages IN ACCESS EXCLUSIVE MODE");
+                        execute(source, "SET lock_timeout='500ms'");
+                        denied(source, "55P03", rows);
+                    } finally {
+                        owner.rollback();
+                        owner.setAutoCommit(true);
+                        execute(source, "RESET lock_timeout");
+                    }
+                    assertEquals(1L, number(source, rows));
+                    verifyV111Deadlock(url);
+                    assertV111Parallel(url, login, authorityReader, rows, true, true);
+                    System.out.println("V111 CONCURRENCY LOCK PASS: source lock timeout; same connection recovered; exactly one deadlock victim");
+
+                    // Archived inventory is frozen; legitimate restore permits a new message,
+                    // but the old approved request must never silently expand to the new scope.
+                    UUID added = UUID.randomUUID();
+                    String insert = "INSERT INTO public.chat_messages(id,session_id,organization_id,role,content,client_request_id,created_at,status,usage_status,pricing_status) VALUES ("
+                        + lit(added) + "," + lit(CHAT) + "," + lit(ORG)
+                        + ",'USER','new-scope-fixture',gen_random_uuid(),transaction_timestamp(),'COMPLETED','NOT_APPLICABLE','NOT_APPLICABLE')";
+                    denied(owner, "23514", insert);
+                    app.setAutoCommit(false);
+                    try {
+                        execute(app, "UPDATE public.chat_sessions SET archived_at=NULL,archived_by_user_id=NULL,version=version+1 WHERE id=" + lit(CHAT));
+                        assertEquals(1L, number(source, rows));
+                        assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isPresent());
+                        app.commit();
+                    } finally {
+                        app.rollback();
+                        app.setAutoCommit(true);
+                    }
+                    assertEquals(0L, number(source, rows));
+                    assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                    execute(owner, insert);
+                    execute(app, "UPDATE public.chat_sessions SET archived_at=transaction_timestamp(),archived_by_user_id=" + lit(OWNER) + ",version=version+1 WHERE id=" + lit(CHAT));
+                    assertEquals(2L, number(owner, "SELECT count(*) FROM public.chat_messages WHERE session_id=" + lit(CHAT)));
+                    assertTrue(flag(owner, "SELECT c.version>r.expected_resource_version FROM public.chat_sessions c JOIN public.erasure_requests_v103 r ON r.resource_id=c.id WHERE r.id=" + lit(REQUEST)));
+                    assertV111Parallel(url, login, authorityReader, rows, false, false);
+                    assertEquals("V106 test content", text(owner, "SELECT content FROM public.chat_messages WHERE id=" + lit(MESSAGE)));
+                    assertEquals("new-scope-fixture", text(owner, "SELECT content FROM public.chat_messages WHERE id=" + lit(added)));
+                    assertEquals(0L, number(owner, "SELECT count(*) FROM public.erasure_execution_permits_v106"));
+                    assertEquals(0L, number(owner, "SELECT count(*) FROM public.chat_erasure_operations_v86"));
+                    System.out.println("V111 CONCURRENCY INVENTORY PASS: archived write denied; restore and rearchive invalidate old scope; no permit or deletion");
+                } finally {
+                    execute(root, "ALTER ROLE " + login + " NOLOGIN PASSWORD NULL");
+                }
+            }
+            migrate(url);
+        }
+        System.out.println("V111 CONCURRENCY PASS: 5 parallel batches of 4 clients; policy, authority, hold, timeout, deadlock and inventory drift");
+    }
+
+    /** Synthetic comparison binding only: no signature, permit issuance or execution. */
+    private static ChatExecutionPermitVerifier.Binding v111ObservationBinding(ChatExecutionAuthorityReader.Observation a) {
+        var scope = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest.Scope(UUID.randomUUID(),
+            a.requestId(), a.organizationId(), a.ownerId(), a.chatId(), a.caseVersion(), a.resourceVersion(), a.intakeDigest());
+        var manifest = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest(scope, List.of(MESSAGE), List.of());
+        return new ChatExecutionPermitVerifier.Binding(a.requestId(), a.organizationId(), a.ownerId(), a.chatId(),
+            a.reviewerId(), a.approverId(), a.caseVersion(), a.resourceVersion(), a.reviewVersion(),
+            a.ownerTokenVersion(), a.reviewerTokenVersion(), a.approverTokenVersion(), a.organizationAuthVersion(),
+            a.policyVersion(), a.authorityEpoch(), a.allHoldsEpoch(), a.intakeDigest(), manifest.digest(),
+            UUID.randomUUID(), scope.manifestRef(), UUID.randomUUID());
+    }
+
+    private static void assertV111Parallel(String url, String login, ChatExecutionAuthorityReader reader,
+            String rows, boolean authorityExpected, boolean inventoryExpected) throws Exception {
+        var ready = new CountDownLatch(4);
+        var go = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            try {
+                for (int i = 0; i < 4; i++) {
+                    tasks.add(pool.submit(() -> {
+                        try (var source = connect(url, login)) {
+                            execute(source, "SET statement_timeout='5s'");
+                            ready.countDown();
+                            assertTrue(go.await(10, TimeUnit.SECONDS));
+                            assertEquals(authorityExpected, reader.observe(REQUEST, ORG, LEGAL_B).isPresent());
+                            assertEquals(inventoryExpected ? 1L : 0L, number(source, rows));
+                            return null;
+                        }
+                    }));
+                }
+                assertTrue(ready.await(10, TimeUnit.SECONDS), "All four independent clients must be ready");
+                go.countDown();
+                for (var task : tasks) task.get(15, TimeUnit.SECONDS);
+            } finally {
+                go.countDown();
+                pool.shutdownNow();
+                assertTrue(pool.awaitTermination(20, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    private static void verifyV111Deadlock(String url) throws Exception {
+        String lockA = "SELECT id FROM public.users WHERE id=" + lit(OWNER) + " FOR UPDATE";
+        String lockB = "SELECT id FROM public.users WHERE id=" + lit(LEGAL_A) + " FOR UPDATE";
+        try (var first = connect(url, MIGRATOR); var second = connect(url, MIGRATOR);
+                var observer = connect(url, MIGRATOR); var pool = Executors.newSingleThreadExecutor()) {
+            long pid = number(second, "SELECT pg_backend_pid()");
+            first.setAutoCommit(false);
+            second.setAutoCommit(false);
+            try {
+                for (var c : List.of(first, second)) {
+                    execute(c, "SET LOCAL lock_timeout='8s'");
+                    execute(c, "SET LOCAL statement_timeout='10s'");
+                }
+                execute(first, lockA);
+                execute(second, lockB);
+                var task = pool.submit(() -> {
+                    try {
+                        return v111DeadlockOutcome(second, lockA);
+                    } finally {
+                        second.rollback();
+                    }
+                });
+                int firstVictim;
+                try {
+                    awaitLock(observer, pid);
+                    firstVictim = v111DeadlockOutcome(first, lockB);
+                } finally {
+                    first.rollback();
+                }
+                assertEquals(1, firstVictim + task.get(15, TimeUnit.SECONDS));
+            } finally {
+                first.rollback();
+                pool.shutdownNow();
+                assertTrue(pool.awaitTermination(20, TimeUnit.SECONDS));
+                second.rollback();
+            }
+            first.setAutoCommit(true);
+            second.setAutoCommit(true);
+            assertEquals(1L, number(first, "SELECT 1"));
+            assertEquals(1L, number(second, "SELECT 1"));
+        }
+    }
+
+    private static int v111DeadlockOutcome(Connection c, String sql) throws SQLException {
+        try {
+            execute(c, sql);
+            return 0;
+        } catch (SQLException failure) {
+            assertEquals("40P01", failure.getSQLState(), failure.getMessage());
+            return 1;
+        }
+    }
+
     /** Capture the exact immutable V111 inner query with fixture-only scope literals.
      * EXPLAIN of the outer PL/pgSQL call would show only a Function Scan. The inner plan
      * is diagnostic (not proof of the cached PL/pgSQL plan); the actual source call is
@@ -1500,8 +1799,12 @@ class ChatExecutionV106MigrationIT {
                     Files.createFile(fixture.resolve("mutate-done"));
                     mutated = true;
                 }
-                if (System.nanoTime() >= deadline) throw new AssertionError("Two-database acceptance timed out");
-                process.waitFor(50, TimeUnit.MILLISECONDS);
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) throw new AssertionError("Two-database acceptance timed out");
+                // Until the file handshake is complete, periodically inspect its marker.
+                // Afterwards block on actual process exit, bounded by the same deadline.
+                long wait = mutated ? remaining : Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(50));
+                process.waitFor(wait, TimeUnit.NANOSECONDS);
             }
             String report = Files.readString(log).replace(authorityPassword, "[REDACTED]").replace(inventoryPassword, "[REDACTED]");
             assertEquals(0, process.exitValue(), report);
@@ -2229,6 +2532,9 @@ class ChatExecutionV106MigrationIT {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         try (var ps = observer.prepareStatement("SELECT cardinality(pg_blocking_pids(?))>0")) {
             ps.setInt(1, Math.toIntExact(pid));
+            ps.setQueryTimeout(2);
+            // A server-side lock wait is not a Java latch event. Poll the real
+            // PostgreSQL blocker graph, with bounded JDBC calls and an outer deadline.
             while (true) {
                 try (var rs = ps.executeQuery()) {
                     assertTrue(rs.next());
