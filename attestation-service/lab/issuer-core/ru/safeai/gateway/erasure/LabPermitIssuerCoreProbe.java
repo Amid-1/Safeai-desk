@@ -73,7 +73,7 @@ public final class LabPermitIssuerCoreProbe {
         return request -> adapter.sign(request.bytes());
     }
 
-    private static boolean verified(Fixture f, IssuedCandidate candidate) {
+    static boolean verified(Fixture f, IssuedCandidate candidate) {
         return candidate.proofs().size() == 4 && candidate.reservation().references().size() == 11
             && candidate.proofs().getLast().keyId().equals(KEY_ID)
             && f.store.verify(f.view.snapshot(), f.view.pin(), candidate.envelope(), candidate.proofs(),
@@ -186,7 +186,7 @@ public final class LabPermitIssuerCoreProbe {
         else throw new IllegalArgumentException("Only disposable lab modes allowed");
     }
 
-    private static final class MutableClock extends Clock {
+    static final class MutableClock extends Clock {
         volatile Instant now = NOW;
         long tickStart;
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
@@ -206,13 +206,14 @@ public final class LabPermitIssuerCoreProbe {
         }
     }
 
-    private static final class Fixture {
+    static final class Fixture {
         final UUID deployment = UUID.randomUUID(), org = UUID.randomUUID(), owner = UUID.randomUUID(),
             chat = UUID.randomUUID(), request = UUID.randomUUID(), reviewer = UUID.randomUUID(),
             approver = UUID.randomUUID(), message = UUID.randomUUID(), grant = UUID.randomUUID();
         UUID ownerEvent = UUID.randomUUID();
         final UUID approverEvent = UUID.randomUUID();
         final MutableClock clock = new MutableClock();
+        final Instant base;
         final EnumMap<Purpose, KeyPair> keys = new EnumMap<>(Purpose.class);
         final ChatExecutionTrustStore store;
         final TestJournal journal = new TestJournal();
@@ -225,7 +226,10 @@ public final class LabPermitIssuerCoreProbe {
         ChatExecutionAuthorityAttestor.Lookup authority = (r, o, a) -> Optional.of(observed(grant, 1, 7));
 
         Fixture() throws Exception { this(null); }
-        Fixture(PublicKey external) throws Exception {
+        Fixture(PublicKey external) throws Exception { this(external, NOW); }
+        Fixture(PublicKey external, Instant base) throws Exception {
+            this.base = base;
+            clock.now = base;
             var generator = KeyPairGenerator.getInstance("Ed25519");
             var root = generator.generateKeyPair();
             var entries = new ArrayList<KeyEntry>();
@@ -239,9 +243,9 @@ public final class LabPermitIssuerCoreProbe {
                     publicKey = key.getPublic();
                 }
                 entries.add(new KeyEntry(purpose, purpose == Purpose.PERMIT ? KEY_ID : purpose.name(),
-                    HEX.formatHex(publicKey.getEncoded()), NOW.minusSeconds(60), NOW.plusSeconds(600), false));
+                    HEX.formatHex(publicKey.getEncoded()), base.minusSeconds(60), base.plusSeconds(600), false));
             }
-            var snapshot = new Snapshot(deployment, 1, NOW.minusSeconds(60), NOW.plusSeconds(600), entries);
+            var snapshot = new Snapshot(deployment, 1, base.minusSeconds(60), base.plusSeconds(600), entries);
             view = new TrustView(new SignedSnapshot(snapshot, sign(root, ChatExecutionTrustStore.canonicalBytes(snapshot))),
                 new ExternalPin(deployment, 1, ChatExecutionTrustStore.snapshotDigest(snapshot)));
             store = new ChatExecutionTrustStore(deployment, HEX.formatHex(root.getPublic().getEncoded()),
@@ -263,7 +267,7 @@ public final class LabPermitIssuerCoreProbe {
         ChatExecutionAuthorityReader.Observation observed(UUID grantId, long revision, long epoch) {
             var b = candidate.envelope().binding();
             return new ChatExecutionAuthorityReader.Observation(request, org, approver, grantId, revision,
-                NOW.plusSeconds(600), clock.instant(), owner, reviewer, chat, b.caseVersion(), b.resourceVersion(),
+                base.plusSeconds(600), clock.instant(), owner, reviewer, chat, b.caseVersion(), b.resourceVersion(),
                 b.reviewVersion(), candidate.holdRevision(), b.ownerTokenVersion(), b.reviewerTokenVersion(),
                 b.approverTokenVersion(), b.organizationAuthVersion(), b.policyVersion(), epoch, b.allHoldsEpoch(),
                 b.intakeDigest());
@@ -286,16 +290,21 @@ public final class LabPermitIssuerCoreProbe {
                 at, Purpose.IDENTITY.name(), EMPTY);
             i = new Identity(i.ownerEvent(), i.ownerAuthenticatedAt(), i.approverEvent(), i.approverAuthenticatedAt(),
                 i.assurance(), i.signedAt(), i.keyId(), sign(keys.get(Purpose.IDENTITY), ChatExecutionSourceEvidence.identityBytes(q, i)));
-            var a = new Authority(grant, 1, at, NOW.plusSeconds(600), Purpose.INDEPENDENT_DECISION.name(), EMPTY);
+            var a = new Authority(grant, 1, at, base.plusSeconds(600), Purpose.INDEPENDENT_DECISION.name(), EMPTY);
             a = new Authority(a.grantId(), a.grantRevision(), a.observedAt(), a.grantExpiresAt(), a.keyId(),
                 sign(keys.get(Purpose.INDEPENDENT_DECISION), ChatExecutionSourceEvidence.authorityBytes(q, i, a)));
             return new Response(i, a);
         }
         ChatExecutionPermitIssuer service(ChatExecutionPermitIssuer.Signer external) {
+            var confirmed = new java.util.concurrent.atomic.AtomicBoolean();
             return new ChatExecutionPermitIssuer(clock, store, () -> view, q -> {
                 fetches.incrementAndGet(); return source.fetch(q);
-            }, (r, o, a) -> authority.observe(r, o, a), this::observation, r -> reserve.reserve(r), req -> {
-                if (journal.commits.get() != 1) throw new AssertionError("reservation precedes signing");
+            }, (r, o, a) -> authority.observe(r, o, a), this::observation, r -> {
+                boolean committed = reserve.reserve(r);
+                if (committed) confirmed.set(true);
+                return committed;
+            }, req -> {
+                if (!confirmed.get()) throw new AssertionError("reservation precedes signing");
                 signs.incrementAndGet();
                 return external.sign(req);
             });

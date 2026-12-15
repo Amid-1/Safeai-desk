@@ -14,7 +14,7 @@ import ru.safeai.gateway.chat.service.ChatLifecycleService;
 import ru.safeai.gateway.common.exception.ResourceNotFoundException;
 import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
 
-import java.time.Instant;
+import java.sql.Timestamp;
 import java.util.Set;
 import java.util.UUID;
 
@@ -47,14 +47,16 @@ class ChatContentErasureV86IntegrationTest extends AbstractChatPostgresIntegrati
         UUID actorId = UUID.randomUUID();
         UUID chatId = UUID.randomUUID();
         insertUser(actorId, ORGANIZATION_ID,
-                "chat-erasure-" + actorId + "@example.test", true, "ADMIN", Instant.now());
+                "chat-erasure-" + actorId + "@example.test", true, "ADMIN", NOW.minusSeconds(3_600));
+        // Seed an existing chat from the shared historical fixture, not the database wall clock.
         jdbcTemplate.update("""
                 INSERT INTO public.chat_sessions
                     (id,organization_id,user_id,title,title_source,created_at,updated_at,version)
-                VALUES (?,?,?,'Confidential chat','USER',clock_timestamp(),clock_timestamp(),0)
-                """, chatId, ORGANIZATION_ID, actorId);
+                VALUES (?,?,?,'Confidential chat','USER',?,?,0)
+                """, chatId, ORGANIZATION_ID, actorId,
+                Timestamp.from(NOW.minusSeconds(1)), Timestamp.from(NOW.minusSeconds(1)));
         UUID messageId = insertUserMessage(chatId, ORGANIZATION_ID,
-                UUID.randomUUID(), "PRIVATE_ERASURE_TEST_STRING", Instant.now());
+                UUID.randomUUID(), "PRIVATE_ERASURE_TEST_STRING", NOW);
         var actor = SafeAiUserPrincipal.accessTokenPrincipal(actorId, ORGANIZATION_ID,
                 0L, 0L, Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
 
@@ -134,12 +136,14 @@ class ChatContentErasureV86IntegrationTest extends AbstractChatPostgresIntegrati
         UUID actorId = UUID.randomUUID();
         UUID chatId = UUID.randomUUID();
         insertUser(actorId, ORGANIZATION_ID,
-                "chat-active-" + actorId + "@example.test", true, "ADMIN", Instant.now());
+                "chat-active-" + actorId + "@example.test", true, "ADMIN", NOW.minusSeconds(3_600));
+        // Seed an existing chat from the shared historical fixture, not the database wall clock.
         jdbcTemplate.update("""
                 INSERT INTO public.chat_sessions
                     (id,organization_id,user_id,title,title_source,created_at,updated_at,version)
-                VALUES (?,?,?,'Active chat','USER',clock_timestamp(),clock_timestamp(),0)
-                """, chatId, ORGANIZATION_ID, actorId);
+                VALUES (?,?,?,'Active chat','USER',?,?,0)
+                """, chatId, ORGANIZATION_ID, actorId,
+                Timestamp.from(NOW.minusSeconds(1)), Timestamp.from(NOW.minusSeconds(1)));
         UUID requestId = UUID.randomUUID();
         UUID messageId = insertUserMessage(chatId, ORGANIZATION_ID,
                 requestId, "ACTIVE_MESSAGE_CONTENT", NOW);
@@ -162,12 +166,14 @@ class ChatContentErasureV86IntegrationTest extends AbstractChatPostgresIntegrati
         UUID actorId = UUID.randomUUID();
         UUID chatId = UUID.randomUUID();
         insertUser(actorId, ORGANIZATION_ID,
-                "chat-hold-" + actorId + "@example.test", true, "ADMIN", Instant.now());
+                "chat-hold-" + actorId + "@example.test", true, "ADMIN", NOW.minusSeconds(3_600));
+        // Seed an existing chat from the shared historical fixture, not the database wall clock.
         jdbcTemplate.update("""
                 INSERT INTO public.chat_sessions
                     (id,organization_id,user_id,title,title_source,created_at,updated_at,version)
-                VALUES (?,?,?,'Held chat','USER',clock_timestamp(),clock_timestamp(),0)
-                """, chatId, ORGANIZATION_ID, actorId);
+                VALUES (?,?,?,'Held chat','USER',?,?,0)
+                """, chatId, ORGANIZATION_ID, actorId,
+                Timestamp.from(NOW.minusSeconds(1)), Timestamp.from(NOW.minusSeconds(1)));
         var actor = SafeAiUserPrincipal.accessTokenPrincipal(actorId, ORGANIZATION_ID,
                 0L, 0L, Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
         lifecycle.archive(chatId, actor);

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,8 @@ import urllib.error
 import urllib.request
 import uuid
 
+from lab_migrations import BOOTSTRAP, migration_sql, loopback_port
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 # Docker Hub multi-platform index, 2.7.3, both amd64 and arm64.
@@ -26,6 +29,20 @@ PEERS = ('lab-identity', 'lab-manifest', 'lab-decision', 'lab-permit')
 POLICY = 'safeai-permit-boundary-probe'
 CORE_KEY = 'lab-issuer-core'
 CORE_POLICY = 'safeai-issuer-core-probe'
+PG_IMAGE = 'pgvector/pgvector:0.8.7-pg16-trixie@sha256:9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a'
+PG_DB = 'safeai_attestation_lab'
+PG_ROLE = 'safeai_permit_reserver'
+DURABLE_OFFLINE_MARKER = 'DURABLE ISSUER OFFLINE PASS: 7 checks; simulated journal; no released PERMIT'
+DURABLE_MARKERS = (
+    'DURABLE ISSUER ACL PASS: dedicated reserver; no raw journal mutation',
+    'DURABLE ISSUER CASE PASS: success and fresh JVM replay; 1 reservation; 11 refs; one KMS call',
+    'DURABLE ISSUER CASE PASS: concurrent collision; 1 reservation; 11 refs; one KMS call',
+    'DURABLE ISSUER CASE PASS: JVM halt 74 after commit; fresh JVM replay; zero KMS calls',
+    'DURABLE ISSUER CASE PASS: lost successful KMS response; fresh JVM replay; one KMS call',
+    'DURABLE ISSUER CASE PASS: injected post-commit acknowledgement loss; fresh JVM replay; zero KMS calls',
+    'DURABLE ISSUER RESTORE PASS: latest custom dump; exact reservation ledger; replay denied',
+    'OPENBAO DURABLE RESERVATION LIVE PASS: 5 reservations; 55 refs; 3 KMS calls; no released PERMIT',
+)
 CORE_OFFLINE_MARKER = 'ISSUER CORE OFFLINE PASS: 18 checks; actual core; simulated sources and journal; no released PERMIT'
 CORE_ACL_MARKER = 'OPENBAO ISSUER CORE ACL PASS: 11 denied operations; separate key and token'
 CORE_JAVA_MARKER = 'ISSUER CORE LIVE JAVA PASS: isolated key; canonical test envelope verified; no released PERMIT'
@@ -145,7 +162,8 @@ def compile_issuer(classes, build):
     target = classes / 'ru/safeai/gateway/erasure'
     # Only the actual core and required Spring-associated record containers, not the application JAR.
     names = ('ChatExecutionPermitIssuer', 'ChatExecutionIndependentEvidence', 'ChatExecutionSourceEvidence',
-             'ChatExecutionAuthorityAttestor', 'ChatExecutionAssessment', 'ChatExecutionInventoryReader')
+             'ChatExecutionAuthorityAttestor', 'ChatExecutionAssessment', 'ChatExecutionInventoryReader',
+             'ChatExecutionPermitJournalLab')
     for name in names:
         require((source / (name + '.class')).is_file(), 'Missing compiled issuer contract: ' + name)
         for path in source.glob(name + '*.class'):
@@ -156,7 +174,8 @@ def compile_issuer(classes, build):
     root = HERE / 'lab/issuer-core'
     subprocess.run(['javac', '--release', '21', '-Xlint:all', '-Werror', '-proc:none', '-cp', compile_path, '-d', str(classes),
                     str(root / 'ru/safeai/attestation/LabIssuerCoreTransit.java'),
-                    str(root / 'ru/safeai/gateway/erasure/LabPermitIssuerCoreProbe.java')],
+                    str(root / 'ru/safeai/gateway/erasure/LabPermitIssuerCoreProbe.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabPermitDurableJournalProbe.java')],
                    check=True, timeout=120, env=java_env())
     return cp
 
@@ -254,6 +273,220 @@ def assert_core_acl(port, root):
     print(CORE_ACL_MARKER)
 
 
+
+def durable_java(classpath, mode, bao_port, pin, db_port, event, password, tokens):
+    result = subprocess.run(['java', '-Dsun.net.http.retryPost=false', '-cp', classpath,
+                             'ru.safeai.gateway.erasure.LabPermitDurableJournalProbe', mode, str(bao_port),
+                             pin, str(db_port), str(event)], input='\n'.join((password, *tokens)),
+                            text=True, capture_output=True, env=java_env(), timeout=45)
+    return durable_report(mode, result.returncode, result.stdout, result.stderr)
+
+
+def durable_report(mode, code, stdout, stderr):
+    require(not stderr and code == (74 if mode == 'crash' else 0), 'Durable issuer JVM failed: ' + mode)
+    lines = stdout.splitlines()
+    marker = ('DURABLE ISSUER JVM RACE: one winner; one SQLSTATE 23505; one KMS call' if mode == 'race'
+              else 'DURABLE ISSUER JVM PASS: ' + mode)
+    if mode != 'crash':
+        require(bool(lines) and lines.pop() == marker, 'Missing durable JVM marker')
+    if mode == 'replay':
+        require(not lines, 'Replay must not report a new reservation')
+        return None
+    require(len(lines) == 1, 'Expected exactly one reservation fingerprint')
+    match = re.fullmatch(r'DURABLE RESERVATION SHA256: ([0-9a-f]{64})', lines[0])
+    require(match is not None, 'Invalid reservation fingerprint')
+    return match[1]
+
+
+def journal_delta(before, after, event, expected_fingerprint):
+    """Independent observer: one and only one complete new reservation, prior rows untouched."""
+    old = {r['permit_id']: r for r in before['reservations']}
+    new = {r['permit_id']: r for r in after['reservations']}
+    old_refs = {r['ref']: r['permit_id'] for r in before['used_refs']}
+    new_refs = {r['ref']: r['permit_id'] for r in after['used_refs']}
+    require(len(old) == len(before['reservations']) and len(new) == len(after['reservations'])
+            and len(old_refs) == len(before['used_refs']) and len(new_refs) == len(after['used_refs'])
+            and len(new) == len(old) + 1 and len(new_refs) == len(old_refs) + 11
+            and all(new.get(k) == v for k, v in old.items())
+            and all(new_refs.get(k) == v for k, v in old_refs.items()), 'Unexpected journal delta')
+    added = set(new) - set(old)
+    require(len(added) == 1, 'Expected one new permit id')
+    permit = added.pop()
+    refs = {k for k, v in new_refs.items() if v == permit}
+    require(len(refs) == 11 and refs.isdisjoint(old_refs) and permit in refs and str(event) in refs
+            and re.fullmatch(r'[0-9a-f]{64}', new[permit]['digest']) is not None, 'Incomplete reservation ledger')
+    content = '\n'.join((permit, new[permit]['digest'], *sorted(refs)))
+    require(hashlib.sha256(content.encode('ascii')).hexdigest() == expected_fingerprint,
+            'Observed journal differs from JVM reservation')
+    return permit
+
+
+def durable_live(classpath, bao_port, root, pin):
+    """Only a new disposable PG16 container; the original V1–V4 DDL is applied unchanged."""
+    name = 'safeai-permit-journal-' + uuid.uuid4().hex
+    network = name + '-net'
+    password = secrets.token_urlsafe(32)
+    admin_password = secrets.token_urlsafe(32)
+    migrator_password = secrets.token_urlsafe(32)
+
+    def sql(statement, user='postgres', database=PG_DB, single=False, denied=None):
+        args = ['docker', 'exec', '-i', name, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1',
+                '-v', 'VERBOSITY=verbose', '-U', user, '-d', database]
+        if single:
+            args.append('-1')
+        proc = subprocess.run(args + ['-f', '-'], input=statement, text=True, capture_output=True, timeout=30)
+        if denied:
+            require(proc.returncode != 0 and denied + ':' in proc.stderr, 'Expected journal SQL denial ' + denied)
+        else:
+            state = re.search(r'ERROR:\s+([0-9A-Z]{5}):', proc.stderr)
+            require(proc.returncode == 0, 'Disposable PostgreSQL operation failed'
+                    + (' SQLSTATE ' + state[1] if state else ''))
+        return proc.stdout.strip()
+
+    def ledger():
+        # A separate administrator connection observes actual committed rows, not JVM counters.
+        text = sql("SELECT json_build_object('reservations', COALESCE((SELECT json_agg(r ORDER BY permit_id) "
+                   "FROM permit_issuance_lab.reservations r),'[]'::json), 'used_refs', "
+                   "COALESCE((SELECT json_agg(r ORDER BY ref) FROM permit_issuance_lab.used_refs r),'[]'::json));")
+        data = json.loads(text, object_pairs_hook=unique_object)
+        rows = data['reservations']
+        refs = data['used_refs']
+        ids = {r['permit_id'] for r in rows}
+        require(len(ids) == len(rows) and len({r['digest'] for r in rows}) == len(rows)
+                and len({r['ref'] for r in refs}) == len(refs) == 11 * len(rows)
+                and all(r['permit_id'] in ids for r in refs)
+                and all(sum(r['permit_id'] == i for r in refs) == 11 for i in ids), 'Invalid durable ledger')
+        return data
+
+    def token_state(token):
+        result = request(bao_port, '/v1/auth/token/lookup', root, {'token': token}, expected=(200, 400, 403))
+        if not result:
+            return 0
+        data = result['data']
+        require(data['num_uses'] == 1 and set(data['policies']) == {CORE_POLICY}, 'Unexpected scoped token state')
+        return 1
+
+    def invoke(mode, event, expected_spent):
+        tokens = [scoped_token(bao_port, root, 1, CORE_POLICY) for _ in range(2 if mode == 'race' else 1)]
+        fingerprint = durable_java(classpath, mode, bao_port, pin, db_port, event, password, tokens)
+        states = [token_state(token) for token in tokens]
+        require(states.count(0) == expected_spent, 'Unexpected number of used OpenBao tokens: ' + mode)
+        # Explicitly prove spent credentials cannot sign again. Never sign with an unused token.
+        for token, state in zip(tokens, states):
+            if state == 0:
+                request(bao_port, '/v1/transit/sign/' + CORE_KEY, token,
+                        {'input': base64.b64encode(b'SAFEAI_LAB_DURABLE_REPLAY_DENIED').decode('ascii'),
+                         'key_version': '1'}, expected=403)
+            else:
+                request(bao_port, '/v1/auth/token/revoke', root, {'token': token}, expected=204)
+        return fingerprint
+
+    def replay(event, before):
+        require(invoke('replay', event, 0) is None, 'Replay reported reservation')
+        require(ledger() == before, 'Replay changed the committed ledger')
+
+    def acl_checks():
+        require(sql("SELECT count(*) FROM pg_roles WHERE rolname='safeai_permit_reserver' AND rolcanlogin "
+                    "AND NOT (rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")
+                == '1', 'Unsafe reserver role')
+        require(sql("SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid IN (m.roleid,m.member) "
+                    "WHERE r.rolname='safeai_permit_reserver'") == '0', 'Unexpected role membership')
+        for table in ('reservations', 'used_refs'):
+            for stmt in ('SELECT * FROM ', 'DELETE FROM '):
+                sql(stmt + 'permit_issuance_lab.' + table + ';', PG_ROLE, denied='42501')
+            sql('INSERT INTO permit_issuance_lab.' + table + ' DEFAULT VALUES;', PG_ROLE, denied='42501')
+        sql('TRUNCATE permit_issuance_lab.reservations,permit_issuance_lab.used_refs;', PG_ROLE, denied='42501')
+        sql('SET ROLE safeai_idbind_owner; TRUNCATE permit_issuance_lab.reservations,permit_issuance_lab.used_refs;',
+            denied='42501')
+        sql('UPDATE permit_issuance_lab.reservations SET digest=digest;', PG_ROLE, denied='42501')
+        sql('UPDATE permit_issuance_lab.used_refs SET ref=ref;', PG_ROLE, denied='42501')
+        require(sql("SELECT count(*) FROM pg_trigger WHERE tgrelid IN "
+                    "('permit_issuance_lab.reservations'::regclass,'permit_issuance_lab.used_refs'::regclass) "
+                    "AND NOT tgisinternal AND tgenabled='A'") == '2', 'Append-only triggers missing')
+        require(sql("SELECT has_function_privilege('safeai_permit_reserver',"
+                    "'permit_issuance_lab.reserve(uuid,text,uuid[],timestamptz)','EXECUTE') AND NOT EXISTS "
+                    "(SELECT FROM pg_roles WHERE rolname IN ('safeai_idbind_reader','safeai_idbind_proposer',"
+                    "'safeai_idbind_approver','safeai_stepup_lab','safeai_intent_lab','safeai_attestation_migrator') "
+                    "AND has_function_privilege(rolname,'permit_issuance_lab.reserve(uuid,text,uuid[],timestamptz)',"
+                    "'EXECUTE'))") == 't', 'Unexpected reserve function ACL')
+
+    docker('pull', PG_IMAGE, timeout=300)
+    docker('network', 'create', network)
+    try:
+        docker('run', '--rm', '-d', '--name', name, '--network', network,
+               '--publish', '127.0.0.1::5432', '-e', 'POSTGRES_DB=' + PG_DB, '-e', 'POSTGRES_PASSWORD',
+               '-e', 'POSTGRES_HOST_AUTH_METHOD=scram-sha-256', '--log-driver', 'none', PG_IMAGE,
+               env={**os.environ, 'POSTGRES_PASSWORD': admin_password}, timeout=90)
+        deadline = time.monotonic() + 90
+        while docker('exec', name, 'sh', '-c', 'test "$(cat /proc/1/comm)" = postgres && '
+                     'pg_isready -q -U postgres -d safeai_attestation_lab', required=False, timeout=5).returncode:
+            require(time.monotonic() < deadline, 'Disposable journal PostgreSQL not ready')
+            time.sleep(0.5)
+        require(160000 <= int(sql('SHOW server_version_num;')) < 170000, 'Expected PostgreSQL 16')
+        require(sql("SELECT current_setting('fsync')='on' AND current_setting('full_page_writes')='on';")
+                == 't', 'Durable storage settings required')
+        db_port = loopback_port(name)
+        sql(BOOTSTRAP.read_text(encoding='utf-8'), single=True)
+        sql("ALTER ROLE safeai_attestation_migrator LOGIN PASSWORD '" + migrator_password + "';")
+        try:
+            for version in range(1, 5):
+                sql(migration_sql(version), 'safeai_attestation_migrator', single=True)
+        finally:
+            sql('ALTER ROLE safeai_attestation_migrator NOLOGIN PASSWORD NULL;')
+        sql("ALTER ROLE " + PG_ROLE + " LOGIN PASSWORD '" + password + "';")
+        acl_checks()
+        print(DURABLE_MARKERS[0])
+        current = ledger()
+        require(current == {'reservations': [], 'used_refs': []}, 'Fresh journal must be empty')
+        events = []
+        for index, (mode, spent) in enumerate((('success', 1), ('race', 1), ('crash', 0),
+                                               ('lost', 1), ('ambiguous', 0)), 1):
+            event = uuid.uuid4()
+            events.append(event)
+            fingerprint = invoke(mode, event, spent)
+            observed = ledger()
+            permit_id = journal_delta(current, observed, event, fingerprint)
+            # Exact original UUID set and digest also fail, not merely a fresh envelope with one common event.
+            row = next(r for r in observed['reservations'] if r['permit_id'] == permit_id)
+            refs = sorted(r['ref'] for r in observed['used_refs'] if r['permit_id'] == permit_id)
+            require(all(str(uuid.UUID(r)) == r for r in refs) and str(uuid.UUID(permit_id)) == permit_id,
+                    'Invalid observed UUID')
+            sql("SELECT permit_issuance_lab.reserve('" + permit_id + "','" + row['digest'] + "',ARRAY["
+                + ','.join("'" + ref + "'" for ref in refs) + "]::uuid[],clock_timestamp()+interval '10 seconds');",
+                PG_ROLE, denied='23505')
+            replay(event, observed)
+            current = observed
+            print(DURABLE_MARKERS[index])
+        require(len(current['reservations']) == 5 and len(current['used_refs']) == 55, 'Final journal count')
+        # Exercise only latest restore. Anti-rollback of an earlier valid backup is a separate requirement.
+        dump = '/tmp/safeai-permit-journal.dump'
+        docker('exec', name, 'pg_dump', '-U', 'postgres', '-Fc', '-f', dump, '-d', PG_DB, timeout=45)
+        docker('exec', name, 'pg_restore', '--list', dump, timeout=30)
+        # Entire container and DB were created above by this invocation. Roles remain in this disposable cluster.
+        sql('DROP DATABASE ' + PG_DB + ' WITH (FORCE);', database='postgres')
+        sql('CREATE DATABASE ' + PG_DB + ';', database='postgres')
+        sql('REVOKE ALL ON DATABASE ' + PG_DB + ' FROM PUBLIC; GRANT CONNECT ON DATABASE ' + PG_DB +
+            ' TO safeai_idbind_proposer,safeai_idbind_approver,safeai_idbind_reader,safeai_stepup_lab,'
+            'safeai_permit_reserver,safeai_intent_lab,safeai_attestation_migrator;')
+        # Restore object owners, grants and triggers; do not use --no-owner or --no-acl.
+        docker('exec', name, 'pg_restore', '-U', 'postgres', '--exit-on-error', '--single-transaction',
+               '-d', PG_DB, dump, timeout=60)
+        # public schema ACL is not guaranteed by all pg_dump versions for the default public schema.
+        # Check it; never repair a mismatch to make replay tests pass.
+        require(sql("SELECT NOT has_schema_privilege('safeai_permit_reserver','public','CREATE') AND NOT "
+                    "has_database_privilege('safeai_permit_reserver',current_database(),'CREATE,TEMP')") == 't',
+                'Restored DB privileges unsafe')
+        acl_checks()
+        require(ledger() == current, 'Restored journal differs')
+        for event in events:
+            replay(event, current)
+        print(DURABLE_MARKERS[6])
+    finally:
+        docker('rm', '-f', name, required=False)
+        require(docker('container', 'inspect', name, required=False).returncode != 0, 'Disposable journal container remains')
+        docker('network', 'rm', network)
+    print(DURABLE_MARKERS[7])
+
 def live(classes, core_classpath):
     # Never use a remote Docker context or an existing Bao service.
     require(not os.environ.get('DOCKER_HOST') and not os.environ.get('DOCKER_CONTEXT'), 'Use the local Docker context')
@@ -302,6 +535,7 @@ def live(classes, core_classpath):
         issuer_java(core_classpath, ['live', str(port), pins[CORE_KEY]], CORE_JAVA_MARKER, core_token)
         request(port, '/v1/transit/sign/' + CORE_KEY, core_token,
                 {'input': base64.b64encode(b'SAFEAI_LAB_CORE_REPLAY_DENIAL').decode('ascii'), 'key_version': '1'}, expected=403)
+        durable_live(core_classpath, port, root, pins[CORE_KEY])
     finally:
         # Random unique names; no production volume or existing lab network is touched.
         docker('rm', '-f', name, required=False)
@@ -324,6 +558,12 @@ def main():
         java(classes, ['offline'], OFFLINE_MARKER)
         core_classpath = compile_issuer(classes, Path(tmp) / 'backend-build')
         issuer_java(core_classpath, ['offline'], CORE_OFFLINE_MARKER)
+        result = subprocess.run(['java', '-cp', core_classpath,
+                                 'ru.safeai.gateway.erasure.LabPermitDurableJournalProbe', 'offline'],
+                                text=True, capture_output=True, env=java_env(), timeout=45)
+        require(result.returncode == 0 and result.stdout.splitlines() == [DURABLE_OFFLINE_MARKER]
+                and not result.stderr, 'Durable issuer offline checks failed')
+        print(DURABLE_OFFLINE_MARKER)
         if args.live:
             live(classes, core_classpath)
 

@@ -891,6 +891,68 @@ class MigrationTests(unittest.TestCase):
             self.check()
 
 
+class DurableIssuerHarnessTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        path = Path(__file__).resolve().parents[2] / 'attestation-service/test_permit_openbao.py'
+        spec = importlib.util.spec_from_file_location('durable_permit_harness', path)
+        cls.harness = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(path.parent))
+        try:
+            spec.loader.exec_module(cls.harness)
+        finally:
+            sys.path.pop(0)
+
+    def fixture(self):
+        import hashlib
+        import uuid
+        refs = sorted(str(uuid.UUID(int=i)) for i in range(1, 12))
+        permit, event = refs[0], refs[1]
+        row = {'permit_id': permit, 'digest': 'a' * 64}
+        before = {'reservations': [], 'used_refs': []}
+        after = {'reservations': [row], 'used_refs': [{'ref': r, 'permit_id': permit} for r in refs]}
+        fingerprint = hashlib.sha256('\n'.join((permit, row['digest'], *refs)).encode('ascii')).hexdigest()
+        return before, after, event, fingerprint
+
+    def test_exact_reservation_fingerprint(self):
+        before, after, event, fingerprint = self.fixture()
+        self.assertEqual(self.harness.journal_delta(before, after, event, fingerprint),
+                         after['reservations'][0]['permit_id'])
+
+    def test_reference_substitution_same_count_denied(self):
+        before, after, event, fingerprint = self.fixture()
+        after['used_refs'][-1]['ref'] = '00000000-0000-0000-0000-000000000099'
+        with self.assertRaises(RuntimeError): self.harness.journal_delta(before, after, event, fingerprint)
+
+    def test_partial_or_duplicate_refs_denied(self):
+        before, after, event, fingerprint = self.fixture()
+        after['used_refs'].pop()
+        with self.assertRaises(RuntimeError): self.harness.journal_delta(before, after, event, fingerprint)
+        after['used_refs'].append(after['used_refs'][0])
+        with self.assertRaises(RuntimeError): self.harness.journal_delta(before, after, event, fingerprint)
+
+    def test_prior_row_mutation_denied(self):
+        import copy
+        before, after, event, fingerprint = self.fixture()
+        previous = copy.deepcopy(after)
+        mutated = copy.deepcopy(after)
+        mutated['reservations'][0]['digest'] = 'b' * 64
+        with self.assertRaises(RuntimeError): self.harness.journal_delta(previous, mutated, event, fingerprint)
+
+    def test_actual_halt_code_and_fingerprint_required(self):
+        line = 'DURABLE RESERVATION SHA256: ' + 'c' * 64
+        self.assertEqual(self.harness.durable_report('crash', 74, line, ''), 'c' * 64)
+        for code, output in ((0, line), (74, ''), (74, line + '\n' + line)):
+            with self.assertRaises(RuntimeError): self.harness.durable_report('crash', code, output, '')
+
+    def test_replay_must_not_report_new_reservation(self):
+        marker = 'DURABLE ISSUER JVM PASS: replay'
+        self.assertIsNone(self.harness.durable_report('replay', 0, marker, ''))
+        with self.assertRaises(RuntimeError): self.harness.durable_report(
+            'replay', 0, 'DURABLE RESERVATION SHA256: ' + 'a' * 64 + '\n' + marker, '')
+
+
 class TrustedSourceFinalTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -965,6 +1027,18 @@ class TrustedSourceFinalTests(unittest.TestCase):
         log = self.repo / 'permit.log'
         for marker in final.PERMIT_MARKERS:
             if 'ISSUER CORE' in marker:
+                log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
+                with self.assertRaises(ValueError): final.verify_permit_log(log)
+
+    def test_permit_3b_report_is_not_accepted(self):
+        log = self.repo / 'permit.log'
+        log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if 'DURABLE' not in m) + '\n')
+        with self.assertRaises(ValueError): final.verify_permit_log(log)
+
+    def test_every_durable_marker_required(self):
+        log = self.repo / 'permit.log'
+        for marker in final.PERMIT_MARKERS:
+            if 'DURABLE' in marker:
                 log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
                 with self.assertRaises(ValueError): final.verify_permit_log(log)
 

@@ -74,7 +74,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           bash attestation-service/maven.sh clean verify | tee "$RUNNER_TEMP/attestation-maven.log"
-      - name: Disposable OpenBao boundary and actual issuer core (lab only)
+      - name: Disposable OpenBao, issuer core and durable PostgreSQL reservation (lab only)
         shell: bash
         run: |
           set -Eeuo pipefail

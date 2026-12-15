@@ -12,7 +12,7 @@ import ru.safeai.gateway.chat.dto.ChatErasureRequest;
 import ru.safeai.gateway.chat.service.ChatErasureWorker;
 import ru.safeai.gateway.chat.service.ChatLifecycleService;
 import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
-import java.time.Instant;
+import java.sql.Timestamp;
 import java.util.Set;
 import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,13 +58,15 @@ class ChatErasureOperatorV86IntegrationTest extends AbstractChatPostgresIntegrat
 
     private Scenario scenario() {
         UUID owner=UUID.randomUUID(), chatId=UUID.randomUUID();
-        insertUser(owner, ORGANIZATION_ID,"operator-"+owner+"@example.test", true,"ADMIN", Instant.now());
+        insertUser(owner, ORGANIZATION_ID,"operator-"+owner+"@example.test", true,"ADMIN", NOW.minusSeconds(3_600));
+        // Seed an existing chat from the shared historical fixture, not the database wall clock.
         jdbcTemplate.update("""
             INSERT INTO public.chat_sessions
                 (id,organization_id,user_id,title,title_source,created_at,updated_at,version)
-            VALUES(?,?,?,'Hold case','USER',clock_timestamp(),clock_timestamp(),0)
-        """,chatId,ORGANIZATION_ID,owner);
-        insertUserMessage(chatId,ORGANIZATION_ID,UUID.randomUUID(),"PRIVATE_HOLD_MARKER",Instant.now());
+            VALUES(?,?,?,'Hold case','USER',?,?,0)
+        """,chatId,ORGANIZATION_ID,owner,
+            Timestamp.from(NOW.minusSeconds(1)), Timestamp.from(NOW.minusSeconds(1)));
+        insertUserMessage(chatId,ORGANIZATION_ID,UUID.randomUUID(),"PRIVATE_HOLD_MARKER",NOW);
         var actor=SafeAiUserPrincipal.accessTokenPrincipal(owner,ORGANIZATION_ID,
             0L,0L,Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
         lifecycle.archive(chatId,actor);
