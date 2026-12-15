@@ -489,6 +489,23 @@ class V111InventoryReportTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.verify()
 
+    def test_crash_recovery_and_concurrent_replay_evidence_required(self):
+        baseline = self.output.text
+        markers = [m for m in self.gate.MARKERS if 'CRASH RECOVERY PASS:' in m
+                   or 'RECONCILIATION PASS: crash-recovery' in m or 'RECONCILIATION PASS: concurrent-replay' in m]
+        self.assertEqual(3, len(markers))
+        for marker in markers:
+            for replacement in ('', marker+'\n'+marker, marker+' forged'):
+                with self.subTest(marker=marker, replacement=replacement):
+                    self.output.text = baseline.replace(marker,replacement)
+                    with self.assertRaises(ValueError):
+                        self.verify()
+
+    def test_old_eight_case_report_denied(self):
+        self.output.text = self.output.text.replace('10 cases; signed Trust','8 cases; signed Trust')
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_old_synthetic_trust_report_denied(self):
         self.output.text = '\n'.join(m for m in self.gate.MARKERS
             if not m.startswith('V111 TWO DB RECONCILIATION PASS: trust-')

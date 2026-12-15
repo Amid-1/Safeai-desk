@@ -39,7 +39,7 @@ class AttestationRegressionTest {
     }
     @Test
     void trustedContextIntegration() throws Exception {
-        assertEquals(39, LabTrustedContextTest.runChecks());
+        assertEquals(67, LabTrustedContextTest.runChecks());
     }
     @Test
     void securityHardening() throws Exception {

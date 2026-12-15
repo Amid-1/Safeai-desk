@@ -287,7 +287,7 @@ def main():
             # intent and both events, not an empty database or fabricated ledger.
             old_checkpoint = None
             with subprocess.Popen([str(args.java_home/'bin/java'),'-cp',os.pathsep.join((classes,str(driver))),
-                                   'ru.safeai.attestation.LabInventoryV111JdbcIT',str(fixture)],
+                                   'ru.safeai.attestation.LabInventoryV111JdbcIT',str(fixture),'normal'],
                                   env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as child:
                 deadline = time.monotonic()+120
                 try:
@@ -315,10 +315,40 @@ def main():
             if old_checkpoint is None:
                 raise RuntimeError('Pre-consumption backup handshake missing')
             lines=stdout.strip().splitlines()
+            def run_phase(phase, expected_exit=0):
+                result = subprocess.run([str(args.java_home/'bin/java'),'-cp',os.pathsep.join((classes,str(driver))),
+                    'ru.safeai.attestation.LabInventoryV111JdbcIT',str(fixture),phase], env=env,
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
+                if result.returncode != expected_exit:
+                    raise RuntimeError('Unexpected exit in '+phase+': '+result.stderr)
+                return result.stdout.strip()
+
+            crashed = run_phase('crash', 73)
+            crash = re.fullmatch(r'V111 CRASH AFTER COMMIT: ([0-9a-f]{64})', crashed)
+            if not crash:
+                raise RuntimeError('Missing exact crash boundary')
+            op, permit, oe, ae = (ident(50800+n) for n in range(4))
+            # Independently prove the receipt is durable before launching the new JVM.
+            durable = raw('postgres', f"""SELECT count(*) FROM persistent_intent_lab.receipts r
+                JOIN persistent_intent_lab.intents i USING(operation_id)
+                JOIN step_up_lab.consumptions c USING(operation_id)
+                WHERE r.operation_id='{op}' AND i.permit_id='{permit}' AND i.digest='{crash[1]}'
+                    AND r.owner_event='{oe}' AND r.approver_event='{ae}'
+                    AND r.owner_event=c.owner_event AND r.approver_event=c.approver_event
+                    AND r.consumed_at=c.consumed_at;""")
+            if durable != '1':
+                raise RuntimeError('Crash did not leave a committed receipt')
+            before_recovery = fingerprint()
+            recovered = run_phase('recover')
+            if recovered != 'V111 TWO DB CASE PASS: crash-recovery '+crash[1] or fingerprint() != before_recovery:
+                raise RuntimeError('Restart changed ledger or did not deny exact replay')
+            print('V111 TWO DB CRASH RECOVERY PASS: JVM halt 73 after commit; separate restart; SQLSTATE 23505; exact ledger unchanged',flush=True)
+            lines.append(recovered)
+            lines.append(run_phase('hold'))
             cases = ((0,'valid',1),(1,'wrong-manifest',0),(2,'login-denied',0),
                      (4,'trust-invalid-signature',0),(5,'trust-stale-snapshot',0),
                      (6,'trust-pre-consumption-rotation',0),(7,'trust-post-consumption-rotation',1),
-                     (3,'post-consumption-hold',1))
+                     (9,'concurrent-replay',1),(8,'crash-recovery',1),(3,'post-consumption-hold',1))
             if len(lines)!=len(cases):
                 raise RuntimeError('Missing two-database case results')
             for line,(index,mode,count) in zip(lines,cases,strict=True):
@@ -349,6 +379,9 @@ def main():
                 if counts != '|'.join([str(count)]*3):
                     raise RuntimeError('Receipt reconciliation failed: '+mode)
                 print('V111 TWO DB RECONCILIATION PASS: '+mode+' '+counts,flush=True)
+        if raw('postgres', "SELECT (SELECT count(*) FROM permit_issuance_lab.reservations),"
+               "(SELECT count(*) FROM permit_issuance_lab.used_refs);") != '0|0':
+            raise RuntimeError('Diagnostic integration must not reserve any PERMIT identifiers')
         latest_checkpoint = fingerprint()
         expected_acl = acl_fingerprint()
         verify_acl_normalization(expected_acl)
@@ -364,7 +397,7 @@ def main():
         print('V111 RESTORE ATTESTATION PASS: pre-consumption intent and events; latest receipt and consumption preserved; role isolation; no PERMIT',flush=True)
         print('V111 RESTORE ATTESTATION CORRUPTION PASS: truncated archive rejected; no restored history',flush=True)
         print('V111 RESTORE ATTESTATION CHECKPOINT: expected='+latest_checkpoint+' old='+restored_old+' latest='+restored_latest,flush=True)
-        print('V111 TWO DB ACCEPTANCE PASS: 8 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT',flush=True)
+        print('V111 TWO DB ACCEPTANCE PASS: 10 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT',flush=True)
     except Exception as exc:
         message=str(exc)
         for value in secret_values:

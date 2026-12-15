@@ -2055,10 +2055,12 @@ class ChatExecutionV106MigrationIT {
             System.out.println("V111 DIFFERENTIAL PASS: valid, wrong-request, wrong-org, approver-asymmetry, legal-hold; hold predicate killed");
             for (String marker : List.of("valid 1|1|1", "wrong-manifest 0|0|0", "login-denied 0|0|0", "post-consumption-hold 1|1|1",
                     "trust-invalid-signature 0|0|0", "trust-stale-snapshot 0|0|0",
-                    "trust-pre-consumption-rotation 0|0|0", "trust-post-consumption-rotation 1|1|1")) {
+                    "trust-pre-consumption-rotation 0|0|0", "trust-post-consumption-rotation 1|1|1",
+                    "concurrent-replay 1|1|1", "crash-recovery 1|1|1")) {
                 assertTrue(report.contains("V111 TWO DB RECONCILIATION PASS: " + marker), report);
             }
-            assertTrue(report.contains("V111 TWO DB ACCEPTANCE PASS: 8 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT"), report);
+            assertTrue(report.contains("V111 TWO DB CRASH RECOVERY PASS: JVM halt 73 after commit; separate restart; SQLSTATE 23505; exact ledger unchanged"), report);
+            assertTrue(report.contains("V111 TWO DB ACCEPTANCE PASS: 10 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT"), report);
             // The child has finished consuming; the hold has been committed. Revoke
             // the grant as well, so an old restore would resurrect both capabilities.
             execute(owner, grantEvent(grant, LEGAL_B, UUID.randomUUID(), "REVOKED"));

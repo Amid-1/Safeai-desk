@@ -187,6 +187,56 @@ final class LabTrustedContextTest {
         closeFault.data.receipt.failClose=true;
         check("ambiguous receipt not retried", closeFault.prepare().isEmpty() && closeFault.data.receipt.opened==1
             && closeFault.snapshots.get()==2);
+        for (int at=1; at<=4; at++) {
+            final int target=at;
+            for (boolean sourceFailure : new boolean[]{false,true}) {
+                var a=new Fixture(NOW.plusSeconds(600));
+                a.authority=(r,o,actor)-> {
+                    if (a.authorities.incrementAndGet()==target) {
+                        if (sourceFailure) throw new java.sql.SQLException("Authority fixture unavailable");
+                        return Optional.empty();
+                    }
+                    return Optional.of(a.data.authority());
+                };
+                check("authority failure read "+at+" exception "+sourceFailure,
+                    a.prepare().isEmpty() && a.authorities.get()==at && a.data.receipt.opened==(at<=2?0:1));
+                var i=new Fixture(NOW.plusSeconds(600));
+                i.inventory=(r,o)-> {
+                    if (i.inventories.incrementAndGet()==target) {
+                        if (sourceFailure) throw new java.sql.SQLException("Inventory fixture unavailable");
+                        return Optional.empty();
+                    }
+                    return Optional.of(i.data.observation);
+                };
+                check("inventory failure read "+at+" exception "+sourceFailure,
+                    i.prepare().isEmpty() && i.inventories.get()==at && i.data.receipt.opened==(at<=2?0:1));
+                var identity=new Fixture(NOW.plusSeconds(600));
+                identity.registry=(o,aId)-> {
+                    if (identity.identities.incrementAndGet()==target) {
+                        if (sourceFailure) throw new java.sql.SQLException("Registry fixture unavailable");
+                        return Optional.empty();
+                    }
+                    return Optional.of(identity.data.state.pair());
+                };
+                check("registry failure read "+at+" exception "+sourceFailure,
+                    identity.prepare().isEmpty() && identity.identities.get()==at && identity.data.receipt.opened==(at<=2?0:1));
+            }
+        }
+        for (int at : new int[]{2,4}) {
+            for (boolean rotate : new boolean[]{false,true}) {
+                var f=new Fixture(NOW.plusSeconds(600));
+                var original=f.data.state.pair();
+                var advanced=new IdentityBindingService.Pair(original.owner(),original.approver(),original.registryEpoch()+1);
+                f.registry=(o,a)->Optional.of(f.identities.incrementAndGet()>=at?advanced:original);
+                if (rotate) {
+                    f.reader(()->f.snapshots.get()>=at?f.material.rotatedSnapshot():f.material.snapshot(),
+                        ()->f.inventories.get()>=at?f.material.rotatedPin():f.material.pinBytes());
+                }
+                check("registry epoch drift read "+at+" simultaneous trust rotation "+rotate,
+                    f.prepare().isEmpty() && f.identities.get()==at && f.snapshots.get()==at
+                        && f.data.receipt.opened==(at==2?0:1));
+            }
+        }
         System.out.println("TRUSTED CONTEXT JAVA PASS: "+checks+" checks; real signed trust; simulated JDBC; no permit");
         return checks;
     }

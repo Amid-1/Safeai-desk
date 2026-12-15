@@ -19,7 +19,7 @@ JAVA = {
     'sourceEvidenceV3': ('SOURCE EVIDENCE V3 JAVA PASS: 120 checks; diagnostic only', 120),
     'inventoryVerification': ('INDEPENDENT INVENTORY JAVA PASS: 130 checks; simulated JDBC, V111 not provisioned', 130),
     'trustVerification': ('INDEPENDENT TRUST JAVA PASS: 79 checks; real Ed25519; external lab pin; no permit', 79),
-    'trustedContextIntegration': ('TRUSTED CONTEXT JAVA PASS: 39 checks; real signed trust; simulated JDBC; no permit', 39),
+    'trustedContextIntegration': ('TRUSTED CONTEXT JAVA PASS: 67 checks; real signed trust; simulated JDBC; no permit', 67),
     'securityHardening': ('ATTESTATION HARDENING JAVA PASS: 82 checks; offline only', 82),
 }
 SQL = {
@@ -207,11 +207,11 @@ def main() -> int:
         text = ('## Attestation Service — результаты CI\n\n'
                 '| Проверка | Результат |\n|---|---:|\n'
                 '| JUnit (без пропусков) | 9/9 |\n'
-                '| Java-сценарии (автономный runner) | 575 |\n'
+                '| Java-сценарии (автономный runner) | 603 |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
                 '| Inventory contract / simulated JDBC | 130/130 (included in Java total; V111 pending) |\n'
                 '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'
-                '| Trusted Context | 39/39 (real signatures, simulated JDBC; live V111 gate separate) |\n'
+                '| Trusted Context | 67/67 (real signatures, simulated JDBC; live V111 gate separate) |\n'
                 '| PostgreSQL / psql, без сети | 202 + 9 |\n'
                 '| PostgreSQL / Flyway (Maven verify) | 202 + 19 |\n'
                 '| V3 real JDBC, disposable DB | 12/12 |\n'

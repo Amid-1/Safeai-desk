@@ -16,6 +16,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /** Disposable two-database acceptance. Trust is root-signed; OIDC events are explicitly synthetic. */
 final class LabInventoryV111JdbcIT {
@@ -49,7 +52,9 @@ final class LabInventoryV111JdbcIT {
         }
     }
     public static void main(String[] args) throws Exception {
-        require(args.length==1, "Disposable fixture required");
+        require(args.length==2 && List.of("normal", "crash", "recover", "hold").contains(args[1]),
+            "Disposable fixture and phase required");
+        String phase=args[1];
         Path fixture=Path.of(args[0]);
         var p=new Properties();
         try (var in=Files.newInputStream(fixture)) { p.load(in); }
@@ -64,7 +69,16 @@ final class LabInventoryV111JdbcIT {
         var registry=new JdbcIdentityRegistry(source(attestation,"safeai_attestation_lab","safeai_idbind_reader","SAFEAI_V111_READER_PASSWORD"));
         var author=source(attestation,"safeai_attestation_lab","safeai_intent_lab","SAFEAI_V111_AUTHOR_PASSWORD");
         var verifier=source(attestation,"safeai_attestation_lab","safeai_stepup_lab","SAFEAI_V111_VERIFIER_PASSWORD");
-        var jdbc=new JdbcPersistentIntentLab(author,verifier);
+        var recoveryAttempts=new AtomicInteger();
+        DataSource recoveryVerifier=(DataSource) java.lang.reflect.Proxy.newProxyInstance(
+            DataSource.class.getClassLoader(), new Class<?>[]{DataSource.class}, (proxy,method,parameters)-> {
+                if (method.getName().equals("getConnection") && method.getParameterCount()==0) {
+                    recoveryAttempts.incrementAndGet();
+                    return verifier.getConnection();
+                }
+                throw new UnsupportedOperationException("Unexpected recovery fixture call");
+            });
+        var jdbc=new JdbcPersistentIntentLab(author,phase.equals("recover")?recoveryVerifier:verifier);
         UUID org=uuid(p,"org"), owner=uuid(p,"owner"), approver=uuid(p,"approver");
         var pair=new IdentityBindingService.Pair(
             new IdentityBindingService.Active(new IdentityBindingService.Reference(id(410),IdentityBindingService.LAB_ISSUER,id(411).toString(),1),org,owner),
@@ -81,7 +95,12 @@ final class LabInventoryV111JdbcIT {
         var trust = IndependentTrustReader.files(uuid(trustConfig,"deployment"), trustConfig.getProperty("root"),
             trustConfig.getProperty("fingerprint"), snapshot, pin, CLOCK);
         // Hold remains last because it changes the Backend fixture permanently.
-        for (int index : List.of(0,1,2,4,5,6,7,3)) {
+        for (int index : switch (phase) {
+            case "normal" -> List.of(0,1,2,4,5,6,7,9);
+            case "crash", "recover" -> List.of(8);
+            case "hold" -> List.of(3);
+            default -> throw new AssertionError("Unexpected phase");
+        }) {
             String mode = switch (index) {
                 case 0 -> "valid";
                 case 1 -> "wrong-manifest";
@@ -91,6 +110,8 @@ final class LabInventoryV111JdbcIT {
                 case 5 -> "trust-stale-snapshot";
                 case 6 -> "trust-pre-consumption-rotation";
                 case 7 -> "trust-post-consumption-rotation";
+                case 8 -> "crash-recovery";
+                case 9 -> "concurrent-replay";
                 default -> throw new AssertionError("Unexpected fixture case");
             };
             // Reset only the disposable test files between independent operations.
@@ -107,12 +128,25 @@ final class LabInventoryV111JdbcIT {
                 mode.equals("wrong-manifest")?hash(base):p.getProperty("manifestDigest"),id(base+4),uuid(p,"manifestRef"),id(base+5));
             var state=new LabCandidateHandoff.State(b,pair,number(p,"holdRevision"),uuid(p,"grant"),number(p,"grantRevision"),
                 Instant.parse(p.getProperty("grantExpires")),initial.deploymentId(),initial.revision(),initial.snapshotSha256());
-            Instant created=CLOCK.instant().truncatedTo(ChronoUnit.SECONDS);
+            var crashRecord=directory.resolve("crash-intent.txt");
+            boolean recovering=phase.equals("recover");
+            Instant created=recovering ? Instant.parse(Files.readAllLines(crashRecord).getFirst())
+                : CLOCK.instant().truncatedTo(ChronoUnit.SECONDS);
             var intent=new LabCandidateHandoff.Intent(id(base),id(base+1),state,created,created.plusSeconds(120));
-            require(jdbc.register(intent),"Intent registration failed");
             UUID oe=id(base+2), ae=id(base+3);
-            event(verifier,intent,oe,"OWNER",id(411),base+10);
-            event(verifier,intent,ae,"APPROVER",id(421),base+12);
+            if (recovering) {
+                require(Files.readAllLines(crashRecord).equals(List.of(created.toString(),intent.digest())),
+                    "Restart must use the exact original intent");
+                require(CLOCK.instant().isBefore(intent.expiresAt()), "Recovery must precede intent expiry");
+            } else {
+                require(jdbc.register(intent),"Intent registration failed");
+                event(verifier,intent,oe,"OWNER",id(411),base+10);
+                event(verifier,intent,ae,"APPROVER",id(421),base+12);
+                if (phase.equals("crash")) {
+                    Files.write(crashRecord,List.of(created.toString(),intent.digest()),
+                        java.nio.file.StandardOpenOption.CREATE_NEW);
+                }
+            }
             if (index==0) {
                 // Snapshot after registration and both events, before consumption.
                 // Register the watcher before publishing readiness to avoid a lost signal.
@@ -147,6 +181,13 @@ final class LabInventoryV111JdbcIT {
                     // not merely an unreadable or malformed source.
                     require(trust.read().orElseThrow().pin().revision() == 2, "Invalid rotation fixture");
                 }
+                if (phase.equals("crash") && read==3) {
+                    // Read 3 happens only after consumeReceipt returned and JDBC resources closed.
+                    // Deliberately terminate before post-consumption verification or candidate return.
+                    System.out.println("V111 CRASH AFTER COMMIT: "+intent.digest());
+                    System.out.flush();
+                    Runtime.getRuntime().halt(73);
+                }
                 if (mode.equals("post-consumption-hold") && read==3) {
                     // A separate privileged fixture process applies a real Backend hold.
                     // It never receives credentials for the Attestation database.
@@ -159,8 +200,44 @@ final class LabInventoryV111JdbcIT {
                 }
                 return (mode.equals("login-denied")?unavailable:inventory).observe(request,organization);
             };
+            if (index==9) {
+                // Two independent attempts share only immutable intent and source configuration.
+                // Both must reach the second pre-consumption inventory read before either continues.
+                var ready=new CountDownLatch(2);
+                var go=new CountDownLatch(1);
+                try (var pool=Executors.newFixedThreadPool(2)) {
+                    java.util.concurrent.Callable<Boolean> attempt=()-> {
+                        var localReads=new AtomicInteger();
+                        LabSourceEvidenceV3.InventorySource barrier=(request,organization)-> {
+                            var actual=inventory.observe(request,organization);
+                            if (localReads.incrementAndGet()==2) {
+                                ready.countDown();
+                                require(go.await(5,TimeUnit.SECONDS), "Replay barrier timed out");
+                            }
+                            return actual;
+                        };
+                        return LabSourceEvidenceV3.prepareTrusted(intent,oe,ae,registry,authority::observe,
+                            trust,barrier,jdbc,CLOCK).isPresent();
+                    };
+                    var first=pool.submit(attempt);
+                    var second=pool.submit(attempt);
+                    try {
+                        require(ready.await(5,TimeUnit.SECONDS), "Both replay attempts must be ready");
+                        go.countDown();
+                        require((first.get(20,TimeUnit.SECONDS)?1:0)+(second.get(20,TimeUnit.SECONDS)?1:0)==1,
+                            "Exactly one concurrent candidate required");
+                    } finally {
+                        go.countDown();
+                        pool.shutdownNow();
+                        require(pool.awaitTermination(20,TimeUnit.SECONDS), "Replay workers did not terminate");
+                    }
+                }
+                System.out.println("V111 TWO DB CASE PASS: "+mode+" "+intent.digest());
+                continue;
+            }
             var result=LabSourceEvidenceV3.prepareTrusted(intent,oe,ae,registry,authority::observe,
                 trust,observed,jdbc,CLOCK);
+            require(!phase.equals("crash"), "Crash injection did not reach committed receipt");
             require(result.isPresent()==mode.equals("valid"),"Unexpected diagnostic result: "+mode);
             if (mode.equals("valid")) {
                 require(reads.get()==4,"Expected four real inventory observations");
@@ -168,6 +245,16 @@ final class LabInventoryV111JdbcIT {
                 var replay=LabSourceEvidenceV3.prepareTrusted(intent,oe,ae,registry,authority::observe,
                     trust,inventory::observe,jdbc,CLOCK);
                 require(replay.isEmpty(),"Replay returned candidate");
+            } else if (recovering) {
+                require(reads.get()==2 && recoveryAttempts.get()==1,
+                    "Restart must attempt consumption exactly once, not fail an earlier source check");
+                // Independent explicit negative SQL probe, not an automatic retry.
+                try {
+                    new JdbcPersistentIntentLab(author,verifier).consumeReceipt(intent,intent.digest(),oe,ae);
+                    throw new AssertionError("Database accepted already consumed intent");
+                } catch (java.sql.SQLException denied) {
+                    require("23505".equals(denied.getSQLState()), "Expected durable uniqueness rejection, not an unrelated failure");
+                }
             } else if (mode.equals("post-consumption-hold")) {
                 require(reads.get()==3 && Files.exists(fixture.resolveSibling("mutate-done")),"Missing real post-consumption hold");
             } else {
