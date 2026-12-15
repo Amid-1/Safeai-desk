@@ -27,12 +27,32 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ChatExecutionTrustStoreTest {
     private static final Instant NOW = Instant.parse("2026-11-28T10:00:00Z");
     private static final HexFormat HEX = HexFormat.of();
     private static final String DIGEST = "a".repeat(64);
+
+    @Test
+    void authenticatesSnapshotWithoutIssuingOrVerifyingPermit() throws Exception {
+        var f = new Fixture();
+        assertTrue(f.store.verifySnapshot(f.signed, f.pin));
+        assertFalse(f.store.verifySnapshot(null, f.pin));
+        assertFalse(f.store.verifySnapshot(f.signed, null));
+        assertFalse(f.store.verifySnapshot(f.signed, new ExternalPin(f.id, 2, f.pin.snapshotSha256())));
+        assertFalse(f.store.verifySnapshot(signSnapshot(f.snapshot, keyPair()), f.pin));
+        var changed = new ArrayList<>(f.entries);
+        var key = changed.getFirst();
+        changed.set(0, new KeyEntry(key.purpose(), key.keyId(), key.publicKeyHex(),
+            key.validFrom(), key.validUntil(), true));
+        var revoked = f.revision(2, changed);
+        // Authenticity of a revocation record is not authorization to use its key.
+        assertTrue(f.store.verifySnapshot(signSnapshot(revoked, f.root), pin(revoked)));
+        assertEquals(Result.DENIED, f.verify(signSnapshot(revoked, f.root), pin(revoked)));
+    }
 
     @Test
     void acceptsOnlyNonExecutableEnvelope() throws Exception {

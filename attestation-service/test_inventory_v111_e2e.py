@@ -271,7 +271,7 @@ def main():
         repo=HERE.parent
         erasure=repo/'backend/src/main/java/ru/safeai/gateway/erasure'
         with tempfile.TemporaryDirectory(prefix='safeai-v111-classes-') as classes:
-            sources=[erasure/'ChatExecutionPermitVerifier.java',erasure/'ChatExecutionAuthorityReader.java',erasure/'ChatExecutionFrozenManifest.java',
+            sources=[erasure/'ChatExecutionPermitVerifier.java',erasure/'ChatExecutionAuthorityReader.java',erasure/'ChatExecutionFrozenManifest.java',erasure/'ChatExecutionTrustStore.java',
                      erasure.parent/'chat/service/ChatErasureLimits.java',*sorted((HERE/'src/main/java/ru/safeai/attestation').glob('*.java')),
                      HERE/'src/test/java/ru/safeai/attestation/LabInventoryV111JdbcIT.java']
             subprocess.run([str(args.java_home/'bin/javac'),'--release','21','-Xlint:all','-Werror','-d',classes,*map(str,sources)],

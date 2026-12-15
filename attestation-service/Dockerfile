@@ -6,6 +6,7 @@ COPY backend/.mvn/wrapper/maven-wrapper.properties backend/.mvn/wrapper/maven-wr
 COPY backend/mvnw backend/mvnw
 COPY backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionPermitVerifier.java backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionPermitVerifier.java
 COPY backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionAuthorityReader.java backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionAuthorityReader.java
+COPY backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionTrustStore.java backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionTrustStore.java
 COPY backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionFrozenManifest.java backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionFrozenManifest.java
 COPY backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java
 COPY attestation-service/pom.xml attestation-service/pom.xml

@@ -41,13 +41,16 @@ class ReportTests(unittest.TestCase):
             if name == 'ChatExecutionAuthorityReader.java':
                 for kind, (covered, total) in reports.AUTHORITY_BASELINE.items():
                     ET.SubElement(src, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
+            elif name == 'ChatExecutionTrustStore.java':
+                for kind in reports.TRUST_MIN:
+                    ET.SubElement(src, 'counter', type=kind, covered='60', missed='40')
             elif name == 'ChatExecutionFrozenManifest.java':
                 for kind, percent in reports.MANIFEST_MIN.items():
                     ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         limits = ET.SubElement(self.jacoco, 'package', name=reports.LIMITS_PACKAGE)
         ET.SubElement(limits, 'sourcefile', name='ChatErasureLimits.java')
-        for i in range(18):
-            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java'}.get(i, f'Class{i}.java')
+        for i in range(19):
+            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java', 18:'IndependentTrustReader.java'}.get(i, f'Class{i}.java')
             (self.sources / name).write_text('// fixture')
             src = ET.SubElement(self.pkg, 'sourcefile', name=name)
             if i == 0:
@@ -57,8 +60,12 @@ class ReportTests(unittest.TestCase):
             if i == 17:
                 for kind, percent in reports.INVENTORY_MIN.items():
                     ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+            if i == 18:
+                for kind, percent in reports.TRUST_MIN.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         for kind, (covered, total) in reports.BASELINE.items():
-            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
+            percent = reports.TRUST_MIN[kind]
+            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+100-percent))
         self.java = '\n'.join(m for m, _ in reports.JAVA.values()) + '\n' + reports.AUTHORITY_MARKER
         sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
         self.psql = sql + '\nATTESTATION MIGRATION PASS: 9 checks; transactional psql, no network'
@@ -76,7 +83,8 @@ class ReportTests(unittest.TestCase):
 
     def test_valid_reports(self):
         self.junit_check()
-        self.assertEqual(self.cov_check(), reports.BASELINE)
+        self.assertEqual(self.cov_check(), {kind: (covered + reports.TRUST_MIN[kind], total + 100)
+                                           for kind, (covered, total) in reports.BASELINE.items()})
         reports.check_logs(self.java, self.psql, self.maven)
 
     def test_missing_surefire(self):
@@ -192,6 +200,46 @@ class ReportTests(unittest.TestCase):
                             (self.java, self.maven.replace(marker, 'SKIPPED'))):
             with self.assertRaises(ValueError):
                 reports.check_logs(java, self.psql, maven)
+
+    def test_missing_trust_marker_junit(self):
+        self.junit.find("testcase[@name='trustVerification']/system-out").text = 'SKIPPED'
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_missing_or_duplicate_trust_marker_logs(self):
+        marker = reports.JAVA['trustVerification'][0]
+        for java, maven in ((self.java.replace(marker, 'SKIPPED'), self.maven),
+                            (self.java, self.maven.replace(marker, 'SKIPPED')),
+                            (self.java + '\n' + marker, self.maven),
+                            (self.java, self.maven + '\n' + marker)):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java, self.psql, maven)
+
+    def test_missing_trust_source(self):
+        (self.sources / 'IndependentTrustReader.java').unlink()
+        self.pkg.remove(self.pkg.find("sourcefile[@name='IndependentTrustReader.java']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_missing_trust_contract(self):
+        pkg = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']")
+        pkg.remove(pkg.find("sourcefile[@name='ChatExecutionTrustStore.java']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_unexercised_trust_contract(self):
+        src = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']/sourcefile[@name='ChatExecutionTrustStore.java']")
+        src.find("counter[@type='LINE']").set('covered', '0')
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_trust_reader_coverage_regression(self):
+        src = self.pkg.find("sourcefile[@name='IndependentTrustReader.java']")
+        c = src.find("counter[@type='BRANCH']")
+        c.set('covered', str(reports.TRUST_MIN['BRANCH'] - 1))
+        c.set('missed', str(101 - reports.TRUST_MIN['BRANCH']))
+        with self.assertRaisesRegex(ValueError, 'IndependentTrustReader.java BRANCH below'):
+            self.cov_check()
 
     def test_missing_manifest_source(self):
         pkg = self.jacoco.find("package[@name='ru/safeai/gateway/erasure']")

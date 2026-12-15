@@ -118,6 +118,15 @@ public final class ChatExecutionTrustStore {
     }
 
     /**
+     * Authenticate only the public snapshot against the independent current pin.
+     * A valid snapshot may describe revoked keys; this is not proof or permit
+     * verification and grants no execution authority.
+     */
+    public boolean verifySnapshot(SignedSnapshot signed, ExternalPin pin) {
+        return signed != null && pin != null && !isSnapshotRejected(signed, pin, clock.instant());
+    }
+
+    /**
      * No cached verifier or fallback to an old snapshot. The exact current pin must be
      * supplied on every call. VERIFIED_ENVELOPE_ONLY remains non-executable.
      */

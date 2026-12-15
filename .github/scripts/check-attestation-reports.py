@@ -18,6 +18,7 @@ JAVA = {
     'persistentIntent': ('PERSISTENT INTENT JAVA PASS: 27 checks; lab only', 27),
     'sourceEvidenceV3': ('SOURCE EVIDENCE V3 JAVA PASS: 120 checks; diagnostic only', 120),
     'inventoryVerification': ('INDEPENDENT INVENTORY JAVA PASS: 130 checks; simulated JDBC, V111 not provisioned', 130),
+    'trustVerification': ('INDEPENDENT TRUST JAVA PASS: 79 checks; real Ed25519; external lab pin; no permit', 79),
     'securityHardening': ('ATTESTATION HARDENING JAVA PASS: 82 checks; offline only', 82),
 }
 SQL = {
@@ -37,13 +38,14 @@ JDBC_MARKER = 'SOURCE EVIDENCE V3 JDBC POSTGRES PASS: 12 checks; disposable DB o
 PACKAGE = 'ru/safeai/attestation'
 CONTRACTS = 'ru/safeai/gateway/erasure'
 LIMITS_PACKAGE = 'ru/safeai/gateway/chat/service'
-CONTRACT_SOURCES = ['ChatExecutionAuthorityReader.java', 'ChatExecutionFrozenManifest.java', 'ChatExecutionPermitVerifier.java']
+CONTRACT_SOURCES = ['ChatExecutionAuthorityReader.java', 'ChatExecutionFrozenManifest.java', 'ChatExecutionPermitVerifier.java', 'ChatExecutionTrustStore.java']
 # Exact Fix3.1 XML (10.12.2026), no relaxation of previously accepted floors.
 BASELINE = {'LINE': (772, 1017), 'BRANCH': (655, 1009), 'INSTRUCTION': (5213, 6683)}
 AUTHORITY_BASELINE = {'LINE': (66, 66), 'BRANCH': (80, 96), 'INSTRUCTION': (501, 501)}
 # New source-specific minimums (targets, not measured coverage).
 INVENTORY_MIN = {'LINE': 90, 'BRANCH': 75, 'INSTRUCTION': 90}
 MANIFEST_MIN = {'LINE': 80, 'BRANCH': 65, 'INSTRUCTION': 80}
+TRUST_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -117,7 +119,7 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     contract_pkg = next(p for p in packages if p.attrib['name'] == CONTRACTS)
     actual = [s.attrib.get('name') for s in pkg.findall('sourcefile')]
     expected = {p.name for p in sources.glob('*.java') if p.is_file() and not p.is_symlink()}
-    need(len(expected) >= 18 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java'} <= expected, 'Missing Attestation sources')
+    need(len(expected) >= 19 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java'} <= expected, 'Missing Attestation sources')
     need(len(actual) == len(set(actual)) and set(actual) == expected, 'Missing or unexpected JaCoCo source files')
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
          CONTRACT_SOURCES,
@@ -130,6 +132,13 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     need(manifest is not None and inventory is not None, 'Missing inventory coverage')
     check_minimum(manifest, MANIFEST_MIN)
     check_minimum(inventory, INVENTORY_MIN)
+    trust = pkg.find("sourcefile[@name='IndependentTrustReader.java']")
+    trust_contract = contract_pkg.find("sourcefile[@name='ChatExecutionTrustStore.java']")
+    need(trust is not None and trust_contract is not None, 'Missing trust reader or shared trust contract')
+    check_minimum(trust, TRUST_MIN)
+    for kind in TRUST_MIN:
+        covered, missed = counter(trust_contract, kind)
+        need(covered > 0 and covered + missed > 0, f'Shared trust contract {kind} not exercised')
     authority = contract_pkg.find("sourcefile[@name='ChatExecutionAuthorityReader.java']")
     need(authority is not None, 'Missing Authority contract coverage')
     for kind, (floor_covered, floor_total) in AUTHORITY_BASELINE.items():
@@ -149,6 +158,13 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
         need(total >= floor_total, f'JaCoCo {kind} denominator shrank: {total} < {floor_total}')
         need(covered * floor_total >= floor_covered * total,
              f'JaCoCo {kind} regression: {covered}/{total} < {floor_covered}/{floor_total}')
+        # A highly covered new reader must not mask a regression in the old package.
+        trust_covered, trust_missed = counter(trust, kind)
+        legacy_covered = covered - trust_covered
+        legacy_total = total - trust_covered - trust_missed
+        need(legacy_total >= floor_total, f'Legacy Attestation {kind} denominator shrank')
+        need(legacy_covered * floor_total >= floor_covered * legacy_total,
+             f'Legacy Attestation {kind} regression: {legacy_covered}/{legacy_total}')
         results[kind] = (covered, total)
     return results
 
@@ -189,10 +205,11 @@ def main() -> int:
                      (args.java_log, args.psql_log, args.maven_log)))
         text = ('## Attestation Service — результаты CI\n\n'
                 '| Проверка | Результат |\n|---|---:|\n'
-                '| JUnit (без пропусков) | 7/7 |\n'
-                '| Java-сценарии (автономный runner) | 457 |\n'
+                '| JUnit (без пропусков) | 8/8 |\n'
+                '| Java-сценарии (автономный runner) | 536 |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
                 '| Inventory contract / simulated JDBC | 130/130 (included in Java total; V111 pending) |\n'
+                '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'
                 '| PostgreSQL / psql, без сети | 202 + 9 |\n'
                 '| PostgreSQL / Flyway (Maven verify) | 202 + 19 |\n'
                 '| V3 real JDBC, disposable DB | 12/12 |\n'

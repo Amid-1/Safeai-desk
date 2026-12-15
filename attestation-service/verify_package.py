@@ -12,6 +12,7 @@ CONTRACTS = (
     'ru/safeai/gateway/erasure/ChatExecutionPermitVerifier',
     'ru/safeai/gateway/erasure/ChatExecutionAuthorityReader',
     'ru/safeai/gateway/erasure/ChatExecutionFrozenManifest',
+    'ru/safeai/gateway/erasure/ChatExecutionTrustStore',
     'ru/safeai/gateway/chat/service/ChatErasureLimits',
 )
 
@@ -43,6 +44,7 @@ def main():
             require(contract_name + '.class' in entries, 'Missing contract: ' + contract_name)
         require(PACKAGE + 'AttestationLabMain.class' in entries, 'Missing entry point')
         require(PACKAGE + 'JdbcInventorySource.class' in entries, 'Missing independent inventory adapter')
+        require(PACKAGE + 'IndependentTrustReader.class' in entries, 'Missing independent trust reader')
         require(PACKAGE + 'LabSourceEvidenceV3.class' in entries, 'Missing V3 diagnostic boundary')
         require(all(n.startswith(PACKAGE) or any(
             n == c + '.class' or n.startswith(c + '$') for c in CONTRACTS)
