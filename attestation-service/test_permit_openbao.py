@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
 import time
@@ -23,6 +24,12 @@ IMAGE = 'openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534c
 KEY = 'lab-permit-boundary'
 PEERS = ('lab-identity', 'lab-manifest', 'lab-decision', 'lab-permit')
 POLICY = 'safeai-permit-boundary-probe'
+CORE_KEY = 'lab-issuer-core'
+CORE_POLICY = 'safeai-issuer-core-probe'
+CORE_OFFLINE_MARKER = 'ISSUER CORE OFFLINE PASS: 18 checks; actual core; simulated sources and journal; no released PERMIT'
+CORE_ACL_MARKER = 'OPENBAO ISSUER CORE ACL PASS: 11 denied operations; separate key and token'
+CORE_JAVA_MARKER = 'ISSUER CORE LIVE JAVA PASS: isolated key; canonical test envelope verified; no released PERMIT'
+CORE_LIVE_MARKER = 'OPENBAO ISSUER CORE LIVE PASS: actual issuer; verified envelope only; simulated reservation; no released PERMIT'
 OFFLINE_MARKER = 'PERMIT BOUNDARY OFFLINE PASS: 19 checks; no PERMIT'
 JAVA_MARKER = 'PERMIT BOUNDARY LIVE JAVA PASS: dedicated lab key; strict bundle; no PERMIT'
 LIVE_MARKER = 'OPENBAO PERMIT BOUNDARY LIVE PASS: pinned image; scoped one-use token; ACL denied; no PERMIT'
@@ -112,6 +119,56 @@ def compile_tests(classes):
                     *map(str, sources)], check=True, timeout=120, env=java_env())
 
 
+def compile_issuer(classes, build):
+    # No projection or stub in acceptance. Compile the actual reviewed Java sources with the
+    # existing Backend Maven wrapper in a disposable tree; never start the application.
+    backend = REPO / 'backend'
+    build.mkdir()
+    for relative in ('pom.xml', 'mvnw', '.mvn/wrapper/maven-wrapper.properties'):
+        target = build / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(backend / relative, target)
+    shutil.copytree(backend / 'src/main/java', build / 'src/main/java')
+    deps = build / 'dependencies.txt'
+    env = java_env()
+    if 'HOME' in os.environ:
+        env['HOME'] = os.environ['HOME']
+    result = subprocess.run(['bash', 'mvnw', '--batch-mode', '--no-transfer-progress', 'compile',
+                             'org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath',
+                             '-DincludeScope=runtime', '-Dmdep.outputFile=' + str(deps)], cwd=build,
+                            capture_output=True, text=True, timeout=600, env=env)
+    require(result.returncode == 0 and deps.is_file(), 'Disposable Backend Maven compile failed; check Maven dependency access')
+    dependency_path = deps.read_text(encoding='utf-8').strip()
+    require(bool(dependency_path) and all(Path(p).is_file() for p in dependency_path.split(os.pathsep)),
+            'Missing compiled dependency classpath')
+    source = build / 'target/classes/ru/safeai/gateway/erasure'
+    target = classes / 'ru/safeai/gateway/erasure'
+    # Only the actual core and required Spring-associated record containers, not the application JAR.
+    names = ('ChatExecutionPermitIssuer', 'ChatExecutionIndependentEvidence', 'ChatExecutionSourceEvidence',
+             'ChatExecutionAuthorityAttestor', 'ChatExecutionAssessment', 'ChatExecutionInventoryReader')
+    for name in names:
+        require((source / (name + '.class')).is_file(), 'Missing compiled issuer contract: ' + name)
+        for path in source.glob(name + '*.class'):
+            if path.name == name + '.class' or path.name.startswith(name + '$'):
+                shutil.copy2(path, target / path.name)
+    cp = os.pathsep.join((str(classes), dependency_path))
+    compile_path = os.pathsep.join((str(classes), str(build / 'target/classes'), dependency_path))
+    root = HERE / 'lab/issuer-core'
+    subprocess.run(['javac', '--release', '21', '-Xlint:all', '-Werror', '-proc:none', '-cp', compile_path, '-d', str(classes),
+                    str(root / 'ru/safeai/attestation/LabIssuerCoreTransit.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabPermitIssuerCoreProbe.java')],
+                   check=True, timeout=120, env=java_env())
+    return cp
+
+
+def issuer_java(classpath, args, marker, token=None):
+    result = subprocess.run(['java', '-Dsun.net.http.retryPost=false', '-cp', classpath, 'ru.safeai.gateway.erasure.LabPermitIssuerCoreProbe', *args],
+                            input=token or '', text=True, capture_output=True, env=java_env(), timeout=25)
+    require(result.returncode == 0, 'Issuer core JVM failed (no signature, envelope or token printed)')
+    require(result.stdout.splitlines().count(marker) == 1 and not result.stderr, 'Invalid issuer core report')
+    print(result.stdout, end='')
+
+
 def java(classes, args, marker, token=None):
     # No inherited DB/KMS credentials, Java options or root token. Scoped token via stdin only.
     env = java_env()
@@ -138,16 +195,17 @@ def create_key(port, root, name):
     return pin
 
 
-def scoped_token(port, root, uses):
+def scoped_token(port, root, uses, policy=POLICY):
+    require(policy in (POLICY, CORE_POLICY), 'Unknown disposable policy')
     auth = request(port, '/v1/auth/token/create', root, {
-        'policies': [POLICY], 'no_default_policy': True, 'ttl': '2m', 'explicit_max_ttl': '2m',
+        'policies': [policy], 'no_default_policy': True, 'ttl': '2m', 'explicit_max_ttl': '2m',
         'renewable': False, 'num_uses': uses, 'type': 'service',
     })['auth']
     token = auth['client_token']
-    require(token != root and set(auth['policies']) == {POLICY} and auth['renewable'] is False
+    require(token != root and set(auth['policies']) == {policy} and auth['renewable'] is False
             and 0 < auth['lease_duration'] <= 120, 'Unsafe scoped token')
     info = request(port, '/v1/auth/token/lookup', root, {'token': token})['data']
-    require(info['num_uses'] == uses and set(info['policies']) == {POLICY}, 'Unexpected token use count or policy')
+    require(info['num_uses'] == uses and set(info['policies']) == {policy}, 'Unexpected token use count or policy')
     return token
 
 
@@ -175,7 +233,28 @@ def assert_acl(port, root):
         request(port, '/v1/auth/token/revoke', root, {'token': token}, expected=204)
 
 
-def live(classes):
+def assert_core_acl(port, root):
+    message = {'input': base64.b64encode(b'SAFEAI_LAB_ISSUER_ACL_DENIAL').decode('ascii'), 'key_version': '1'}
+    token = scoped_token(port, root, 0, CORE_POLICY)
+    try:
+        for peer in (*PEERS, KEY):
+            request(port, '/v1/transit/sign/' + peer, token, message, expected=403)
+        request(port, '/v1/transit/export/signing-key/' + CORE_KEY, token, expected=403, method='GET')
+        request(port, '/v1/transit/keys/' + CORE_KEY + '/rotate', token, {}, expected=403)
+        request(port, '/v1/transit/sign/' + CORE_KEY, token, {**message, 'key_version': '2'}, expected=403)
+        request(port, '/v1/transit/sign/' + CORE_KEY, token, {**message, 'prehashed': True}, expected=403)
+        request(port, '/v1/auth/token/create', token, {}, expected=403)
+    finally:
+        request(port, '/v1/auth/token/revoke', root, {'token': token}, expected=204)
+    boundary = scoped_token(port, root, 0)
+    try:
+        request(port, '/v1/transit/sign/' + CORE_KEY, boundary, message, expected=403)
+    finally:
+        request(port, '/v1/auth/token/revoke', root, {'token': boundary}, expected=204)
+    print(CORE_ACL_MARKER)
+
+
+def live(classes, core_classpath):
     # Never use a remote Docker context or an existing Bao service.
     require(not os.environ.get('DOCKER_HOST') and not os.environ.get('DOCKER_CONTEXT'), 'Use the local Docker context')
     context = json.loads(docker('context', 'inspect').stdout)
@@ -207,7 +286,7 @@ def live(classes):
                     raise RuntimeError('Disposable OpenBao did not become ready') from None
                 time.sleep(0.25)
         request(port, '/v1/sys/mounts/transit', root, {'type': 'transit'}, expected=204)
-        pins = {key: create_key(port, root, key) for key in (*PEERS, KEY)}
+        pins = {key: create_key(port, root, key) for key in (*PEERS, KEY, CORE_KEY)}
         require(len(set(pins.values())) == len(pins), 'Keys must be distinct')
         request(port, '/v1/sys/policies/acl/' + POLICY, root, {'policy': POLICY_TEXT}, expected=204)
         assert_acl(port, root)
@@ -216,12 +295,20 @@ def live(classes):
         # The KMS, not just Java, must deny a second use of the one-shot credential.
         request(port, '/v1/transit/sign/' + KEY, token,
                 {'input': base64.b64encode(b'SAFEAI_LAB_REPLAY_DENIAL').decode('ascii'), 'key_version': '1'}, expected=403)
+        request(port, '/v1/sys/policies/acl/' + CORE_POLICY, root,
+                {'policy': POLICY_TEXT.replace(KEY, CORE_KEY)}, expected=204)
+        assert_core_acl(port, root)
+        core_token = scoped_token(port, root, 1, CORE_POLICY)
+        issuer_java(core_classpath, ['live', str(port), pins[CORE_KEY]], CORE_JAVA_MARKER, core_token)
+        request(port, '/v1/transit/sign/' + CORE_KEY, core_token,
+                {'input': base64.b64encode(b'SAFEAI_LAB_CORE_REPLAY_DENIAL').decode('ascii'), 'key_version': '1'}, expected=403)
     finally:
         # Random unique names; no production volume or existing lab network is touched.
         docker('rm', '-f', name, required=False)
         require(docker('container', 'inspect', name, required=False).returncode != 0, 'Disposable container remains')
         docker('network', 'rm', network)
     print(LIVE_MARKER)
+    print(CORE_LIVE_MARKER)
 
 
 def main():
@@ -231,11 +318,14 @@ def main():
     mode.add_argument('--live', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='safeai-permit-boundary-') as tmp:
-        classes = Path(tmp)
+        classes = Path(tmp) / 'classes'
+        classes.mkdir()
         compile_tests(classes)
         java(classes, ['offline'], OFFLINE_MARKER)
+        core_classpath = compile_issuer(classes, Path(tmp) / 'backend-build')
+        issuer_java(core_classpath, ['offline'], CORE_OFFLINE_MARKER)
         if args.live:
-            live(classes)
+            live(classes, core_classpath)
 
 
 if __name__ == '__main__':

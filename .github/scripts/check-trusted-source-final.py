@@ -11,7 +11,7 @@ import sys
 
 MANIFEST = '.github/trusted-source-v3-lab.sha256.json'
 DIRECTORIES = (
-    'attestation-service/src', 'attestation-service/sql',
+    'attestation-service/src', 'attestation-service/sql', 'attestation-service/lab/issuer-core',
     'backend/src/main/resources/db/migration', 'backend/src/main/resources/db/acl',
     'backend/src/main/java/ru/safeai/gateway/erasure',
     'backend/src/test/java/ru/safeai/gateway/erasure',
@@ -21,7 +21,7 @@ FILES = (
     'attestation-service/Dockerfile', 'attestation-service/Dockerfile.dockerignore',
     'attestation-service/verify_package.py', 'attestation-service/test_inventory_v111_e2e.py',
     'attestation-service/test_postgres.py', 'attestation-service/lab_migrations.py',
-    'attestation-service/test_permit_openbao.py',
+    'attestation-service/test_permit_openbao.py', 'backend/mvnw', 'backend/.mvn/wrapper/maven-wrapper.properties',
     'attestation-service/stepup_live_lab.py', 'backend/pom.xml',
     'backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java',
     'backend/src/test/java/ru/safeai/gateway/common/db/ChatExecutionV106MigrationIT.java',
@@ -117,9 +117,13 @@ def commands(scope: str, java_log: Path | None, psql_log: Path | None,
 
 PERMIT_MARKERS = (
     'PERMIT BOUNDARY OFFLINE PASS: 19 checks; no PERMIT',
+    'ISSUER CORE OFFLINE PASS: 18 checks; actual core; simulated sources and journal; no released PERMIT',
     'OPENBAO ACL PASS: 17 denied operations; no key export, rotation, cross-purpose sign or token creation',
     'PERMIT BOUNDARY LIVE JAVA PASS: dedicated lab key; strict bundle; no PERMIT',
+    'OPENBAO ISSUER CORE ACL PASS: 11 denied operations; separate key and token',
+    'ISSUER CORE LIVE JAVA PASS: isolated key; canonical test envelope verified; no released PERMIT',
     'OPENBAO PERMIT BOUNDARY LIVE PASS: pinned image; scoped one-use token; ACL denied; no PERMIT',
+    'OPENBAO ISSUER CORE LIVE PASS: actual issuer; verified envelope only; simulated reservation; no released PERMIT',
 )
 
 

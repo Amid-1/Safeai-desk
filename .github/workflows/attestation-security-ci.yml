@@ -33,7 +33,9 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: attestation-service/pom.xml
+          cache-dependency-path: |
+            attestation-service/pom.xml
+            backend/pom.xml
       - name: Проверка опубликованной истории миграций
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -72,7 +74,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           bash attestation-service/maven.sh clean verify | tee "$RUNNER_TEMP/attestation-maven.log"
-      - name: Disposable OpenBao independent permit boundary (lab only)
+      - name: Disposable OpenBao boundary and actual issuer core (lab only)
         shell: bash
         run: |
           set -Eeuo pipefail

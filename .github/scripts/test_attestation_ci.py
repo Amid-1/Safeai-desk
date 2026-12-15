@@ -956,6 +956,18 @@ class TrustedSourceFinalTests(unittest.TestCase):
             log.write_text('\n'.join(markers) + '\n')
             with self.assertRaises(ValueError): final.verify_permit_log(log)
 
+    def test_permit_3a_report_is_not_accepted(self):
+        log = self.repo / 'permit.log'
+        log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if 'ISSUER CORE' not in m) + '\n')
+        with self.assertRaises(ValueError): final.verify_permit_log(log)
+
+    def test_every_issuer_core_marker_required(self):
+        log = self.repo / 'permit.log'
+        for marker in final.PERMIT_MARKERS:
+            if 'ISSUER CORE' in marker:
+                log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
+                with self.assertRaises(ValueError): final.verify_permit_log(log)
+
     def test_full_requires_all_logs(self):
         for scope in ('attestation', 'full'):
             with self.assertRaises(ValueError): final.commands(scope, None, None, None)
