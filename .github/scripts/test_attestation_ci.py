@@ -1,6 +1,7 @@
 # SafeAI-Desk/.github/scripts/test_attestation_ci.py
 """Negative tests for independent report and migration gates."""
 import importlib.util
+import json
 import re
 import subprocess
 import tempfile
@@ -18,6 +19,7 @@ def load(name, filename):
 
 reports = load('attestation_reports', 'check-attestation-reports.py')
 flyway = load('attestation_migrations', 'check-flyway-migrations.py')
+final = load('trusted_source_final', 'check-trusted-source-final.py')
 
 
 class ReportTests(unittest.TestCase):
@@ -89,6 +91,17 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.cov_check(), {kind: (covered + reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind], total + 200)
                                            for kind, (covered, total) in reports.BASELINE.items()})
         reports.check_logs(self.java, self.psql, self.maven)
+
+    def test_duplicate_attestation_system_out_denied(self):
+        ET.SubElement(self.junit.find('testcase'), 'system-out').text = 'extra'
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_misplaced_attestation_marker_denied(self):
+        output = self.junit.find('testcase/system-out')
+        output.text += '\n' + reports.JAVA['cryptographicEvidenceV3'][0]
+        with self.assertRaises(ValueError):
+            self.junit_check()
 
     def test_missing_surefire(self):
         with self.assertRaises(ValueError):
@@ -876,6 +889,67 @@ class MigrationTests(unittest.TestCase):
         (self.directory / 'V5__link.sql').symlink_to(self.directory / 'V1__identity_binding.sql')
         with self.assertRaises(ValueError):
             self.check()
+
+
+class TrustedSourceFinalTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.directory = self.repo / 'src'
+        self.directory.mkdir()
+        self.source = self.directory / 'Contract.java'
+        self.source.write_text('reviewed')
+        self.manifest = self.repo / final.MANIFEST
+        self.manifest.parent.mkdir(parents=True)
+        self.manifest.write_text(json.dumps({'schema': 1, 'scope': 'LAB_ONLY_NO_PERMIT',
+            'files': final.source_hashes(self.repo, ('src',), ())}))
+
+    def verify(self):
+        return final.verify_sources(self.repo, ('src',), ())
+
+    def test_reviewed_sources_accepted(self):
+        self.assertEqual(self.verify(), 1)
+
+    def test_modified_reviewed_source_denied(self):
+        self.source.write_text('mutant')
+        with self.assertRaises(ValueError): self.verify()
+
+    def test_missing_reviewed_source_denied(self):
+        self.source.unlink()
+        with self.assertRaises(ValueError): self.verify()
+
+    def test_extra_source_denied(self):
+        (self.directory / 'Bypass.java').write_text('extra')
+        with self.assertRaises(ValueError): self.verify()
+
+    def test_symlink_denied_even_with_matching_bytes(self):
+        self.source.unlink()
+        other = self.repo / 'other'
+        other.write_text('reviewed')
+        self.source.symlink_to(other)
+        with self.assertRaises(ValueError): self.verify()
+
+    def test_duplicate_manifest_key_denied(self):
+        self.manifest.write_text(self.manifest.read_text().replace('"schema": 1', '"schema": 1, "schema": 1'))
+        with self.assertRaises(ValueError): self.verify()
+
+    def test_production_scope_denied(self):
+        self.manifest.write_text(self.manifest.read_text().replace('LAB_ONLY_NO_PERMIT', 'PRODUCTION'))
+        with self.assertRaises(ValueError): self.verify()
+
+    def test_full_requires_all_logs(self):
+        for scope in ('attestation', 'full'):
+            with self.assertRaises(ValueError): final.commands(scope, None, None, None)
+
+    def test_full_includes_both_gates(self):
+        logs = (Path('java.log'), Path('psql.log'), Path('maven.log'))
+        backend = final.commands('backend', None, None, None)
+        attestation = final.commands('attestation', *logs)
+        self.assertIn('--full', backend[0])
+        self.assertEqual(final.commands('full', *logs), backend + attestation)
+        self.assertEqual(len(backend), 4)
+        self.assertEqual(len(attestation), 2)
 
 
 if __name__ == '__main__':

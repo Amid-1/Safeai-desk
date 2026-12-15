@@ -4,6 +4,7 @@ import ru.safeai.attestation.LabCryptographicEvidenceV3.Bundle;
 import ru.safeai.attestation.LabCryptographicEvidenceV3.Proof;
 import ru.safeai.attestation.LabCryptographicEvidenceV3.Signer;
 import ru.safeai.attestation.LabCryptographicEvidenceV3.Statement;
+import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier;
 import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier.Purpose;
 import ru.safeai.gateway.erasure.ChatExecutionTrustStore;
 import ru.safeai.gateway.erasure.ChatExecutionTrustStore.ExternalPin;
@@ -11,6 +12,8 @@ import ru.safeai.gateway.erasure.ChatExecutionTrustStore.KeyEntry;
 import ru.safeai.gateway.erasure.ChatExecutionTrustStore.Snapshot;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -260,6 +263,71 @@ final class LabCryptographicEvidenceV3Test {
         }
     }
 
+    /** Independent test-only encoder of the existing Backend envelope contract. */
+    private static byte[] backendBytes(ChatExecutionPermitVerifier.Envelope e, Purpose purpose,
+                                       String keyId, UUID nonce) throws IOException {
+        var b = e.binding();
+        var buffer = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(buffer)) {
+            for (String value : List.of("SAFEAI_CHAT_EXECUTION_PERMIT_CANDIDATE_V1", "CHAT",
+                "REDACT_CONTENT", "FULL_CHAT_CONTENT", purpose.name(), keyId)) out.writeUTF(value);
+            out.writeLong(nonce.getMostSignificantBits()); out.writeLong(nonce.getLeastSignificantBits());
+            for (Instant time : List.of(e.issuedAt(), e.expiresAt())) {
+                out.writeLong(time.getEpochSecond()); out.writeInt(time.getNano());
+            }
+            out.writeLong(e.permitId().getMostSignificantBits()); out.writeLong(e.permitId().getLeastSignificantBits());
+            for (Instant time : List.of(e.issuedAt(), e.expiresAt())) {
+                out.writeLong(time.getEpochSecond()); out.writeInt(time.getNano());
+            }
+            for (UUID id : List.of(b.requestId(), b.organizationId(), b.ownerId(), b.chatId(),
+                b.reviewerId(), b.executionApproverId(), b.identityProofRef(), b.manifestRef(), b.decisionRef())) {
+                out.writeLong(id.getMostSignificantBits()); out.writeLong(id.getLeastSignificantBits());
+            }
+            for (long version : new long[]{b.caseVersion(), b.resourceVersion(), b.reviewVersion(),
+                b.ownerTokenVersion(), b.reviewerTokenVersion(), b.approverTokenVersion(),
+                b.organizationAuthVersion(), b.policyVersion(), b.authorityEpoch(), b.allHoldsEpoch()}) {
+                out.writeLong(version);
+            }
+            out.writeUTF(b.intakeDigest()); out.writeUTF(b.manifestDigest());
+        }
+        return buffer.toByteArray();
+    }
+
+    /** Test the real Backend verifier, with positive control and unchanged keys/windows. */
+    private static void backendDomainBoundary(Fixture f, LabSourceEvidenceV3.Prepared p, Bundle bundle) throws Exception {
+        var envelope = new ChatExecutionPermitVerifier.Envelope(p.intent().permitId(), p.intent().state().binding(),
+            bundle.proofs().getFirst().statement().issuedAt(), bundle.proofs().getFirst().statement().expiresAt());
+        var keys = f.snapshot.keys().stream().map(k -> new ChatExecutionPermitVerifier.TrustedKey(k.purpose(),
+            k.keyId(), f.keys.get(k.purpose()).getPublic(), k.validFrom(), k.validUntil(), k.revoked())).toList();
+        var verifier = new ChatExecutionPermitVerifier(keys, f.clock);
+        var genuine = new ArrayList<ChatExecutionPermitVerifier.Proof>();
+        for (var purpose : Purpose.values()) {
+            String keyId = f.snapshot.keys().stream().filter(k -> k.purpose() == purpose).findFirst().orElseThrow().keyId();
+            UUID nonce = UUID.randomUUID();
+            genuine.add(new ChatExecutionPermitVerifier.Proof(purpose, keyId, nonce, envelope.issuedAt(),
+                envelope.expiresAt(), sign(f.keys.get(purpose), backendBytes(envelope, purpose, keyId, nonce))));
+        }
+        check("Backend domain positive control (envelope only)", verifier.verify(envelope, genuine, envelope.binding())
+            == ChatExecutionPermitVerifier.Result.VERIFIED_ENVELOPE_ONLY);
+        var all = new ArrayList<>(genuine);
+        for (int i = 0; i < ROLES.size(); i++) {
+            var original = genuine.get(i);
+            var transplant = new ChatExecutionPermitVerifier.Proof(original.purpose(), original.keyId(), original.nonce(),
+                original.issuedAt(), original.expiresAt(), bundle.proofs().get(i).signatureHex());
+            var one = new ArrayList<>(genuine);
+            one.set(i, transplant);
+            all.set(i, transplant);
+            check("Backend rejects transplanted lab signature " + original.purpose(),
+                verifier.verify(envelope, one, envelope.binding()) == ChatExecutionPermitVerifier.Result.DENIED);
+            check("lab rejects transplanted Backend signature " + original.purpose(),
+                !f.verify(p, replace(bundle, i, new Proof(bundle.proofs().get(i).statement(), original.signature()))));
+        }
+        check("Backend rejects all lab signatures even with genuine test PERMIT signature",
+            verifier.verify(envelope, all, envelope.binding()) == ChatExecutionPermitVerifier.Result.DENIED);
+        check("Backend rejects missing PERMIT", verifier.verify(envelope, genuine.subList(0, 3), envelope.binding())
+            == ChatExecutionPermitVerifier.Result.DENIED);
+    }
+
     static int runChecks() throws Exception {
         checks = 0;
         var f = new Fixture();
@@ -409,6 +477,7 @@ final class LabCryptographicEvidenceV3Test {
         check("cross-bundle splice denied despite valid component signature",!f.verify(p,replace(bundle,1,laterBundle.proofs().get(1))));
         f.clock.now=NOW;
         check("future signed window denied",!f.verify(p,laterBundle));
+        backendDomainBoundary(f, p, bundle);
         externalRoundtrip();
         System.out.println("CRYPTOGRAPHIC EVIDENCE V3 JAVA PASS: "+checks+" checks; real Ed25519; strict lab commitments; no PERMIT");
         return checks;

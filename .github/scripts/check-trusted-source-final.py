@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Final *laboratory* gate. Reviewed bytes and report checks, not authorization."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+MANIFEST = '.github/trusted-source-v3-lab.sha256.json'
+DIRECTORIES = (
+    'attestation-service/src', 'attestation-service/sql',
+    'backend/src/main/resources/db/migration', 'backend/src/main/resources/db/acl',
+    'backend/src/main/java/ru/safeai/gateway/erasure',
+    'backend/src/test/java/ru/safeai/gateway/erasure',
+)
+FILES = (
+    'attestation-service/run.sh', 'attestation-service/maven.sh', 'attestation-service/pom.xml',
+    'attestation-service/Dockerfile', 'attestation-service/Dockerfile.dockerignore',
+    'attestation-service/verify_package.py', 'attestation-service/test_inventory_v111_e2e.py',
+    'attestation-service/test_postgres.py', 'attestation-service/lab_migrations.py',
+    'attestation-service/stepup_live_lab.py', 'backend/pom.xml',
+    'backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java',
+    'backend/src/test/java/ru/safeai/gateway/common/db/ChatExecutionV106MigrationIT.java',
+    '.github/scripts/check-attestation-reports.py', '.github/scripts/check-v111-inventory-reports.py',
+    '.github/scripts/check-v110-authority-reports.py', '.github/scripts/check-maven-reports.py',
+    '.github/scripts/check-backend-test-discovery.py', '.github/scripts/check-backend-coverage.py',
+    '.github/scripts/check-flyway-migrations.py', '.github/scripts/test_attestation_ci.py',
+    '.github/scripts/check-trusted-source-final.py', '.github/workflows/backend-ci.yml',
+    '.github/workflows/attestation-security-ci.yml',
+)
+
+
+def require(ok: bool, message: str) -> None:
+    if not ok:
+        raise ValueError(message)
+
+
+def safe_path(repo: Path, relative: str) -> Path:
+    parts = Path(relative).parts
+    require(bool(parts) and not Path(relative).is_absolute() and '..' not in parts,
+            'Invalid reviewed path: ' + relative)
+    path = repo
+    for part in parts:
+        path = path / part
+        require(not path.is_symlink(), 'Symlink in reviewed path: ' + relative)
+    return path
+
+
+def source_hashes(repo: Path, directories=DIRECTORIES, files=FILES) -> dict[str, str]:
+    paths = set(files)
+    for relative in directories:
+        directory = safe_path(repo, relative)
+        require(directory.is_dir(), 'Missing reviewed directory: ' + relative)
+        entries = list(directory.rglob('*'))
+        require(bool(entries), 'Empty reviewed directory: ' + relative)
+        for path in entries:
+            name = path.relative_to(repo).as_posix()
+            safe_path(repo, name)
+            if not path.is_dir():
+                paths.add(name)
+    result = {}
+    for relative in sorted(paths):
+        path = safe_path(repo, relative)
+        require(path.is_file(), 'Missing or nonregular reviewed file: ' + relative)
+        result[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def verify_sources(repo: Path, directories=DIRECTORIES, files=FILES) -> int:
+    expected = json.loads(safe_path(repo, MANIFEST).read_text(encoding='utf-8'),
+                          object_pairs_hook=unique_object)
+    actual = source_hashes(repo, directories, files)
+    require(isinstance(expected, dict) and expected.get('schema') == 1
+            and expected.get('scope') == 'LAB_ONLY_NO_PERMIT'
+            and set(expected) == {'schema', 'scope', 'files'}, 'Invalid reviewed manifest')
+    reviewed = expected['files']
+    require(isinstance(reviewed, dict) and bool(reviewed), 'Missing reviewed files')
+    require(set(reviewed) == set(actual),
+            'Reviewed file inventory differs: ' + str(sorted(set(reviewed) ^ set(actual))))
+    require(reviewed == actual,
+            'Reviewed bytes differ: ' + str([p for p in actual if reviewed[p] != actual[p]]))
+    return len(actual)
+
+
+def unique_object(items):
+    result = {}
+    for key, value in items:
+        require(key not in result, 'Duplicate reviewed manifest key: ' + key)
+        result[key] = value
+    return result
+
+
+def commands(scope: str, java_log: Path | None, psql_log: Path | None,
+             maven_log: Path | None) -> list[list[str]]:
+    require(scope in ('backend', 'attestation', 'full'), 'Invalid gate scope')
+    result = []
+    if scope in ('backend', 'full'):
+        result.extend([
+            ['.github/scripts/check-v111-inventory-reports.py', 'backend/target/surefire-reports', '--full'],
+            ['.github/scripts/check-maven-reports.py', 'standard'],
+            ['.github/scripts/check-backend-test-discovery.py'],
+            ['.github/scripts/check-backend-coverage.py', '--check'],
+        ])
+    if scope in ('attestation', 'full'):
+        require(all(p is not None for p in (java_log, psql_log, maven_log)), 'All three Attestation logs are required')
+        result.extend([
+            ['.github/scripts/check-attestation-reports.py', '--java-log', str(java_log.resolve()),
+             '--psql-log', str(psql_log.resolve()), '--maven-log', str(maven_log.resolve())],
+            ['attestation-service/verify_package.py'],
+        ])
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo', type=Path, default=Path('.'))
+    parser.add_argument('--scope', choices=['backend', 'attestation', 'full'], required=True)
+    parser.add_argument('--java-log', type=Path)
+    parser.add_argument('--psql-log', type=Path)
+    parser.add_argument('--maven-log', type=Path)
+    args = parser.parse_args()
+    try:
+        repo = args.repo.resolve(strict=True)
+        checks = commands(args.scope, args.java_log, args.psql_log, args.maven_log)
+        count = verify_sources(repo)
+        for command in checks:
+            subprocess.run([sys.executable, *command], cwd=repo, check=True)
+        print(f'TRUSTED SOURCE FINAL {args.scope.upper()} LAB PASS: {count} reviewed files; no PERMIT; Production HOLD')
+        return 0
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f'TRUSTED SOURCE FINAL BLOCKED: {exc}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

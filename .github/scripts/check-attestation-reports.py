@@ -20,7 +20,7 @@ JAVA = {
     'inventoryVerification': ('INDEPENDENT INVENTORY JAVA PASS: 130 checks; simulated JDBC, V111 not provisioned', 130),
     'trustVerification': ('INDEPENDENT TRUST JAVA PASS: 79 checks; real Ed25519; external lab pin; no permit', 79),
     'trustedContextIntegration': ('TRUSTED CONTEXT JAVA PASS: 67 checks; real signed trust; simulated JDBC; no permit', 67),
-    'cryptographicEvidenceV3': ('CRYPTOGRAPHIC EVIDENCE V3 JAVA PASS: 132 checks; real Ed25519; strict lab commitments; no PERMIT', 132),
+    'cryptographicEvidenceV3': ('CRYPTOGRAPHIC EVIDENCE V3 JAVA PASS: 141 checks; real Ed25519; strict lab commitments; no PERMIT', 141),
     'securityHardening': ('ATTESTATION HARDENING JAVA PASS: 82 checks; offline only', 82),
 }
 SQL = {
@@ -88,7 +88,15 @@ def check_junit(reports: Path) -> None:
             need(not any(case.find(t) is not None for t in
                          ('skipped', 'failure', 'error', 'flakyFailure', 'flakyError',
                           'rerunFailure', 'rerunError')), f'Failed, skipped or flaky test: {name}')
+            need(len(case.findall('system-out')) == 1, f'Missing or duplicate system-out: {name}')
             output = case.findtext('system-out') or ''
+            for other, (expected, _) in JAVA.items():
+                if other != name:
+                    need(not any(line.startswith(expected.split(':', 1)[0] + ':') for line in lines(output)),
+                         f'Misplaced suite marker: {name} / {other}')
+            if name != 'sourceEvidenceV3':
+                need(not any(line.startswith(AUTHORITY_MARKER.split(':', 1)[0] + ':') for line in lines(output)),
+                     f'Misplaced Authority marker: {name}')
             marker(output, JAVA[name][0])
             if name == 'sourceEvidenceV3':
                 marker(output, AUTHORITY_MARKER)
@@ -213,12 +221,12 @@ def main() -> int:
         text = ('## Attestation Service — результаты CI\n\n'
                 '| Проверка | Результат |\n|---|---:|\n'
                 '| JUnit (без пропусков) | 10/10 |\n'
-                '| Java-сценарии (автономный runner) | 735 |\n'
+                '| Java-сценарии (автономный runner) | 744 |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
                 '| Inventory contract / simulated JDBC | 130/130 (included in Java total; V111 pending) |\n'
                 '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'
                 '| Trusted Context | 67/67 (real signatures, simulated JDBC; live V111 gate separate) |\n'
-                '| Cryptographic Evidence V3 | 132/132 (lab commitments; live V111 gate separate) |\n'
+                '| Cryptographic Evidence V3 | 141/141 (lab commitments; live V111 gate separate) |\n'
                 '| PostgreSQL / psql, без сети | 202 + 9 |\n'
                 '| PostgreSQL / Flyway (Maven verify) | 202 + 19 |\n'
                 '| V3 real JDBC, disposable DB | 12/12 |\n'

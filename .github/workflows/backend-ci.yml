@@ -89,6 +89,10 @@ jobs:
         working-directory: .
         run: python3 .github/scripts/check-backend-coverage.py --check
 
+      - name: Final Trusted Source Evidence V3 (laboratory Backend gate)
+        working-directory: .
+        run: python3 .github/scripts/check-trusted-source-final.py --scope backend
+
       - name: Диаграммы JaCoCo и статистика JUnit в GitHub Actions Summary
         working-directory: .
         run: python3 .github/scripts/quality-report.py --backend
