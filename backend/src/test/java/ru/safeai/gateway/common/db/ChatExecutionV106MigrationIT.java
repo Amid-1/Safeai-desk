@@ -37,6 +37,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -1240,18 +1241,11 @@ class ChatExecutionV106MigrationIT {
                     // Both real source functions reject stronger isolation levels; READ COMMITTED
                     // can keep a transaction open but must use a new snapshot on each statement.
                     for (var role : List.of(source, authority)) {
-                        for (int isolation : List.of(Connection.TRANSACTION_REPEATABLE_READ,
-                                Connection.TRANSACTION_SERIALIZABLE)) {
-                            role.setTransactionIsolation(isolation);
-                            role.setAutoCommit(false);
-                            try {
-                                denied(role, "23514", role == source ? rows : authorityCall);
-                            } finally {
-                                role.rollback();
-                                role.setAutoCommit(true);
-                                role.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
-                            }
-                        }
+                        String observationSql = role == source ? rows : authorityCall;
+                        role.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                        assertV111NonReadCommittedRejected(role, observationSql);
+                        role.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+                        assertV111NonReadCommittedRejected(role, observationSql);
                     }
                     source.setAutoCommit(false);
                     authority.setAutoCommit(false);
@@ -1397,6 +1391,17 @@ class ChatExecutionV106MigrationIT {
         System.out.println("V111 CONCURRENCY PASS: 5 parallel batches of 4 clients; policy, authority, hold, timeout, deadlock and inventory drift");
     }
 
+    private static void assertV111NonReadCommittedRejected(Connection role, String sql) throws SQLException {
+        role.setAutoCommit(false);
+        try {
+            denied(role, "23514", sql);
+        } finally {
+            role.rollback();
+            role.setAutoCommit(true);
+            role.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        }
+    }
+
     /** Synthetic comparison binding only: no signature, permit issuance or execution. */
     private static ChatExecutionPermitVerifier.Binding v111ObservationBinding(ChatExecutionAuthorityReader.Observation a) {
         var scope = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest.Scope(UUID.randomUUID(),
@@ -1482,7 +1487,7 @@ class ChatExecutionV106MigrationIT {
         }
     }
 
-    private static int v111DeadlockOutcome(Connection c, String sql) throws SQLException {
+    private static int v111DeadlockOutcome(Connection c, String sql) {
         try {
             execute(c, sql);
             return 0;
@@ -1749,6 +1754,11 @@ class ChatExecutionV106MigrationIT {
         }
         var authority = authorityReader.observe(REQUEST, ORG, LEGAL_B).orElseThrow();
         assertEquals(grant, authority.grantId());
+        // A database dump is not a trusted checkpoint. Keep the fixture checkpoint
+        // outside both restored databases and never use it to issue a real PERMIT.
+        String oldBackendCheckpoint = backendRestoreCheckpoint(owner);
+        backupBackend(pg, "old");
+        assertEquals(oldBackendCheckpoint, backendRestoreCheckpoint(owner));
         var fixture = Files.createTempDirectory("safeai-v111-e2e-");
         Process process = null;
         try {
@@ -1830,6 +1840,35 @@ class ChatExecutionV106MigrationIT {
                 assertTrue(report.contains("V111 TWO DB RECONCILIATION PASS: " + marker), report);
             }
             assertTrue(report.contains("V111 TWO DB ACCEPTANCE PASS: 4 cases; synthetic Trust and step-up events; no PERMIT"), report);
+            // The child has finished consuming; the hold has been committed. Revoke
+            // the grant as well, so an old restore would resurrect both capabilities.
+            execute(owner, grantEvent(grant, LEGAL_B, UUID.randomUUID(), "REVOKED"));
+            String latestBackendCheckpoint = backendRestoreCheckpoint(owner);
+            assertNotEquals(oldBackendCheckpoint, latestBackendCheckpoint);
+            backupBackend(pg, "latest");
+            assertEquals(latestBackendCheckpoint, backendRestoreCheckpoint(owner));
+            String restoredOld = restoreBackend(pg, root, "old", oldBackendCheckpoint,
+                authorityPassword, inventoryPassword, true);
+            String restoredLatest = restoreBackend(pg, root, "latest", latestBackendCheckpoint,
+                authorityPassword, inventoryPassword, false);
+            verifyCorruptedBackendBackup(pg, root);
+            assertEquals(latestBackendCheckpoint, backendRestoreCheckpoint(owner), "Source database must be unchanged by restores");
+            var checkpoint = java.util.regex.Pattern.compile(
+                "(?m)^V111 RESTORE ATTESTATION CHECKPOINT: expected=([0-9a-f]{64}) old=([0-9a-f]{64}) latest=([0-9a-f]{64})$").matcher(report);
+            assertTrue(checkpoint.find(), "Missing verified Attestation restore checkpoints");
+            String expectedAttestation = checkpoint.group(1), oldAttestation = checkpoint.group(2), latestAttestation = checkpoint.group(3);
+            assertFalse(checkpoint.find(), "Duplicate Attestation restore checkpoints");
+            assertNotEquals(oldAttestation, latestAttestation);
+            assertEquals(expectedAttestation, latestAttestation);
+            assertTrue(restoreCheckpointMatches(latestBackendCheckpoint, expectedAttestation, restoredLatest, latestAttestation));
+            assertFalse(restoreCheckpointMatches(latestBackendCheckpoint, expectedAttestation, restoredOld, latestAttestation));
+            assertFalse(restoreCheckpointMatches(latestBackendCheckpoint, expectedAttestation, restoredLatest, oldAttestation));
+            assertFalse(restoreCheckpointMatches(latestBackendCheckpoint, expectedAttestation, restoredOld, oldAttestation));
+            assertFalse(restoreCheckpointMatches(latestBackendCheckpoint, expectedAttestation, null, latestAttestation));
+            assertFalse(restoreCheckpointMatches(latestBackendCheckpoint, expectedAttestation, restoredLatest, null));
+            System.out.println("V111 RESTORE BACKEND PASS: old and latest dumps; exact history and evidence; source ACL; revoked grant and hold");
+            System.out.println("V111 RESTORE CORRUPTION PASS: truncated Backend archive rejected; no restored history");
+            System.out.println("V111 RESTORE PAIR PASS: latest pair matches external lab checkpoint; three stale combinations and missing evidence blocked");
             System.out.print(report);
         } finally {
             if (process != null && process.isAlive()) {
@@ -1842,6 +1881,123 @@ class ChatExecutionV106MigrationIT {
                 for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
         }
+    }
+
+    /** Exact fixture evidence, not a general database checksum or a production trust anchor. */
+    private static String backendRestoreCheckpoint(Connection c) throws SQLException {
+        execute(c, "SET TIME ZONE 'UTC'");
+        return text(c, "SELECT encode(sha256(convert_to(jsonb_build_array(" +
+            Stream.of("flyway_schema_history", "erasure_execution_epochs_v106", "erasure_scoped_epochs_v107",
+                "erasure_execution_grant_events_v109", "erasure_role_catalog_epoch_v110",
+                "chat_retention_holds_v86", "erasure_review_holds_v105", "erasure_requests_v103",
+                "erasure_reviews_v105", "erasure_review_events_v105", "chat_sessions", "chat_messages",
+                "erasure_execution_permits_v106", "erasure_execution_identifiers_v106", "chat_erasure_operations_v86")
+                .map(table -> "(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb) FROM public."
+                    + table + " t)").collect(java.util.stream.Collectors.joining(",")) + ")::text,'UTF8')),'hex')");
+    }
+
+    private static void backupBackend(PostgreSQLContainer pg, String generation) throws Exception {
+        assertTrue(List.of("old", "latest").contains(generation));
+        var result = pg.execInContainer("timeout", "90s", "sh", "-c", "umask 077; exec \"$@\"", "dump",
+            "pg_dump", "--no-password", "--format=custom", "--lock-wait-timeout=5s", "-U", pg.getUsername(),
+            "-d", DB, "-f", "/tmp/safeai-v111-" + generation + ".dump");
+        assertEquals(0, result.getExitCode(), "Disposable Backend pg_dump failed: " + result.getStderr());
+    }
+
+    private static String restoreBackend(PostgreSQLContainer pg, Connection root, String generation,
+            String expected, String authorityPassword, String inventoryPassword, boolean stale) throws Exception {
+        assertTrue(List.of("old", "latest").contains(generation));
+        assertEquals(DB, text(root, "SELECT current_database()"));
+        String target = "safeai_v111_restore_" + generation;
+        String url = pg.getJdbcUrl().replace("/" + DB, "/" + target);
+        assertNotEquals(pg.getJdbcUrl(), url);
+        execute(root, "CREATE DATABASE " + target + " TEMPLATE template0");
+        try {
+            // No PUBLIC access to a restored copy. Global roles are already present
+            // in this disposable cluster; pg_dump does not recreate them.
+            execute(root, "REVOKE ALL ON DATABASE " + target + " FROM PUBLIC");
+            var result = pg.execInContainer("timeout", "90s", "pg_restore", "--no-password", "--exit-on-error",
+                "--single-transaction", "-U", pg.getUsername(), "-d", target, "/tmp/safeai-v111-" + generation + ".dump");
+            assertEquals(0, result.getExitCode(), "Disposable Backend pg_restore failed: " + result.getStderr());
+            execute(root, "GRANT CONNECT,TEMPORARY ON DATABASE " + target + " TO safeai_migrator");
+            execute(root, "GRANT CONNECT ON DATABASE " + target + " TO safeai_app,safeai_erasure_authority_source,safeai_erasure_inventory_source");
+            try (var restored = connect(url, MIGRATOR)) {
+                assertEquals(target, text(restored, "SELECT current_database()"));
+                assertEquals(111L, number(restored, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(24237440L, number(restored, "SELECT checksum FROM public.flyway_schema_history WHERE version='111'"));
+                assertEquals(expected, backendRestoreCheckpoint(restored));
+                assertEquals(stale ? "GRANTED" : "REVOKED", text(restored,
+                    "SELECT event_type FROM public.erasure_execution_grant_events_v109 ORDER BY revision DESC LIMIT 1"));
+                assertEquals(stale ? 0L : 1L, number(restored, "SELECT count(*) FROM public.chat_retention_holds_v86 WHERE released_at IS NULL"));
+            }
+            var restoredAuthority = new ChatExecutionAuthorityReader(new DriverManagerDataSource(url,
+                "safeai_erasure_authority_source", authorityPassword));
+            String call = "SELECT count(*) FROM public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(ORG) + ")";
+            try (var inventory = DriverManager.getConnection(url, "safeai_erasure_inventory_source", inventoryPassword);
+                 var authority = DriverManager.getConnection(url, "safeai_erasure_authority_source", authorityPassword);
+                 var app = connect(url, APP)) {
+                execute(inventory, "SET statement_timeout='5s'");
+                execute(authority, "SET statement_timeout='5s'");
+                for (var source : List.of(inventory, authority)) {
+                    denied(source, "42501", "SELECT * FROM public.chat_messages");
+                    denied(source, "42501", "CREATE TEMP TABLE forbidden(id int)");
+                    denied(source, "42501", "SET ROLE safeai_migrator");
+                }
+                denied(authority, "42501", call);
+                denied(app, "42501", call);
+                denied(inventory, "42501", "SELECT * FROM public.observe_execution_authority_v109(" + lit(REQUEST) + "," + lit(ORG) + "," + lit(LEGAL_B) + ")");
+                assertEquals(stale, restoredAuthority.observe(REQUEST, ORG, LEGAL_B).isPresent());
+                assertEquals(stale ? 1L : 0L, number(inventory, call));
+                // A restored catalog must still detect a newly introduced direct grant.
+                try (var restored = connect(url, MIGRATOR)) {
+                    execute(restored, "GRANT SELECT(content) ON public.chat_messages TO safeai_erasure_inventory_source");
+                    try {
+                        denied(inventory, "42501", call);
+                    } finally {
+                        execute(restored, "REVOKE SELECT(content) ON public.chat_messages FROM safeai_erasure_inventory_source");
+                    }
+                }
+                assertEquals(stale ? 1L : 0L, number(inventory, call));
+            }
+            // Real Flyway and reviewed Runtime ACL must also accept the restored catalog.
+            // This proves integrity alone cannot distinguish the older valid snapshot.
+            migrate(url);
+            try (var restored = connect(url, MIGRATOR)) {
+                assertEquals(expected, backendRestoreCheckpoint(restored));
+                return backendRestoreCheckpoint(restored);
+            }
+        } finally {
+            execute(root, "DROP DATABASE " + target + " WITH (FORCE)");
+        }
+    }
+
+    private static void verifyCorruptedBackendBackup(PostgreSQLContainer pg, Connection root) throws Exception {
+        String target = "safeai_v111_restore_bad";
+        execute(root, "CREATE DATABASE " + target + " TEMPLATE template0");
+        try {
+            execute(root, "REVOKE ALL ON DATABASE " + target + " FROM PUBLIC");
+            var cut = pg.execInContainer("sh", "-c", "umask 077; head -c 64 /tmp/safeai-v111-latest.dump > /tmp/safeai-v111-bad.dump");
+            assertEquals(0, cut.getExitCode());
+            var result = pg.execInContainer("timeout", "90s", "pg_restore", "--no-password", "--exit-on-error",
+                "--single-transaction", "-U", pg.getUsername(), "-d", target, "/tmp/safeai-v111-bad.dump");
+            assertNotEquals(0, result.getExitCode(), "Truncated archive must be rejected");
+            assertNotEquals(124, result.getExitCode(), "Timeout is not a corruption proof");
+            assertTrue(result.getStderr().contains("pg_restore:"), "Expected pg_restore rejection");
+            try (var copy = connect(pg.getJdbcUrl().replace("/" + DB, "/" + target), pg.getUsername())) {
+                assertTrue(flag(copy, "SELECT to_regclass('public.flyway_schema_history') IS NULL"));
+            }
+        } finally {
+            execute(root, "DROP DATABASE " + target + " WITH (FORCE)");
+        }
+    }
+
+    private static boolean restoreCheckpointMatches(String expectedBackend, String expectedAttestation,
+            String backend, String attestation) {
+        // Lab-only external checkpoint comparison. No trusted external storage,
+        // signed monotonic generation, or runtime authorization is implemented here.
+        return expectedBackend != null && expectedAttestation != null
+            && expectedBackend.matches("[0-9a-f]{64}") && expectedAttestation.matches("[0-9a-f]{64}")
+            && expectedBackend.equals(backend) && expectedAttestation.equals(attestation);
     }
 
     private static String grantEvent(UUID grant, UUID subject, UUID operator, String event) {

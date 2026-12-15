@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Require the real V111 inventory tests in Backend CI, with no skipped cases."""
 from pathlib import Path
+import re
 import sys
 from xml.etree import ElementTree as ET
 
@@ -32,6 +33,12 @@ MARKERS = (
     'V111 TWO DB RECONCILIATION PASS: login-denied 0|0|0',
     'V111 TWO DB RECONCILIATION PASS: post-consumption-hold 1|1|1',
     'V111 TWO DB ACCEPTANCE PASS: 4 cases; synthetic Trust and step-up events; no PERMIT',
+    'V111 RESTORE BACKEND PASS: old and latest dumps; exact history and evidence; source ACL; revoked grant and hold',
+    'V111 RESTORE CORRUPTION PASS: truncated Backend archive rejected; no restored history',
+    'V111 RESTORE PAIR PASS: latest pair matches external lab checkpoint; three stale combinations and missing evidence blocked',
+    'V111 RESTORE ATTESTATION PASS: pre-consumption intent and events; latest receipt and consumption preserved; role isolation; no PERMIT',
+    'V111 RESTORE ATTESTATION CORRUPTION PASS: truncated archive rejected; no restored history',
+    'V111 RESTORE ACL NORMALIZATION PASS: null and empty ACL; explicit grant option; rollback mutation',
 )
 
 def need(ok: bool, message: str) -> None:
@@ -57,6 +64,13 @@ def verify(directory: Path) -> None:
                            RETRIEVAL_CASE: (RETRIEVAL_MARKER, RETRIEVAL_PERFORMANCE_MARKER),
                            CONCURRENCY_CASE: CONCURRENCY_MARKERS}[name]:
                 need(output.count(marker) == 1, f'Missing or duplicate V111 result: {marker}')
+            if name == MAIN_CASE:
+                checkpoints = [line for line in output if line.startswith('V111 RESTORE ATTESTATION CHECKPOINT:')]
+                need(len(checkpoints) == 1, 'Missing or duplicate restore checkpoint')
+                checkpoint = re.fullmatch(r'V111 RESTORE ATTESTATION CHECKPOINT: expected=([0-9a-f]{64}) old=([0-9a-f]{64}) latest=([0-9a-f]{64})', checkpoints[0])
+                need(checkpoint is not None, 'Malformed restore checkpoint')
+                expected, old, latest = checkpoint.groups()
+                need(expected == latest and old != latest, 'Restore checkpoint mismatch')
         seen.add(name)
     need(CASES <= seen, f'Missing real V111 cases: {sorted(CASES - seen)}')
 

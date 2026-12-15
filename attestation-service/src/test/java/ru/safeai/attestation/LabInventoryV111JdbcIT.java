@@ -84,6 +84,24 @@ final class LabInventoryV111JdbcIT {
             UUID oe=id(base+2), ae=id(base+3);
             event(verifier,intent,oe,"OWNER",id(411),base+10);
             event(verifier,intent,ae,"APPROVER",id(421),base+12);
+            if (index==0) {
+                // Snapshot after registration and both events, before consumption.
+                // Register the watcher before publishing readiness to avoid a lost signal.
+                var directory=fixture.getParent();
+                try (var watch=directory.getFileSystem().newWatchService()) {
+                    directory.register(watch,java.nio.file.StandardWatchEventKinds.ENTRY_CREATE);
+                    Files.createFile(directory.resolve("backup-ready"));
+                    long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(45);
+                    while (!Files.exists(directory.resolve("backup-done"))) {
+                        long remaining=deadline-System.nanoTime();
+                        require(remaining>0,"Pre-consumption backup timed out");
+                        var key=watch.poll(remaining,java.util.concurrent.TimeUnit.NANOSECONDS);
+                        require(key!=null,"Pre-consumption backup timed out");
+                        key.pollEvents();
+                        require(key.reset(),"Backup watcher invalidated");
+                    }
+                }
+            }
             var reads=new AtomicInteger();
             LabSourceEvidenceV3.InventorySource observed=(request,organization)-> {
                 int read=reads.incrementAndGet();

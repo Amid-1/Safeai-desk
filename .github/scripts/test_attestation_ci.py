@@ -309,7 +309,8 @@ class V111InventoryReportTests(unittest.TestCase):
         self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='4', failures='0', errors='0', skipped='0')
         self.case = ET.SubElement(self.suite,'testcase',name=self.gate.MAIN_CASE,classname=self.gate.CLASS)
         self.output = ET.SubElement(self.case,'system-out')
-        self.output.text = '\n'.join(self.gate.MARKERS)
+        self.checkpoint = 'V111 RESTORE ATTESTATION CHECKPOINT: expected=' + 'a'*64 + ' old=' + 'b'*64 + ' latest=' + 'a'*64
+        self.output.text = '\n'.join((*self.gate.MARKERS, self.checkpoint))
         self.boundary = ET.SubElement(self.suite, 'testcase', name=self.gate.BOUNDARY_CASE, classname=self.gate.CLASS)
         self.boundary_output = ET.SubElement(self.boundary, 'system-out')
         self.boundary_output.text = self.gate.BOUNDARY_MARKER
@@ -411,6 +412,51 @@ class V111InventoryReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Failed, skipped or flaky case'):
             self.verify()
 
+    def test_every_restore_marker_is_mandatory(self):
+        markers = [m for m in self.gate.MARKERS if m.startswith('V111 RESTORE ')]
+        self.assertEqual(6, len(markers))
+        for marker in markers:
+            with self.subTest(marker=marker):
+                self.output.text = '\n'.join(m for m in self.gate.MARKERS if m != marker)
+                with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+                    self.verify()
+
+    def test_acl_normalization_marker_required_exactly_once(self):
+        marker = next(m for m in self.gate.MARKERS if m.startswith('V111 RESTORE ACL NORMALIZATION PASS:'))
+        baseline = self.output.text
+        for candidate in ('', marker+'\n'+marker, marker.replace('rollback mutation', 'unchecked')):
+            with self.subTest(candidate=candidate):
+                self.output.text = baseline.replace(marker, candidate)
+                with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+                    self.verify()
+
+    def test_duplicate_restore_marker(self):
+        self.output.text += '\n' + next(m for m in self.gate.MARKERS if m.startswith('V111 RESTORE '))
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_old_fix32n_report_is_not_accepted(self):
+        self.output.text = '\n'.join(m for m in self.gate.MARKERS if not m.startswith('V111 RESTORE '))
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_restore_checkpoint_missing_duplicate_or_malformed(self):
+        baseline = self.output.text
+        for candidate in ('', self.checkpoint+'\n'+self.checkpoint, 'V111 RESTORE ATTESTATION CHECKPOINT: invalid'):
+            with self.subTest(candidate=candidate):
+                self.output.text = baseline.replace(self.checkpoint, candidate)
+                with self.assertRaisesRegex(ValueError, 'restore checkpoint'):
+                    self.verify()
+
+    def test_restore_checkpoint_stale_latest_or_identical_old(self):
+        baseline = self.output.text
+        for candidate in (self.checkpoint.replace('latest='+'a'*64, 'latest='+'b'*64),
+                          self.checkpoint.replace('old='+'b'*64, 'old='+'a'*64)):
+            with self.subTest(candidate=candidate):
+                self.output.text = baseline.replace(self.checkpoint, candidate)
+                with self.assertRaisesRegex(ValueError, 'Restore checkpoint mismatch'):
+                    self.verify()
+
     def test_failed_or_skipped_case(self):
         for tag in ('failure','error','skipped','flakyFailure','rerunError'):
             with self.subTest(tag=tag):
@@ -464,6 +510,44 @@ class CodeqlWrapperStartupTests(unittest.TestCase):
             result, attempts = self.run_startup(script, 99)
             self.assertNotEqual(result, 0)
             self.assertEqual(attempts, 3)
+
+
+class RestoreFlywayTargetTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        path = Path(__file__).resolve().parents[2] / 'attestation-service/lab_migrations.py'
+        spec = importlib.util.spec_from_file_location('restore_lab_migrations', path)
+        self.lab = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.lab)
+        self.container = 'safeai-idbind-it-' + 'a'*12
+        self.password = 'a'*43
+        self.port = patch.object(self.lab, 'loopback_port', return_value=54321).start()
+        self.addCleanup(patch.stopall)
+        self.run = patch.object(self.lab.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')).start()
+
+    def test_only_exact_restored_database_validation(self):
+        for name in ('safeai_attestation_restore_old', 'safeai_attestation_restore_latest'):
+            self.lab.flyway(self.container, self.password, 'validate', restore_database=name)
+            args, kwargs = self.run.call_args
+            self.assertEqual('flyway:validate', args[0][2])
+            self.assertEqual('jdbc:postgresql://127.0.0.1:54321/'+name+'?sslmode=disable', kwargs['env']['FLYWAY_URL'])
+        self.lab.flyway(self.container, self.password, 'validate')
+        self.assertIn('/safeai_attestation_lab?', self.run.call_args.kwargs['env']['FLYWAY_URL'])
+
+    def test_restore_target_cannot_migrate_clean_or_override_locations(self):
+        cases = [('migrate', {'restore_database':'safeai_attestation_restore_old'}),
+                 ('clean', {'restore_database':'safeai_attestation_restore_latest','denial':'blocked'}),
+                 ('validate', {'restore_database':'safeai'}),
+                 ('validate', {'restore_database':'safeai_attestation_restore_bad'}),
+                 ('validate', {'restore_database':'safeai_attestation_restore_old','target':'1'}),
+                 ('validate', {'restore_database':'safeai_attestation_restore_latest','locations':Path('/tmp')}),
+                 ('validate', {'restore_database':'safeai_attestation_restore_latest','denial':'ignored'})]
+        for goal, options in cases:
+            with self.subTest(goal=goal, options=options):
+                with self.assertRaises(ValueError):
+                    self.lab.flyway(self.container, self.password, goal, **options)
+        self.run.assert_not_called()
+        self.port.assert_not_called()
 
 
 class MigrationTests(unittest.TestCase):

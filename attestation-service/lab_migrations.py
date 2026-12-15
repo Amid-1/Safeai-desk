@@ -29,7 +29,7 @@ def loopback_port(container):
     return int(match[1])
 
 
-def flyway(container, password, goal, *, target=None, locations=None, denial=None):
+def flyway(container, password, goal, *, target=None, locations=None, denial=None, restore_database=None):
     # Only generated lab names and random launcher passwords. Caller owns lifecycle.
     if not re.fullmatch(r'safeai-(?:idbind-it|stepup-live)-[0-9a-f]{12}', container):
         raise ValueError('Expected disposable lab container name')
@@ -39,9 +39,14 @@ def flyway(container, password, goal, *, target=None, locations=None, denial=Non
         raise ValueError('Unsupported Flyway goal')
     if goal == 'clean' and denial is None:
         raise ValueError('Clean is a negative test only')
+    if restore_database is not None and (goal != 'validate' or restore_database not in
+            ('safeai_attestation_restore_old', 'safeai_attestation_restore_latest') or target is not None
+            or locations is not None or denial is not None):
+        raise ValueError('Restored database permits only reviewed Flyway validation')
+    database = DB if restore_database is None else restore_database
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith('FLYWAY_') and key != 'MAVEN_ARGS'}
-    env.update(FLYWAY_URL=f'jdbc:postgresql://127.0.0.1:{loopback_port(container)}/{DB}?sslmode=disable',
+    env.update(FLYWAY_URL=f'jdbc:postgresql://127.0.0.1:{loopback_port(container)}/{database}?sslmode=disable',
                FLYWAY_USER=MIGRATOR, FLYWAY_PASSWORD=password)
     command = ['bash', str(HERE / 'maven.sh'), 'flyway:' + goal,
                '-Dflyway.cleanDisabled=true', '-Dflyway.baselineOnMigrate=false',
