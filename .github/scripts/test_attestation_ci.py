@@ -938,6 +938,24 @@ class TrustedSourceFinalTests(unittest.TestCase):
         self.manifest.write_text(self.manifest.read_text().replace('LAB_ONLY_NO_PERMIT', 'PRODUCTION'))
         with self.assertRaises(ValueError): self.verify()
 
+    def test_permit_boundary_log_complete(self):
+        log = self.repo / 'permit.log'
+        log.write_text('\n'.join(final.PERMIT_MARKERS) + '\n')
+        final.verify_permit_log(log)
+
+    def test_permit_boundary_log_missing_or_offline_only(self):
+        with self.assertRaises(ValueError): final.verify_permit_log(None)
+        log = self.repo / 'permit.log'
+        log.write_text(final.PERMIT_MARKERS[0] + '\n')
+        with self.assertRaises(ValueError): final.verify_permit_log(log)
+
+    def test_permit_boundary_log_rejects_duplicate_wrong_order_and_blocked(self):
+        log = self.repo / 'permit.log'
+        for markers in (final.PERMIT_MARKERS + (final.PERMIT_MARKERS[0],),
+                        tuple(reversed(final.PERMIT_MARKERS)), final.PERMIT_MARKERS + ('OPENBAO PERMIT BOUNDARY BLOCKED: failed',)):
+            log.write_text('\n'.join(markers) + '\n')
+            with self.assertRaises(ValueError): final.verify_permit_log(log)
+
     def test_full_requires_all_logs(self):
         for scope in ('attestation', 'full'):
             with self.assertRaises(ValueError): final.commands(scope, None, None, None)

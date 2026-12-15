@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.PublicKey;
 import java.security.MessageDigest;
 import java.security.Signature;
 import java.time.Clock;
@@ -63,14 +64,15 @@ final class LabCryptographicEvidenceV3Test {
         check(label, denied);
     }
 
-    private static final class MutableClock extends Clock {
+    static final class MutableClock extends Clock {
         Instant now = NOW;
-        @Override public Instant instant() { return now; }
+        long tickStart;
+        @Override public Instant instant() { return tickStart == 0 ? now : now.plusNanos(System.nanoTime() - tickStart); }
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
         @Override public Clock withZone(ZoneId zone) { return Clock.fixed(now, zone); }
     }
 
-    private static final class Fixture {
+    static final class Fixture {
         final LabIndependentInventoryTest.Fixture data = new LabIndependentInventoryTest.Fixture();
         final MutableClock clock = new MutableClock();
         final KeyPair root;
@@ -83,15 +85,22 @@ final class LabCryptographicEvidenceV3Test {
         final IndependentTrustReader trust;
         final AtomicInteger signs = new AtomicInteger(), reads = new AtomicInteger(), pinReads = new AtomicInteger();
         Fixture() throws Exception { this(NOW.plusSeconds(600)); }
-        Fixture(Instant until) throws Exception {
+        Fixture(Instant until) throws Exception { this(until, null); }
+        Fixture(Instant until, PublicKey externalPermitKey) throws Exception {
             var generator = KeyPairGenerator.getInstance("Ed25519");
             root = generator.generateKeyPair();
             foreign = generator.generateKeyPair();
             var entries = new ArrayList<KeyEntry>();
             for (var purpose : Purpose.values()) {
-                var key = generator.generateKeyPair();
-                keys.put(purpose, key);
-                entries.add(new KeyEntry(purpose, purpose.name()+"-v1", HEX.formatHex(key.getPublic().getEncoded()),
+                PublicKey publicKey;
+                if (purpose == Purpose.PERMIT && externalPermitKey != null) {
+                    publicKey = externalPermitKey;
+                } else {
+                    var key = generator.generateKeyPair();
+                    keys.put(purpose, key);
+                    publicKey = key.getPublic();
+                }
+                entries.add(new KeyEntry(purpose, purpose.name()+"-v1", HEX.formatHex(publicKey.getEncoded()),
                     NOW.minusSeconds(60), until, false));
             }
             snapshot = new Snapshot(UUID.randomUUID(), 1, NOW.minusSeconds(60), until, entries);

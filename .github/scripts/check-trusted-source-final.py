@@ -21,6 +21,7 @@ FILES = (
     'attestation-service/Dockerfile', 'attestation-service/Dockerfile.dockerignore',
     'attestation-service/verify_package.py', 'attestation-service/test_inventory_v111_e2e.py',
     'attestation-service/test_postgres.py', 'attestation-service/lab_migrations.py',
+    'attestation-service/test_permit_openbao.py',
     'attestation-service/stepup_live_lab.py', 'backend/pom.xml',
     'backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java',
     'backend/src/test/java/ru/safeai/gateway/common/db/ChatExecutionV106MigrationIT.java',
@@ -114,6 +115,26 @@ def commands(scope: str, java_log: Path | None, psql_log: Path | None,
     return result
 
 
+PERMIT_MARKERS = (
+    'PERMIT BOUNDARY OFFLINE PASS: 19 checks; no PERMIT',
+    'OPENBAO ACL PASS: 17 denied operations; no key export, rotation, cross-purpose sign or token creation',
+    'PERMIT BOUNDARY LIVE JAVA PASS: dedicated lab key; strict bundle; no PERMIT',
+    'OPENBAO PERMIT BOUNDARY LIVE PASS: pinned image; scoped one-use token; ACL denied; no PERMIT',
+)
+
+
+def verify_permit_log(path: Path | None) -> None:
+    require(path is not None, 'OpenBao boundary acceptance log is required')
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 65536,
+            'Missing or invalid OpenBao boundary acceptance log')
+    lines = path.read_text(encoding='utf-8').splitlines()
+    require(not any('BLOCKED:' in line for line in lines), 'OpenBao boundary run blocked')
+    for marker in PERMIT_MARKERS:
+        require(lines.count(marker) == 1, 'Missing or duplicate OpenBao boundary marker: ' + marker)
+    require([lines.index(marker) for marker in PERMIT_MARKERS] == sorted(lines.index(marker) for marker in PERMIT_MARKERS),
+            'OpenBao boundary markers out of order')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', type=Path, default=Path('.'))
@@ -121,11 +142,14 @@ def main() -> int:
     parser.add_argument('--java-log', type=Path)
     parser.add_argument('--psql-log', type=Path)
     parser.add_argument('--maven-log', type=Path)
+    parser.add_argument('--permit-log', type=Path)
     args = parser.parse_args()
     try:
         repo = args.repo.resolve(strict=True)
         checks = commands(args.scope, args.java_log, args.psql_log, args.maven_log)
         count = verify_sources(repo)
+        if args.scope in ('attestation', 'full'):
+            verify_permit_log(args.permit_log)
         for command in checks:
             subprocess.run([sys.executable, *command], cwd=repo, check=True)
         print(f'TRUSTED SOURCE FINAL {args.scope.upper()} LAB PASS: {count} reviewed files; no PERMIT; Production HOLD')

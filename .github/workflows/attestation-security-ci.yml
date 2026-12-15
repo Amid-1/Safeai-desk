@@ -72,12 +72,18 @@ jobs:
         run: |
           set -Eeuo pipefail
           bash attestation-service/maven.sh clean verify | tee "$RUNNER_TEMP/attestation-maven.log"
+      - name: Disposable OpenBao independent permit boundary (lab only)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 attestation-service/test_permit_openbao.py --live | tee "$RUNNER_TEMP/attestation-permit-boundary.log"
       - name: Контроль полноты тестов, JaCoCo и Summary
         run: >-
           python3 .github/scripts/check-trusted-source-final.py --scope attestation
           --java-log "$RUNNER_TEMP/attestation-java.log"
           --psql-log "$RUNNER_TEMP/attestation-psql.log"
           --maven-log "$RUNNER_TEMP/attestation-maven.log"
+          --permit-log "$RUNNER_TEMP/attestation-permit-boundary.log"
       - name: Build isolated diagnostic image
         run: docker build -f attestation-service/Dockerfile -t safeai-attestation-lab:ci .
       - name: Verify non-root diagnostic container with no network or write access
@@ -154,6 +160,7 @@ jobs:
             ${{ runner.temp }}/attestation-java.log
             ${{ runner.temp }}/attestation-psql.log
             ${{ runner.temp }}/attestation-maven.log
+            ${{ runner.temp }}/attestation-permit-boundary.log
             ${{ runner.temp }}/attestation-sbom.cdx.json
           if-no-files-found: warn
           retention-days: 30
