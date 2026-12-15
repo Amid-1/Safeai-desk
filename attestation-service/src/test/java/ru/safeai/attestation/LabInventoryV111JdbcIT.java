@@ -11,11 +11,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
+import java.util.List;
+import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Disposable two-database acceptance. Trust and OIDC events are explicitly synthetic. */
+/** Disposable two-database acceptance. Trust is root-signed; OIDC events are explicitly synthetic. */
 final class LabInventoryV111JdbcIT {
     private static final Clock CLOCK = Clock.systemUTC();
     private LabInventoryV111JdbcIT() { }
@@ -68,8 +70,35 @@ final class LabInventoryV111JdbcIT {
             new IdentityBindingService.Active(new IdentityBindingService.Reference(id(410),IdentityBindingService.LAB_ISSUER,id(411).toString(),1),org,owner),
             new IdentityBindingService.Active(new IdentityBindingService.Reference(id(420),IdentityBindingService.LAB_ISSUER,id(421).toString(),2),org,approver),2);
         require(registry.readPair(id(410),id(420)).orElseThrow().equals(pair),"Registry fixture mismatch");
-        for (int index=0; index<4; index++) {
-            String mode= switch(index) { case 0 -> "valid"; case 1 -> "wrong-manifest"; case 2 -> "login-denied"; default -> "post-consumption-hold"; };
+        // The separate publisher JVM has exited. Only public material is available here.
+        var trustConfig = new Properties();
+        var directory = fixture.getParent();
+        try (var in = Files.newInputStream(directory.resolve("trust.properties"))) { trustConfig.load(in); }
+        var snapshots = directory.resolve("trust-snapshots");
+        var pins = directory.resolve("trust-pins");
+        var snapshot = snapshots.resolve("current.bin");
+        var pin = pins.resolve("current.txt");
+        var trust = IndependentTrustReader.files(uuid(trustConfig,"deployment"), trustConfig.getProperty("root"),
+            trustConfig.getProperty("fingerprint"), snapshot, pin, CLOCK);
+        // Hold remains last because it changes the Backend fixture permanently.
+        for (int index : List.of(0,1,2,4,5,6,7,3)) {
+            String mode = switch (index) {
+                case 0 -> "valid";
+                case 1 -> "wrong-manifest";
+                case 2 -> "login-denied";
+                case 3 -> "post-consumption-hold";
+                case 4 -> "trust-invalid-signature";
+                case 5 -> "trust-stale-snapshot";
+                case 6 -> "trust-pre-consumption-rotation";
+                case 7 -> "trust-post-consumption-rotation";
+                default -> throw new AssertionError("Unexpected fixture case");
+            };
+            // Reset only the disposable test files between independent operations.
+            Files.copy(snapshots.resolve("initial.bin"), snapshot, StandardCopyOption.REPLACE_EXISTING);
+            Files.copy(pins.resolve("initial.txt"), pin, StandardCopyOption.REPLACE_EXISTING);
+            var initial = trust.read().orElseThrow().pin();
+            require(initial.revision() == number(trustConfig,"revision")
+                && initial.snapshotSha256().equals(trustConfig.getProperty("digest")), "Initial public pin mismatch");
             long base=50000+100L*index;
             var b=new Binding(uuid(p,"request"),org,owner,uuid(p,"chat"),uuid(p,"reviewer"),approver,
                 number(p,"caseVersion"),number(p,"resourceVersion"),number(p,"reviewVersion"),number(p,"ownerTokenVersion"),
@@ -77,7 +106,7 @@ final class LabInventoryV111JdbcIT {
                 number(p,"authorityEpoch"),number(p,"allHoldsEpoch"),p.getProperty("intakeDigest"),
                 mode.equals("wrong-manifest")?hash(base):p.getProperty("manifestDigest"),id(base+4),uuid(p,"manifestRef"),id(base+5));
             var state=new LabCandidateHandoff.State(b,pair,number(p,"holdRevision"),uuid(p,"grant"),number(p,"grantRevision"),
-                Instant.parse(p.getProperty("grantExpires")),id(base+6),1,"c".repeat(64));
+                Instant.parse(p.getProperty("grantExpires")),initial.deploymentId(),initial.revision(),initial.snapshotSha256());
             Instant created=CLOCK.instant().truncatedTo(ChronoUnit.SECONDS);
             var intent=new LabCandidateHandoff.Intent(id(base),id(base+1),state,created,created.plusSeconds(120));
             require(jdbc.register(intent),"Intent registration failed");
@@ -87,7 +116,6 @@ final class LabInventoryV111JdbcIT {
             if (index==0) {
                 // Snapshot after registration and both events, before consumption.
                 // Register the watcher before publishing readiness to avoid a lost signal.
-                var directory=fixture.getParent();
                 try (var watch=directory.getFileSystem().newWatchService()) {
                     directory.register(watch,java.nio.file.StandardWatchEventKinds.ENTRY_CREATE);
                     Files.createFile(directory.resolve("backup-ready"));
@@ -102,9 +130,23 @@ final class LabInventoryV111JdbcIT {
                     }
                 }
             }
+            if (index == 4) {
+                byte[] forged = Files.readAllBytes(snapshot);
+                forged[forged.length - 1] ^= 1;
+                Files.write(snapshot, forged);
+            } else if (index == 5) {
+                Files.copy(pins.resolve("rotated.txt"), pin, StandardCopyOption.REPLACE_EXISTING);
+            }
             var reads=new AtomicInteger();
             LabSourceEvidenceV3.InventorySource observed=(request,organization)-> {
                 int read=reads.incrementAndGet();
+                if ((index == 6 && read == 2) || (index == 7 && read == 3)) {
+                    Files.copy(snapshots.resolve("rotated.bin"), snapshot, StandardCopyOption.REPLACE_EXISTING);
+                    Files.copy(pins.resolve("rotated.txt"), pin, StandardCopyOption.REPLACE_EXISTING);
+                    // Positive control: this really is an authentic new generation,
+                    // not merely an unreadable or malformed source.
+                    require(trust.read().orElseThrow().pin().revision() == 2, "Invalid rotation fixture");
+                }
                 if (mode.equals("post-consumption-hold") && read==3) {
                     // A separate privileged fixture process applies a real Backend hold.
                     // It never receives credentials for the Attestation database.
@@ -117,21 +159,20 @@ final class LabInventoryV111JdbcIT {
                 }
                 return (mode.equals("login-denied")?unavailable:inventory).observe(request,organization);
             };
-            var result=LabSourceEvidenceV3.prepareWithInventory(intent,oe,ae,registry,authority::observe,
-                ()->new LabSourceEvidenceV3.Context(b,state.holdRevision(),state.deploymentId(),state.trustRevision(),state.trustDigest()),
-                observed,jdbc,CLOCK);
+            var result=LabSourceEvidenceV3.prepareTrusted(intent,oe,ae,registry,authority::observe,
+                trust,observed,jdbc,CLOCK);
             require(result.isPresent()==mode.equals("valid"),"Unexpected diagnostic result: "+mode);
             if (mode.equals("valid")) {
                 require(reads.get()==4,"Expected four real inventory observations");
                 require(result.orElseThrow().bytes().length>0,"Missing diagnostic bytes");
-                var replay=LabSourceEvidenceV3.prepareWithInventory(intent,oe,ae,registry,authority::observe,
-                    ()->new LabSourceEvidenceV3.Context(b,state.holdRevision(),state.deploymentId(),state.trustRevision(),state.trustDigest()),
-                    inventory::observe,jdbc,CLOCK);
+                var replay=LabSourceEvidenceV3.prepareTrusted(intent,oe,ae,registry,authority::observe,
+                    trust,inventory::observe,jdbc,CLOCK);
                 require(replay.isEmpty(),"Replay returned candidate");
             } else if (mode.equals("post-consumption-hold")) {
                 require(reads.get()==3 && Files.exists(fixture.resolveSibling("mutate-done")),"Missing real post-consumption hold");
             } else {
-                require(reads.get()==1,"Unexpected retry or fallback");
+                int expectedReads = index == 6 ? 2 : index == 7 ? 3 : 1;
+                require(reads.get()==expectedReads,"Unexpected retry or fallback");
             }
             System.out.println("V111 TWO DB CASE PASS: "+mode+" "+intent.digest());
         }

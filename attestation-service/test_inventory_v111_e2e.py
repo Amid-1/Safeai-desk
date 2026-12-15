@@ -2,7 +2,7 @@
 """Run a disposable second PostgreSQL and separate Java VM against the Backend IT fixture.
 
 Only the fixture's two limited source credentials reach the Attestation JVM.
-Trust and step-up JWT events are synthetic; database observations and receipts are real.
+Trust is root-signed by a separate disposable publisher JVM; step-up JWT events are synthetic.
 """
 import argparse
 import os
@@ -273,9 +273,16 @@ def main():
         with tempfile.TemporaryDirectory(prefix='safeai-v111-classes-') as classes:
             sources=[erasure/'ChatExecutionPermitVerifier.java',erasure/'ChatExecutionAuthorityReader.java',erasure/'ChatExecutionFrozenManifest.java',erasure/'ChatExecutionTrustStore.java',
                      erasure.parent/'chat/service/ChatErasureLimits.java',*sorted((HERE/'src/main/java/ru/safeai/attestation').glob('*.java')),
-                     HERE/'src/test/java/ru/safeai/attestation/LabInventoryV111JdbcIT.java']
+                     HERE/'src/test/java/ru/safeai/attestation/LabInventoryV111JdbcIT.java',
+                     HERE/'src/test/java/ru/safeai/attestation/LabTrustFixture.java']
             subprocess.run([str(args.java_home/'bin/javac'),'--release','21','-Xlint:all','-Werror','-d',classes,*map(str,sources)],
                            env=env,check=True,capture_output=True,timeout=90)
+            # Publisher receives no Backend or Attestation credentials. It writes
+            # only public test snapshots, pins and the root public configuration.
+            publisher_env = {key: value for key, value in env.items() if not key.startswith('SAFEAI_')}
+            subprocess.run([str(args.java_home/'bin/java'), '-cp', classes,
+                            'ru.safeai.attestation.LabTrustFixture', str(fixture.parent)],
+                           env=publisher_env, check=True, capture_output=True, timeout=30)
             # The child pauses before its first consumption. Snapshot actual registered
             # intent and both events, not an empty database or fabricated ledger.
             old_checkpoint = None
@@ -308,15 +315,29 @@ def main():
             if old_checkpoint is None:
                 raise RuntimeError('Pre-consumption backup handshake missing')
             lines=stdout.strip().splitlines()
-            if len(lines)!=4:
+            cases = ((0,'valid',1),(1,'wrong-manifest',0),(2,'login-denied',0),
+                     (4,'trust-invalid-signature',0),(5,'trust-stale-snapshot',0),
+                     (6,'trust-pre-consumption-rotation',0),(7,'trust-post-consumption-rotation',1),
+                     (3,'post-consumption-hold',1))
+            if len(lines)!=len(cases):
                 raise RuntimeError('Missing two-database case results')
-            for index,(mode,count) in enumerate((('valid',1),('wrong-manifest',0),('login-denied',0),('post-consumption-hold',1))):
-                m=re.fullmatch(r'V111 TWO DB CASE PASS: '+mode+r' ([0-9a-f]{64})',lines[index])
+            for line,(index,mode,count) in zip(lines,cases,strict=True):
+                m=re.fullmatch(r'V111 TWO DB CASE PASS: '+mode+r' ([0-9a-f]{64})',line)
                 if not m:
                     raise RuntimeError('Unexpected case marker: '+mode)
                 base=50000+100*index
                 op, permit, oe, ae=(ident(base+n) for n in range(4))
-                # Privileged test observer only. No mutation or replay from this connection.
+                # Privileged test observer only. Denied cases must also have a real
+                # registered intent and two events; an absent fixture is not a pass.
+                registered=raw('postgres',f"""BEGIN READ ONLY;
+                    SELECT (SELECT count(*) FROM persistent_intent_lab.intents WHERE operation_id='{op}'
+                        AND permit_id='{permit}' AND digest='{m[1]}'),
+                        (SELECT count(*) FROM step_up_lab.events e JOIN step_up_lab.challenges c USING(id)
+                        WHERE c.operation_id='{op}' AND c.context_digest='{m[1]}'
+                        AND ((e.id='{oe}' AND c.actor='OWNER') OR (e.id='{ae}' AND c.actor='APPROVER')));
+                    COMMIT;""")
+                if registered != '1|2':
+                    raise RuntimeError('Missing registered intent or events: '+mode)
                 counts=raw('postgres',f"""BEGIN READ ONLY;
                     SELECT (SELECT count(*) FROM step_up_lab.consumptions WHERE operation_id='{op}'),
                         (SELECT count(*) FROM persistent_intent_lab.receipts WHERE operation_id='{op}'),
@@ -343,7 +364,7 @@ def main():
         print('V111 RESTORE ATTESTATION PASS: pre-consumption intent and events; latest receipt and consumption preserved; role isolation; no PERMIT',flush=True)
         print('V111 RESTORE ATTESTATION CORRUPTION PASS: truncated archive rejected; no restored history',flush=True)
         print('V111 RESTORE ATTESTATION CHECKPOINT: expected='+latest_checkpoint+' old='+restored_old+' latest='+restored_latest,flush=True)
-        print('V111 TWO DB ACCEPTANCE PASS: 4 cases; synthetic Trust and step-up events; no PERMIT',flush=True)
+        print('V111 TWO DB ACCEPTANCE PASS: 8 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT',flush=True)
     except Exception as exc:
         message=str(exc)
         for value in secret_values:

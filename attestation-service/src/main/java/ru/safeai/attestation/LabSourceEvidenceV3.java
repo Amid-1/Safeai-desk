@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * R3a.1d.4b.2b: diagnostic pre-signing boundary. Binds a real JDBC receipt to
@@ -18,6 +19,7 @@ import java.util.UUID;
  */
 final class LabSourceEvidenceV3 {
     private static final String DOMAIN = "SAFEAI_LAB_SOURCE_EVIDENCE_V3_CANDIDATE";
+    private static final String TRUSTED_DOMAIN = "SAFEAI_LAB_SOURCE_EVIDENCE_V3_TRUSTED_CONTEXT_CANDIDATE";
 
     private LabSourceEvidenceV3() { }
 
@@ -83,16 +85,20 @@ final class LabSourceEvidenceV3 {
     static final class Prepared {
         private final LabCandidateHandoff.Diagnostic handoff;
         private final JdbcPersistentIntentLab.Receipt receipt;
+        private final Instant sourceDeadline;
+        private final String domain;
 
-        private Prepared(LabCandidateHandoff.Diagnostic handoff, JdbcPersistentIntentLab.Receipt receipt)
+        private Prepared(LabCandidateHandoff.Diagnostic handoff, JdbcPersistentIntentLab.Receipt receipt, Instant sourceDeadline, String domain)
             throws Exception {
             this.handoff = Objects.requireNonNull(handoff);
             this.receipt = Objects.requireNonNull(receipt);
+            this.sourceDeadline = earliest(handoff.sourceDeadline(), sourceDeadline);
+            this.domain = domain;
             if (!receipt.checked(handoff.intent(), handoff.ownerEvent(), handoff.approverEvent())
                 .equals(handoff.consumed())) throw new IllegalArgumentException("Receipt mismatch");
         }
 
-        Instant expiresAt() { return handoff.sourceDeadline(); }
+        Instant expiresAt() { return sourceDeadline; }
 
         /** Canonical immutable bytes, NOT signed evidence. No production verifier accepts this domain. */
         byte[] bytes() throws Exception {
@@ -102,7 +108,7 @@ final class LabSourceEvidenceV3 {
             byte[] intent = i.canonicalBytes();
             var buffer = new ByteArrayOutputStream();
             try (var out = new DataOutputStream(buffer)) {
-                out.writeUTF(DOMAIN);
+                out.writeUTF(domain);
                 out.writeInt(context.length); out.write(context);
                 out.writeInt(intent.length); out.write(intent);
                 out.writeUTF(receipt.operation().toString());
@@ -146,6 +152,74 @@ final class LabSourceEvidenceV3 {
     }
 
     /**
+     * Strict lab path: no ContextSource supplied by the caller. The intent is an
+     * expected binding, never a source of trust. The two current-state checks
+     * each read inventory and authenticate trust twice, with no cached fallback.
+     * The deadline includes the entire attempt and every trust observation.
+     * This is still diagnostic; it neither signs evidence nor authorizes execution.
+     */
+    static Optional<Prepared> prepareTrusted(LabCandidateHandoff.Intent intent, UUID ownerEvent,
+        UUID approverEvent, IdentityBindingService.Registry registry, IdentityBindingService.Authority authority,
+        IndependentTrustReader trust, InventorySource inventory, JdbcPersistentIntentLab jdbc, Clock clock) {
+        try {
+            Objects.requireNonNull(trust);
+            Objects.requireNonNull(inventory);
+            Objects.requireNonNull(authority);
+            Instant started = clock.instant();
+            Instant[] deadline = {started.plusSeconds(15)};
+            Instant[] last = {started};
+            var expected = intent.state();
+            var b = expected.binding();
+            IdentityBindingService.Authority freshAuthority = (request, organization, approver) -> {
+                Instant begin = clock.instant();
+                if (begin.isBefore(last[0]) || !begin.isBefore(deadline[0])) {
+                    throw new IllegalStateException("Authority window elapsed");
+                }
+                var actual = authority.observe(request, organization, approver).orElseThrow();
+                Instant now = clock.instant();
+                if (actual.observedAt().isBefore(begin) || now.isBefore(actual.observedAt())) {
+                    throw new IllegalStateException("Authority observation was not fresh");
+                }
+                deadline[0] = earliest(deadline[0], earliest(actual.observedAt().plusSeconds(15), actual.grantExpiresAt()));
+                if (!now.isBefore(deadline[0])) throw new IllegalStateException("Authority window expired");
+                last[0] = now;
+                return Optional.of(actual);
+            };
+            return prepareInternal(intent, ownerEvent, approverEvent, registry, freshAuthority, () -> {
+                Instant begin = clock.instant();
+                if (begin.isBefore(last[0]) || !begin.isBefore(deadline[0])) {
+                    throw new IllegalStateException("Trusted context window elapsed");
+                }
+                var actual = inventory.observe(b.requestId(), b.organizationId()).orElseThrow();
+                if (!actual.matches(b, begin, clock.instant())) throw new IllegalStateException("Inventory mismatch");
+                var verified = trust.read().orElseThrow();
+                Instant now = clock.instant();
+                if (verified.observedAt().isBefore(begin)
+                    || !verified.matches(expected.deploymentId(), expected.trustRevision(), expected.trustDigest(), now)) {
+                    throw new IllegalStateException("Trust mismatch");
+                }
+                deadline[0] = earliest(deadline[0], verified.expiresAt());
+                if (!now.isBefore(deadline[0])) throw new IllegalStateException("Trusted context expired");
+                last[0] = now;
+                var pin = verified.pin();
+                return new Context(b, expected.holdRevision(), pin.deploymentId(), pin.revision(), pin.snapshotSha256());
+            }, jdbc, clock, () -> {
+                Instant now = clock.instant();
+                if (now.isBefore(last[0]) || !now.isBefore(deadline[0])) {
+                    throw new IllegalStateException("Trusted context expired or clock rolled back");
+                }
+                last[0] = now;
+                return deadline[0];
+            }, TRUSTED_DOMAIN);
+        } catch (Exception failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            return Optional.empty();
+        }
+    }
+
+    private static Instant earliest(Instant a, Instant b) { return a.isBefore(b) ? a : b; }
+
+    /**
      * Only the JDBC persistent-intent path can supply a receipt. Legacy consume_pair
      * and a caller-supplied receipt are not entry points. Any error denies, including
      * an ambiguous commit. The operation is never retried or unconsumed here.
@@ -153,6 +227,13 @@ final class LabSourceEvidenceV3 {
     static Optional<Prepared> prepare(LabCandidateHandoff.Intent intent, UUID ownerEvent, UUID approverEvent,
         IdentityBindingService.Registry registry, IdentityBindingService.Authority authority,
         ContextSource context, JdbcPersistentIntentLab jdbc, Clock clock) {
+        return prepareInternal(intent, ownerEvent, approverEvent, registry, authority, context, jdbc, clock,
+            () -> Instant.MAX, DOMAIN);
+    }
+
+    private static Optional<Prepared> prepareInternal(LabCandidateHandoff.Intent intent, UUID ownerEvent,
+        UUID approverEvent, IdentityBindingService.Registry registry, IdentityBindingService.Authority authority,
+        ContextSource context, JdbcPersistentIntentLab jdbc, Clock clock, Supplier<Instant> deadline, String domain) {
         try {
             Objects.requireNonNull(jdbc);
             var fresh = current(intent, registry, authority, context, clock);
@@ -162,13 +243,15 @@ final class LabSourceEvidenceV3 {
                     if (receipts[0] != null || !intent.operation().equals(operation)) {
                         throw new IllegalStateException("Unexpected consumption");
                     }
+                    deadline.get(); // Recheck freshness immediately before the only consumption attempt.
                     receipts[0] = jdbc.consumeReceipt(intent, digest, owner, approver);
                     return receipts[0].consumed();
                 }, clock);
             if (handoff.isEmpty() || receipts[0] == null) return Optional.empty();
-            var prepared = new Prepared(handoff.get(), receipts[0]);
+            var prepared = new Prepared(handoff.get(), receipts[0], deadline.get(), domain);
             // Validate canonical encoding before returning; no signature is produced.
             prepared.bytes();
+            deadline.get();
             Instant now = clock.instant();
             if (now.isBefore(handoff.get().envelope().issuedAt()) || !now.isBefore(prepared.expiresAt())) {
                 return Optional.empty();

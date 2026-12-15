@@ -215,6 +215,20 @@ class ReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reports.check_logs(java, self.psql, maven)
 
+    def test_trusted_context_marker_mandatory_in_junit(self):
+        self.junit.find("testcase[@name='trustedContextIntegration']/system-out").text = 'SKIPPED'
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_trusted_context_marker_mandatory_in_logs(self):
+        marker = reports.JAVA['trustedContextIntegration'][0]
+        for java, maven in ((self.java.replace(marker, 'SKIPPED'), self.maven),
+                            (self.java, self.maven.replace(marker, 'SKIPPED')),
+                            (self.java + '\n' + marker, self.maven),
+                            (self.java, self.maven + '\n' + marker)):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java, self.psql, maven)
+
     def test_missing_trust_source(self):
         (self.sources / 'IndependentTrustReader.java').unlink()
         self.pkg.remove(self.pkg.find("sourcefile[@name='IndependentTrustReader.java']"))
@@ -462,6 +476,35 @@ class V111InventoryReportTests(unittest.TestCase):
     def test_concurrency_skipped_even_with_markers(self):
         ET.SubElement(self.concurrency, 'skipped')
         with self.assertRaisesRegex(ValueError, 'Failed, skipped or flaky case'):
+            self.verify()
+
+    def test_each_trusted_context_case_is_mandatory(self):
+        baseline = self.output.text
+        markers = [m for m in self.gate.MARKERS if m.startswith('V111 TWO DB RECONCILIATION PASS: trust-')]
+        self.assertEqual(4, len(markers))
+        for marker in markers:
+            for replacement in ('', marker + '\n' + marker, marker[:-5] + '9|9|9'):
+                with self.subTest(marker=marker, replacement=replacement):
+                    self.output.text = baseline.replace(marker, replacement)
+                    with self.assertRaises(ValueError):
+                        self.verify()
+
+    def test_old_synthetic_trust_report_denied(self):
+        self.output.text = '\n'.join(m for m in self.gate.MARKERS
+            if not m.startswith('V111 TWO DB RECONCILIATION PASS: trust-')
+            and not m.startswith('V111 TWO DB ACCEPTANCE PASS:'))
+        self.output.text += '\nV111 TWO DB ACCEPTANCE PASS: 4 cases; synthetic Trust and step-up events; no PERMIT\n' + self.checkpoint
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_contradictory_two_database_evidence_denied(self):
+        self.output.text += '\nV111 TWO DB RECONCILIATION PASS: trust-post-consumption-rotation 0|0|0'
+        with self.assertRaisesRegex(ValueError, 'Unexpected two-database evidence'):
+            self.verify()
+
+    def test_two_database_evidence_in_wrong_case_denied(self):
+        self.boundary_output.text += '\nV111 TWO DB RECONCILIATION PASS: trust-fake 0|0|0'
+        with self.assertRaisesRegex(ValueError, 'Misplaced V111 evidence'):
             self.verify()
 
     def test_every_restore_marker_is_mandatory(self):

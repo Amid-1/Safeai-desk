@@ -38,6 +38,10 @@ class AttestationRegressionTest {
         assertEquals(79, IndependentTrustReaderTest.runChecks());
     }
     @Test
+    void trustedContextIntegration() throws Exception {
+        assertEquals(39, LabTrustedContextTest.runChecks());
+    }
+    @Test
     void securityHardening() throws Exception {
         assertEquals(82, AttestationHardeningChecks.runChecks());
     }

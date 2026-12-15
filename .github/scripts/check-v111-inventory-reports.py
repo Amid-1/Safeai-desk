@@ -29,7 +29,7 @@ LEGACY_CASES = frozenset({
     'populatedV109UpgradeInvalidatesOldGrantsAndRejectsUnsafeSource',
     'productionMigrationResourceIsolationExcludesTestV0WithoutChangingGlobalClasspath',
 })
-MIN_FULL_TESTS = 3286
+MIN_FULL_TESTS = 3287
 FAILURE_TAGS = ('failure', 'error', 'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError')
 PERFORMANCE_MARKERS = (
     'V111 EXTENDED MUTATION PASS: request binding and enabled reviewer grant killed; exact function restored; no permit or deletion',
@@ -57,7 +57,11 @@ MARKERS = (
     'V111 TWO DB RECONCILIATION PASS: wrong-manifest 0|0|0',
     'V111 TWO DB RECONCILIATION PASS: login-denied 0|0|0',
     'V111 TWO DB RECONCILIATION PASS: post-consumption-hold 1|1|1',
-    'V111 TWO DB ACCEPTANCE PASS: 4 cases; synthetic Trust and step-up events; no PERMIT',
+    'V111 TWO DB RECONCILIATION PASS: trust-invalid-signature 0|0|0',
+    'V111 TWO DB RECONCILIATION PASS: trust-stale-snapshot 0|0|0',
+    'V111 TWO DB RECONCILIATION PASS: trust-pre-consumption-rotation 0|0|0',
+    'V111 TWO DB RECONCILIATION PASS: trust-post-consumption-rotation 1|1|1',
+    'V111 TWO DB ACCEPTANCE PASS: 8 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT',
     'V111 RESTORE BACKEND PASS: old and latest dumps; exact history and evidence; source ACL; revoked grant and hold',
     'V111 RESTORE CORRUPTION PASS: truncated Backend archive rejected; no restored history',
     'V111 RESTORE PAIR PASS: latest pair matches external lab checkpoint; three stale combinations and missing evidence blocked',
@@ -101,6 +105,10 @@ def verify(directory: Path, *, complete: bool = False) -> None:
                 need(re.fullmatch(r'V111 COMBINED LOAD METRICS: samples=12; valid_max_ms=[0-9]+; wrong_request_max_ms=[0-9]+; wrong_org_max_ms=[0-9]+', metrics[0]) is not None,
                      'Malformed combined load metrics')
             if name == MAIN_CASE:
+                # Reject extra/contradictory claims, not just missing expected lines.
+                expected_two_db = [m for m in MARKERS if m.startswith('V111 TWO DB ')]
+                actual_two_db = [line for line in output if line.startswith('V111 TWO DB ')]
+                need(sorted(actual_two_db) == sorted(expected_two_db), 'Unexpected two-database evidence')
                 checkpoints = [line for line in output if line.startswith('V111 RESTORE ATTESTATION CHECKPOINT:')]
                 need(len(checkpoints) == 1, 'Missing or duplicate restore checkpoint')
                 checkpoint = re.fullmatch(r'V111 RESTORE ATTESTATION CHECKPOINT: expected=([0-9a-f]{64}) old=([0-9a-f]{64}) latest=([0-9a-f]{64})', checkpoints[0])
@@ -117,7 +125,7 @@ def verify(directory: Path, *, complete: bool = False) -> None:
             owner = MARKER_OWNERS.get(line)
             if line.startswith('V111 COMBINED LOAD METRICS:'):
                 owner = PERFORMANCE_CASE
-            elif line.startswith('V111 RESTORE ATTESTATION CHECKPOINT:'):
+            elif line.startswith(('V111 RESTORE ATTESTATION CHECKPOINT:', 'V111 TWO DB ')):
                 owner = MAIN_CASE
             need(owner is None or owner == name, f'Misplaced V111 evidence: {name}')
     if complete:

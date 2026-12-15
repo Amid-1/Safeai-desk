@@ -54,7 +54,7 @@ final class LabIndependentInventoryTest {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
     }
 
-    private static final class Fixture {
+    static final class Fixture {
         final LabCandidateHandoff.Intent original = LabPersistentIntentTest.fixture();
         final List<UUID> messages = List.of(new UUID(-1, 1), new UUID(0, 5));
         final List<UUID> retrievals = List.of(new UUID(0, 6));
