@@ -306,7 +306,7 @@ class V111InventoryReportTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.xml = self.root / f'TEST-{self.gate.CLASS}.xml'
-        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='4', failures='0', errors='0', skipped='0')
+        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='5', failures='0', errors='0', skipped='0')
         self.case = ET.SubElement(self.suite,'testcase',name=self.gate.MAIN_CASE,classname=self.gate.CLASS)
         self.output = ET.SubElement(self.case,'system-out')
         self.checkpoint = 'V111 RESTORE ATTESTATION CHECKPOINT: expected=' + 'a'*64 + ' old=' + 'b'*64 + ' latest=' + 'a'*64
@@ -320,6 +320,10 @@ class V111InventoryReportTests(unittest.TestCase):
         self.concurrency = ET.SubElement(self.suite, 'testcase', name=self.gate.CONCURRENCY_CASE, classname=self.gate.CLASS)
         self.concurrency_output = ET.SubElement(self.concurrency, 'system-out')
         self.concurrency_output.text = '\n'.join(self.gate.CONCURRENCY_MARKERS)
+        self.performance = ET.SubElement(self.suite, 'testcase', name=self.gate.PERFORMANCE_CASE, classname=self.gate.CLASS)
+        self.performance_output = ET.SubElement(self.performance, 'system-out')
+        self.metrics = 'V111 COMBINED LOAD METRICS: samples=12; valid_max_ms=123; wrong_request_max_ms=2; wrong_org_max_ms=3'
+        self.performance_output.text = '\n'.join((*self.gate.PERFORMANCE_MARKERS, self.metrics))
 
     def verify(self):
         ET.ElementTree(self.suite).write(self.xml)
@@ -345,19 +349,19 @@ class V111InventoryReportTests(unittest.TestCase):
 
     def test_missing_case(self):
         self.suite.remove(self.case)
-        self.suite.set('tests','3')
+        self.suite.set('tests','4')
         with self.assertRaises(ValueError):
             self.verify()
 
     def test_missing_boundary_case(self):
         self.suite.remove(self.boundary)
-        self.suite.set('tests', '3')
+        self.suite.set('tests', '4')
         with self.assertRaises(ValueError):
             self.verify()
 
     def test_missing_retrieval_case(self):
         self.suite.remove(self.retrieval)
-        self.suite.set('tests', '3')
+        self.suite.set('tests', '4')
         with self.assertRaisesRegex(ValueError, 'Missing real V111 cases'):
             self.verify()
 
@@ -385,7 +389,7 @@ class V111InventoryReportTests(unittest.TestCase):
 
     def test_old_fix32m_report_is_not_accepted(self):
         self.suite.remove(self.concurrency)
-        self.suite.set('tests', '3')
+        self.suite.set('tests', '4')
         with self.assertRaisesRegex(ValueError, 'Missing real V111 cases'):
             self.verify()
 
@@ -457,6 +461,42 @@ class V111InventoryReportTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Restore checkpoint mismatch'):
                     self.verify()
 
+    def test_missing_combined_case(self):
+        self.suite.remove(self.performance)
+        self.suite.set('tests', '4')
+        with self.assertRaisesRegex(ValueError, 'Missing real V111 cases'):
+            self.verify()
+
+    def test_combined_markers_required_exactly_once(self):
+        baseline = self.performance_output.text
+        for marker in self.gate.PERFORMANCE_MARKERS:
+            for replacement in ('', marker + '\n' + marker):
+                with self.subTest(marker=marker, replacement=replacement):
+                    self.performance_output.text = baseline.replace(marker, replacement)
+                    with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+                        self.verify()
+
+    def test_combined_metrics_required_and_well_formed(self):
+        baseline = self.performance_output.text
+        for replacement in ('', self.metrics + '\n' + self.metrics,
+                            self.metrics.replace('samples=12', 'samples=11'),
+                            self.metrics.replace('valid_max_ms=123', 'valid_max_ms=-1')):
+            with self.subTest(replacement=replacement):
+                self.performance_output.text = baseline.replace(self.metrics, replacement)
+                with self.assertRaisesRegex(ValueError, 'combined load metrics'):
+                    self.verify()
+
+    def test_combined_markers_in_wrong_case(self):
+        self.output.text += '\n' + self.performance_output.text
+        self.performance_output.text = ''
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+            self.verify()
+
+    def test_combined_case_skipped_even_with_markers(self):
+        ET.SubElement(self.performance, 'skipped')
+        with self.assertRaisesRegex(ValueError, 'Failed, skipped or flaky case'):
+            self.verify()
+
     def test_failed_or_skipped_case(self):
         for tag in ('failure','error','skipped','flakyFailure','rerunError'):
             with self.subTest(tag=tag):
@@ -464,6 +504,88 @@ class V111InventoryReportTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.verify()
                 self.case.remove(child)
+
+
+    def test_misplaced_duplicate_marker(self):
+        self.boundary_output.text += '\n' + self.gate.MARKERS[0]
+        with self.assertRaisesRegex(ValueError, 'Misplaced V111 evidence'):
+            self.verify()
+
+    def test_duplicate_system_out(self):
+        ET.SubElement(self.case, 'system-out').text = 'extra output'
+        with self.assertRaisesRegex(ValueError, 'Duplicate V111 system-out'):
+            self.verify()
+
+    def test_full_rejects_selected_only(self):
+        self.verify()
+        with self.assertRaisesRegex(ValueError, 'Missing historical migration cases'):
+            self.gate.verify_full(self.root)
+
+    def prepare_full(self):
+        for name in sorted(self.gate.LEGACY_CASES):
+            ET.SubElement(self.suite, 'testcase', name=name, classname=self.gate.CLASS)
+        self.suite.set('tests', str(len(self.suite.findall('testcase'))))
+        self.verify()
+        authority = load('authority_full_fixture', 'check-v110-authority-reports.py')
+        suite = ET.Element('testsuite', name=authority.CLASS, tests=str(len(authority.CASES)),
+                           failures='0', errors='0', skipped='0')
+        for name in sorted(authority.CASES):
+            ET.SubElement(suite, 'testcase', name=name, classname=authority.CLASS)
+        self.authority_xml = self.root / f'TEST-{authority.CLASS}.xml'
+        ET.ElementTree(suite).write(self.authority_xml)
+        standard = load('standard_full_fixture', 'check-maven-reports.py')
+        remaining = self.gate.MIN_FULL_TESTS - len(self.suite.findall('testcase')) - len(authority.CASES)
+        self.other = ET.Element('testsuite', name='SyntheticFixture', tests=str(remaining),
+                                failures='0', errors='0', skipped=str(len(standard.STANDARD_SKIPS)))
+        for cls, name in sorted(standard.STANDARD_SKIPS):
+            ET.SubElement(ET.SubElement(self.other, 'testcase', name=name, classname=cls), 'skipped')
+        for i in range(remaining - len(standard.STANDARD_SKIPS)):
+            ET.SubElement(self.other, 'testcase', name=f'fixture{i}', classname='SyntheticFixture')
+        self.other_xml = self.root / 'TEST-SyntheticFixture.xml'
+        ET.ElementTree(self.other).write(self.other_xml)
+
+    def test_full_complete_fixture(self):
+        self.prepare_full()
+        self.assertEqual(self.gate.MIN_FULL_TESTS, self.gate.verify_full(self.root))
+
+    def test_full_missing_authority(self):
+        self.prepare_full()
+        self.authority_xml.unlink()
+        with self.assertRaises(OSError):
+            self.gate.verify_full(self.root)
+
+    def test_full_rejects_count_regression(self):
+        self.prepare_full()
+        self.other.remove(self.other[-1])
+        self.other.set('tests', str(len(self.other)))
+        ET.ElementTree(self.other).write(self.other_xml)
+        with self.assertRaisesRegex(ValueError, 'below'):
+            self.gate.verify_full(self.root)
+
+    def test_full_rejects_wrong_skips(self):
+        self.prepare_full()
+        self.other[0].set('name', 'wrongSkip')
+        ET.ElementTree(self.other).write(self.other_xml)
+        with self.assertRaisesRegex(ValueError, 'skip inventory mismatch'):
+            self.gate.verify_full(self.root)
+
+    def test_full_rejects_flaky_outside_v111(self):
+        self.prepare_full()
+        ET.SubElement(self.other[-1], 'flakyFailure')
+        ET.ElementTree(self.other).write(self.other_xml)
+        with self.assertRaisesRegex(ValueError, 'Failed or flaky Backend test'):
+            self.gate.verify_full(self.root)
+
+    def test_full_rejects_inconsistent_report_counts(self):
+        self.prepare_full()
+        for field, value in (('tests', '1'), ('skipped', '0')):
+            with self.subTest(field=field):
+                previous = self.other.get(field)
+                self.other.set(field, value)
+                ET.ElementTree(self.other).write(self.other_xml)
+                with self.assertRaisesRegex(ValueError, 'count mismatch'):
+                    self.gate.verify_full(self.root)
+                self.other.set(field, previous)
 
 
 class CodeqlWrapperStartupTests(unittest.TestCase):

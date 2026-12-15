@@ -2,6 +2,7 @@
 """Require the real V111 inventory tests in Backend CI, with no skipped cases."""
 from pathlib import Path
 import re
+import runpy
 import sys
 from xml.etree import ElementTree as ET
 
@@ -10,7 +11,30 @@ MAIN_CASE = 'v111ProvisioningUpgradeAndInventoryIsolation'
 BOUNDARY_CASE = 'v111MessageBoundariesAndMutation'
 RETRIEVAL_CASE = 'v111HistoricalRetrievalBoundaries'
 CONCURRENCY_CASE = 'v111ConcurrentObservationsAndDrift'
-CASES = frozenset({MAIN_CASE, BOUNDARY_CASE, RETRIEVAL_CASE, CONCURRENCY_CASE})
+PERFORMANCE_CASE = 'v111CombinedInventoryLoadAndMutations'
+CASES = frozenset({MAIN_CASE, BOUNDARY_CASE, RETRIEVAL_CASE, CONCURRENCY_CASE, PERFORMANCE_CASE})
+# Frozen minimum for the accepted Fix3.2p inventory migration suite.
+# Full runs must not silently lose historical security tests.
+LEGACY_CASES = frozenset({
+    'cleanInstallRunsActualMigrationMainAndEnforcesV106AndV107Guards',
+    'upgradeFromV105PreservesChatAndRequestEvidenceAndEnforcesAllGuards',
+    'upgradeFromV106PreservesExistingEpochsAndInstallsV107',
+    'upgradeSealedV106RetainsRevokedCandidateAndAllReservedIdentifiers',
+    'v105HoldBlocksRealV86WorkerAndResumeButAllowsTwoPersonCancellation',
+    'upgradeFromV107RevokesHistoricalInvokerGrantsWithoutChangingEvidence',
+    'privateV105GuardsPreserveIndependentAuthorityAndProofAfterV108',
+    'nullDecisionReasonAndWithdrawalDuringHoldFailClosed',
+    'expiredPreviewCannotBeUsedByLongLivedTransaction',
+    'upgradeV108ToLatestUsesIndependentGrantRegistryAndRealInventory',
+    'populatedV109UpgradeInvalidatesOldGrantsAndRejectsUnsafeSource',
+    'productionMigrationResourceIsolationExcludesTestV0WithoutChangingGlobalClasspath',
+})
+MIN_FULL_TESTS = 3286
+FAILURE_TAGS = ('failure', 'error', 'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError')
+PERFORMANCE_MARKERS = (
+    'V111 EXTENDED MUTATION PASS: request binding and enabled reviewer grant killed; exact function restored; no permit or deletion',
+    'V111 COMBINED INVENTORY PASS: 10000 messages and 10000 retrievals; exact UUIDs; 4 valid and 8 denied queries; 4 clients; 5s query limits',
+)
 CONCURRENCY_MARKERS = (
     'V111 CONCURRENCY POLICY PASS: uncommitted hidden; committed visible in READ COMMITTED; stale isolation rejected',
     'V111 CONCURRENCY AUTHORITY PASS: revocation commit; inventory asymmetry; new grant generation',
@@ -18,6 +42,7 @@ CONCURRENCY_MARKERS = (
     'V111 CONCURRENCY LOCK PASS: source lock timeout; same connection recovered; exactly one deadlock victim',
     'V111 CONCURRENCY INVENTORY PASS: archived write denied; restore and rearchive invalidate old scope; no permit or deletion',
     'V111 CONCURRENCY PASS: 5 parallel batches of 4 clients; policy, authority, hold, timeout, deadlock and inventory drift',
+    'V111 RESOURCE VERSION MUTATION PASS: stale archived scope exposed by mutant; exact function restored; original denies',
 )
 RETRIEVAL_MARKER = 'V111 HISTORICAL RETRIEVAL PASS: V75 upgrade; exact 10000 UUIDs; 10001 denied; 2 mutations killed'
 RETRIEVAL_PERFORMANCE_MARKER = 'V111 RETRIEVAL PERFORMANCE PASS: analyzed plans; all source calls bounded at 5s'
@@ -46,7 +71,13 @@ def need(ok: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def verify(directory: Path) -> None:
+CASE_MARKERS = {MAIN_CASE: MARKERS, BOUNDARY_CASE: (BOUNDARY_MARKER,),
+                RETRIEVAL_CASE: (RETRIEVAL_MARKER, RETRIEVAL_PERFORMANCE_MARKER),
+                CONCURRENCY_CASE: CONCURRENCY_MARKERS, PERFORMANCE_CASE: PERFORMANCE_MARKERS}
+MARKER_OWNERS = {marker: name for name, markers in CASE_MARKERS.items() for marker in markers}
+
+
+def verify(directory: Path, *, complete: bool = False) -> None:
     root = ET.parse(directory / f'TEST-{CLASS}.xml').getroot()
     need(root.tag == 'testsuite' and root.get('name') == CLASS, 'Invalid V111 suite')
     cases = root.findall('testcase')
@@ -58,12 +89,17 @@ def verify(directory: Path) -> None:
         name = case.get('name')
         need(case.get('classname') == CLASS and name not in seen, 'Invalid or duplicate V111 case')
         need(not any(case.find(t) is not None for t in ('failure', 'error', 'skipped', 'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError')), f'Failed, skipped or flaky case: {name}')
+        outputs = case.findall('system-out')
+        need(len(outputs) <= 1, f'Duplicate V111 system-out: {name}')
+        output = (case.findtext('system-out') or '').splitlines()
         if name in CASES:
-            output = (case.findtext('system-out') or '').splitlines()
-            for marker in {MAIN_CASE: MARKERS, BOUNDARY_CASE: (BOUNDARY_MARKER,),
-                           RETRIEVAL_CASE: (RETRIEVAL_MARKER, RETRIEVAL_PERFORMANCE_MARKER),
-                           CONCURRENCY_CASE: CONCURRENCY_MARKERS}[name]:
+            for marker in CASE_MARKERS[name]:
                 need(output.count(marker) == 1, f'Missing or duplicate V111 result: {marker}')
+            if name == PERFORMANCE_CASE:
+                metrics = [line for line in output if line.startswith('V111 COMBINED LOAD METRICS:')]
+                need(len(metrics) == 1, 'Missing or duplicate combined load metrics')
+                need(re.fullmatch(r'V111 COMBINED LOAD METRICS: samples=12; valid_max_ms=[0-9]+; wrong_request_max_ms=[0-9]+; wrong_org_max_ms=[0-9]+', metrics[0]) is not None,
+                     'Malformed combined load metrics')
             if name == MAIN_CASE:
                 checkpoints = [line for line in output if line.startswith('V111 RESTORE ATTESTATION CHECKPOINT:')]
                 need(len(checkpoints) == 1, 'Missing or duplicate restore checkpoint')
@@ -73,13 +109,64 @@ def verify(directory: Path) -> None:
                 need(expected == latest and old != latest, 'Restore checkpoint mismatch')
         seen.add(name)
     need(CASES <= seen, f'Missing real V111 cases: {sorted(CASES - seen)}')
+    # Check misplaced evidence after checking mandatory markers, so an absent
+    # result in its owning test is reported as missing rather than credited.
+    for case in cases:
+        name = case.get('name')
+        for line in (case.findtext('system-out') or '').splitlines():
+            owner = MARKER_OWNERS.get(line)
+            if line.startswith('V111 COMBINED LOAD METRICS:'):
+                owner = PERFORMANCE_CASE
+            elif line.startswith('V111 RESTORE ATTESTATION CHECKPOINT:'):
+                owner = MAIN_CASE
+            need(owner is None or owner == name, f'Misplaced V111 evidence: {name}')
+    if complete:
+        need(LEGACY_CASES <= seen, f'Missing historical migration cases: {sorted(LEGACY_CASES - seen)}')
+
+
+def verify_full(directory: Path) -> int:
+    """Require full standard Backend reports, not a successful selected test run."""
+    verify(directory, complete=True)
+    authority = runpy.run_path(str(Path(__file__).with_name('check-v110-authority-reports.py')))
+    authority['verify'](directory)
+    standard = runpy.run_path(str(Path(__file__).with_name('check-maven-reports.py')))
+    allowed_skips = standard['STANDARD_SKIPS']
+    total = 0
+    skips = []
+    for report in sorted(directory.glob('TEST-*.xml')):
+        root = ET.parse(report).getroot()
+        cases = root.findall('testcase')
+        need(root.tag == 'testsuite' and int(root.attrib['tests']) == len(cases),
+             f'Full Backend suite count mismatch: {report.name}')
+        for field in ('failures', 'errors'):
+            need(int(root.attrib[field]) == 0, f'Full Backend suite {field}: {report.name}')
+        observed_skips = 0
+        for case in cases:
+            key = (case.get('classname'), case.get('name'))
+            need(all(key), f'Missing test identity: {report.name}')
+            need(not any(case.find(tag) is not None for tag in FAILURE_TAGS),
+                 f'Failed or flaky Backend test: {key}')
+            if case.find('skipped') is not None:
+                observed_skips += 1
+                skips.append(key)
+        need(int(root.attrib['skipped']) == observed_skips, f'Backend skip count mismatch: {report.name}')
+        total += len(cases)
+    need(total >= MIN_FULL_TESTS, f'Full Backend test count {total} below {MIN_FULL_TESTS}')
+    need(set(skips) == allowed_skips and len(skips) == len(allowed_skips),
+         'Full Backend skip inventory mismatch')
+    return total
 
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) != 2:
-            raise ValueError('Expected one Surefire report directory')
-        verify(Path(sys.argv[1]))
+        if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != '--full'):
+            raise ValueError('Expected one Surefire report directory and optional --full')
+        directory = Path(sys.argv[1])
+        if len(sys.argv) == 3:
+            total = verify_full(directory)
+            print(f'V111 FULL BACKEND REPORTS PASS: {total} tests; six reviewed skips; V110 and V111 complete')
+        else:
+            verify(directory)
     except (OSError, ValueError, KeyError, ET.ParseError) as exc:
         print(f'V111 INVENTORY REPORTS BLOCKED: {exc}', file=sys.stderr)
         raise SystemExit(1)

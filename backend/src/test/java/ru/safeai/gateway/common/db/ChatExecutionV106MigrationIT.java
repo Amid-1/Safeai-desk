@@ -1128,14 +1128,7 @@ class ChatExecutionV106MigrationIT {
                     // Bulk historical import followed immediately by observation must not rely
                     // on an asynchronous autovacuum/analyze cycle or planner defaults.
                     explainHistoricalInventory(owner, limit, "before-statistics", false);
-                    execute(owner, "ANALYZE public.chat_messages, public.chat_turns, public.knowledge_retrieval_runs, "
-                        + "public.erasure_requests_v103, public.erasure_reviews_v105, public.chat_sessions, "
-                        + "public.users, public.organizations, public.user_roles, public.roles, "
-                        + "public.erasure_review_authorities_v105, public.erasure_review_events_v105, "
-                        + "public.platform_erasure_policy_v102, public.chat_retention_holds_v86, "
-                        + "public.erasure_review_holds_v105, public.chat_erasure_operations_v86, "
-                        + "public.model_execution_attempts, public.model_execution_plans, "
-                        + "public.knowledge_rag_execution_permits_v85, public.knowledge_rag_execution_attempt_leases_v85");
+                    analyzeV111Inventory(owner);
                     explainHistoricalInventory(owner, limit, "after-statistics", false);
                     explainHistoricalInventory(owner, limit, "after-statistics-execution", true);
                     execute(root, "ALTER ROLE " + login + " LOGIN PASSWORD '" + PASSWORD + "'");
@@ -1192,6 +1185,214 @@ class ChatExecutionV106MigrationIT {
         }
         System.out.println("V111 RETRIEVAL PERFORMANCE PASS: analyzed plans; all source calls bounded at 5s");
         System.out.println("V111 HISTORICAL RETRIEVAL PASS: V75 upgrade; exact 10000 UUIDs; 10001 denied; 2 mutations killed");
+    }
+
+    /** Simultaneous maximum-size message and historical retrieval lists. All data
+     * and all mutations remain in a fresh disposable PostgreSQL cluster. */
+    @Test
+    void v111CombinedInventoryLoadAndMutations() throws Exception {
+        try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
+                .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)
+                .withEnv("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256")) {
+            pg.start();
+            String url = pg.getJdbcUrl();
+            bootstrap(url, pg.getUsername());
+            migrateToHistoricalVersion(url, "75");
+            List<UUID> retrievals;
+            try (var owner = connect(url, MIGRATOR)) {
+                retrievals = seedHistoricalRetrievals(owner, 10_000);
+            }
+            migrate(url);
+            String login = "safeai_erasure_inventory_source";
+            try (var root = connect(url, pg.getUsername()); var owner = connect(url, MIGRATOR);
+                    var app = connect(url, APP)) {
+                // The chat is not yet archived. Add normal messages using the
+                // same supported insert contract as the existing boundary fixture.
+                try (var st = owner.prepareStatement("""
+                    INSERT INTO public.chat_messages(id,session_id,organization_id,role,content,client_request_id,
+                        created_at,status,usage_status,pricing_status)
+                    SELECT gen_random_uuid(),?,?,'USER','combined-load-fixture',gen_random_uuid(),
+                        transaction_timestamp(),'COMPLETED','NOT_APPLICABLE','NOT_APPLICABLE'
+                    FROM generate_series(1,10000)
+                    """)) {
+                    st.setObject(1, CHAT);
+                    st.setObject(2, ORG);
+                    st.setQueryTimeout(120);
+                    assertEquals(10_000, st.executeUpdate());
+                }
+                assertEquals(20_001L, number(owner, "SELECT count(*) FROM public.chat_messages WHERE session_id=" + lit(CHAT)));
+                assertEquals(10_001L, number(owner, "SELECT count(*) FROM public.knowledge_retrieval_runs"));
+                var expectedMessages = new java.util.ArrayList<UUID>();
+                try (var st = owner.createStatement(); var rs = st.executeQuery("SELECT id FROM public.chat_messages "
+                        + "WHERE session_id=" + lit(CHAT) + " AND content='combined-load-fixture' ORDER BY id")) {
+                    while (rs.next()) expectedMessages.add(rs.getObject(1, UUID.class));
+                }
+                List<UUID> messages = List.copyOf(expectedMessages);
+                assertEquals(10_000, messages.size());
+                assertEquals(10_000, retrievals.size());
+                seedHistoricalCase(owner);
+                execute(owner, "INSERT INTO public.erasure_review_actor_keys_v105(key_id,secret) VALUES (1,decode('" + PROOF_KEY + "','hex'))");
+                execute(owner, "INSERT INTO public.erasure_review_authorities_v105(organization_id,user_id,authority,enabled) VALUES("
+                    + lit(ORG) + "," + lit(LEGAL_A) + ",'REVIEW',true)");
+                app.setAutoCommit(false);
+                try {
+                    approveV111Fixture(app);
+                    app.commit();
+                } finally {
+                    app.rollback();
+                    app.setAutoCommit(true);
+                }
+                analyzeV111Inventory(owner);
+                explainHistoricalInventory(owner, 10_000, "combined-statistics-execution", true);
+                execute(root, "ALTER ROLE " + login + " LOGIN PASSWORD '" + PASSWORD + "'");
+                try (var source = connect(url, login)) {
+                    execute(source, "SET statement_timeout='5s'");
+                    UUID wrongRequest = UUID.randomUUID(), wrongOrg = UUID.randomUUID();
+                    assertV111CombinedRow(source, REQUEST, ORG, messages, retrievals, true);
+                    assertV111CombinedRow(source, wrongRequest, ORG, messages, retrievals, false);
+                    assertV111CombinedRow(source, REQUEST, wrongOrg, messages, retrievals, false);
+                    runV111CombinedLoad(url, login, messages, retrievals, wrongRequest, wrongOrg);
+
+                    // Each mutation is a genuine negative-control failure, not just
+                    // a text comparison. Restore the exact reviewed body in finally.
+                    String routine = "public.observe_execution_inventory_v111(uuid,uuid)";
+                    String definition = text(owner, "SELECT pg_get_functiondef('" + routine + "'::regprocedure)");
+                    String requestPredicate = "r.id=p_request AND ";
+                    assertEquals(1, definition.split(java.util.regex.Pattern.quote(requestPredicate), -1).length - 1);
+                    try {
+                        execute(owner, definition.replace(requestPredicate, ""));
+                        assertV111CombinedRow(source, wrongRequest, ORG, messages, retrievals, true);
+                    } finally {
+                        execute(owner, definition);
+                    }
+                    assertV111CombinedRow(source, wrongRequest, ORG, messages, retrievals, false);
+                    assertV111CombinedRow(source, REQUEST, ORG, messages, retrievals, true);
+
+                    String authorityPredicate = "AND a.enabled";
+                    assertEquals(1, definition.split(java.util.regex.Pattern.quote(authorityPredicate), -1).length - 1);
+                    String grant = "UPDATE public.erasure_review_authorities_v105 SET enabled=";
+                    String scope = " WHERE organization_id=" + lit(ORG) + " AND user_id=" + lit(LEGAL_A) + " AND authority='REVIEW'";
+                    execute(owner, grant + "false" + scope);
+                    try {
+                        assertV111CombinedRow(source, REQUEST, ORG, messages, retrievals, false);
+                        try {
+                            execute(owner, definition.replace(authorityPredicate, ""));
+                            assertV111CombinedRow(source, REQUEST, ORG, messages, retrievals, true);
+                        } finally {
+                            execute(owner, definition);
+                        }
+                        assertV111CombinedRow(source, REQUEST, ORG, messages, retrievals, false);
+                    } finally {
+                        execute(owner, grant + "true" + scope);
+                    }
+                    assertV111CombinedRow(source, REQUEST, ORG, messages, retrievals, true);
+                    assertEquals(definition, text(owner, "SELECT pg_get_functiondef('" + routine + "'::regprocedure)"));
+                    assertEquals(0L, number(owner, "SELECT count(*) FROM public.erasure_execution_permits_v106"));
+                    assertEquals(0L, number(owner, "SELECT count(*) FROM public.chat_erasure_operations_v86"));
+                    assertEquals(20_001L, number(owner, "SELECT count(*) FROM public.chat_messages WHERE session_id=" + lit(CHAT)));
+                    assertEquals(10_001L, number(owner, "SELECT count(*) FROM public.knowledge_retrieval_runs"));
+                } finally {
+                    execute(root, "ALTER ROLE " + login + " NOLOGIN PASSWORD NULL");
+                }
+            }
+            migrate(url); // Exact reviewed routine body and ACL must pass again.
+        }
+        System.out.println("V111 EXTENDED MUTATION PASS: request binding and enabled reviewer grant killed; exact function restored; no permit or deletion");
+        System.out.println("V111 COMBINED INVENTORY PASS: 10000 messages and 10000 retrievals; exact UUIDs; 4 valid and 8 denied queries; 4 clients; 5s query limits");
+    }
+
+    private static void analyzeV111Inventory(Connection owner) throws SQLException {
+        execute(owner, "ANALYZE public.chat_messages, public.chat_turns, public.knowledge_retrieval_runs, "
+                + "public.erasure_requests_v103, public.erasure_reviews_v105, public.chat_sessions, "
+                + "public.users, public.organizations, public.user_roles, public.roles, "
+                + "public.erasure_review_authorities_v105, public.erasure_review_events_v105, "
+                + "public.platform_erasure_policy_v102, public.chat_retention_holds_v86, "
+                + "public.erasure_review_holds_v105, public.chat_erasure_operations_v86, "
+                + "public.model_execution_attempts, public.model_execution_plans, "
+                + "public.knowledge_rag_execution_permits_v85, public.knowledge_rag_execution_attempt_leases_v85");
+    }
+
+    /** Query and materialize both ordered arrays, not only their cardinalities.
+     * A mutated wrong-request query deliberately returns the original request;
+     * the caller then proves the same query denies after restoring the function. */
+    private static long assertV111CombinedRow(Connection source, UUID request, UUID org,
+            List<UUID> messages, List<UUID> retrievals, boolean expected) throws SQLException {
+        long started = System.nanoTime();
+        try (var st = source.prepareStatement("SELECT * FROM public.observe_execution_inventory_v111(?,?)")) {
+            st.setObject(1, request);
+            st.setObject(2, org);
+            st.setQueryTimeout(5);
+            try (var rs = st.executeQuery()) {
+                if (expected) {
+                    assertTrue(rs.next());
+                    assertEquals(REQUEST, rs.getObject("request_id", UUID.class));
+                    assertEquals(ORG, rs.getObject("organization_id", UUID.class));
+                    assertEquals(OWNER, rs.getObject("owner_id", UUID.class));
+                    assertEquals(CHAT, rs.getObject("chat_id", UUID.class));
+                    assertEquals(1L, rs.getLong("case_version"));
+                    assertEquals(1L, rs.getLong("resource_version"));
+                    assertEquals("b".repeat(64), rs.getString("intake_digest"));
+                    assertNotNull(rs.getTimestamp("observed_at"));
+                    var messageIds = rs.getArray("message_ids");
+                    assertNotNull(messageIds);
+                    try {
+                        var retrievalIds = rs.getArray("retrieval_run_ids");
+                        assertNotNull(retrievalIds);
+                        try {
+                            assertEquals(messages, List.of((UUID[]) messageIds.getArray()));
+                            assertEquals(retrievals, List.of((UUID[]) retrievalIds.getArray()));
+                        } finally {
+                            retrievalIds.free();
+                        }
+                    } finally {
+                        messageIds.free();
+                    }
+                }
+                assertFalse(rs.next(), "Unexpected additional or unauthorized inventory row");
+            }
+        }
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+    }
+
+    private static void runV111CombinedLoad(String url, String login, List<UUID> messages,
+            List<UUID> retrievals, UUID wrongRequest, UUID wrongOrg) throws Exception {
+        var ready = new CountDownLatch(4);
+        var go = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<List<Long>>>();
+            try {
+                for (int i = 0; i < 4; i++) {
+                    tasks.add(pool.submit(() -> {
+                        try (var source = connect(url, login)) {
+                            execute(source, "SET statement_timeout='5s'");
+                            ready.countDown();
+                            assertTrue(go.await(10, TimeUnit.SECONDS));
+                            return List.of(
+                                assertV111CombinedRow(source, REQUEST, ORG, messages, retrievals, true),
+                                assertV111CombinedRow(source, wrongRequest, ORG, messages, retrievals, false),
+                                assertV111CombinedRow(source, REQUEST, wrongOrg, messages, retrievals, false));
+                        }
+                    }));
+                }
+                assertTrue(ready.await(10, TimeUnit.SECONDS), "All four independent clients must be ready");
+                go.countDown();
+                long validMax = 0, wrongRequestMax = 0, wrongOrgMax = 0;
+                for (var task : tasks) {
+                    var timings = task.get(25, TimeUnit.SECONDS);
+                    validMax = Math.max(validMax, timings.get(0));
+                    wrongRequestMax = Math.max(wrongRequestMax, timings.get(1));
+                    wrongOrgMax = Math.max(wrongOrgMax, timings.get(2));
+                }
+                // Diagnostic end-to-end timings include JDBC array decoding;
+                // PostgreSQL and JDBC enforce the actual query limits separately.
+                System.out.println("V111 COMBINED LOAD METRICS: samples=12; valid_max_ms=" + validMax
+                    + "; wrong_request_max_ms=" + wrongRequestMax + "; wrong_org_max_ms=" + wrongOrgMax);
+            } finally {
+                go.countDown();
+                pool.shutdownNow();
+                assertTrue(pool.awaitTermination(20, TimeUnit.SECONDS));
+            }
+        }
     }
 
     @Test
@@ -1377,6 +1578,22 @@ class ChatExecutionV106MigrationIT {
                     assertEquals(2L, number(owner, "SELECT count(*) FROM public.chat_messages WHERE session_id=" + lit(CHAT)));
                     assertTrue(flag(owner, "SELECT c.version>r.expected_resource_version FROM public.chat_sessions c JOIN public.erasure_requests_v103 r ON r.resource_id=c.id WHERE r.id=" + lit(REQUEST)));
                     assertV111Parallel(url, login, authorityReader, rows, false, false);
+                    String routine = "public.observe_execution_inventory_v111(uuid,uuid)";
+                    String definition = text(owner, "SELECT pg_get_functiondef('" + routine + "'::regprocedure)");
+                    String versionPredicate = "AND c.version=r.expected_resource_version";
+                    assertEquals(1, definition.split(java.util.regex.Pattern.quote(versionPredicate), -1).length - 1);
+                    String currentIds = text(owner, "SELECT array_agg(id ORDER BY id)::text FROM public.chat_messages WHERE session_id=" + lit(CHAT));
+                    try {
+                        execute(owner, definition.replace(versionPredicate, ""));
+                        assertEquals(1L, number(source, rows), "Removing version binding must expose the stale request");
+                        assertEquals(currentIds, text(source, "SELECT message_ids::text FROM " + call));
+                        assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                    } finally {
+                        execute(owner, definition);
+                    }
+                    assertEquals(0L, number(source, rows));
+                    assertEquals(definition, text(owner, "SELECT pg_get_functiondef('" + routine + "'::regprocedure)"));
+                    System.out.println("V111 RESOURCE VERSION MUTATION PASS: stale archived scope exposed by mutant; exact function restored; original denies");
                     assertEquals("V106 test content", text(owner, "SELECT content FROM public.chat_messages WHERE id=" + lit(MESSAGE)));
                     assertEquals("new-scope-fixture", text(owner, "SELECT content FROM public.chat_messages WHERE id=" + lit(added)));
                     assertEquals(0L, number(owner, "SELECT count(*) FROM public.erasure_execution_permits_v106"));

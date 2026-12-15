@@ -73,7 +73,7 @@ jobs:
 
       - name: Обязательная приёмка Inventory V111
         working-directory: .
-        run: python3 .github/scripts/check-v111-inventory-reports.py backend/target/surefire-reports
+        run: python3 .github/scripts/check-v111-inventory-reports.py backend/target/surefire-reports --full
 
       - name: Контроль всех локальных IT и инвентаризация модулей
         working-directory: .
