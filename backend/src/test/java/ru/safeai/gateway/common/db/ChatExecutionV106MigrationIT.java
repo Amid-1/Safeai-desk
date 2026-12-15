@@ -2059,6 +2059,7 @@ class ChatExecutionV106MigrationIT {
                     "concurrent-replay 1|1|1", "crash-recovery 1|1|1")) {
                 assertTrue(report.contains("V111 TWO DB RECONCILIATION PASS: " + marker), report);
             }
+            assertTrue(report.contains("V111 TWO DB CRYPTO EVIDENCE PASS: 3 isolated signer JVMs; strict receipt binding; tamper denied; no PERMIT"), report);
             assertTrue(report.contains("V111 TWO DB CRASH RECOVERY PASS: JVM halt 73 after commit; separate restart; SQLSTATE 23505; exact ledger unchanged"), report);
             assertTrue(report.contains("V111 TWO DB ACCEPTANCE PASS: 10 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT"), report);
             // The child has finished consuming; the hold has been committed. Revoke

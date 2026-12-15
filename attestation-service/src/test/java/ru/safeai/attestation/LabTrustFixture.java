@@ -17,6 +17,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 
@@ -28,12 +30,21 @@ final class LabTrustFixture {
                     byte[] rotatedSnapshot, byte[] rotatedPin) { }
 
     static Material create(Instant now, Instant until) throws Exception {
+        return create(now, until, Map.of());
+    }
+
+    static Material create(Instant now, Instant until, Map<Purpose, String> publicKeys) throws Exception {
+        if (!publicKeys.isEmpty() && !publicKeys.keySet().equals(java.util.Set.copyOf(LabEvidenceSignerFixture.ROLES))) {
+            throw new IllegalArgumentException("Three independent public lab keys required");
+        }
         var generator = KeyPairGenerator.getInstance("Ed25519");
         var root = generator.generateKeyPair();
         var hex = HexFormat.of();
         var keys = new ArrayList<KeyEntry>();
         for (var purpose : Purpose.values()) {
-            keys.add(new KeyEntry(purpose, purpose.name()+"-v1", hex.formatHex(generator.generateKeyPair().getPublic().getEncoded()),
+            String publicKey = publicKeys.containsKey(purpose) ? publicKeys.get(purpose)
+                : hex.formatHex(generator.generateKeyPair().getPublic().getEncoded());
+            keys.add(new KeyEntry(purpose, purpose.name()+"-v1", publicKey,
                 now.minusSeconds(60), until, false));
         }
         var snapshot = new Snapshot(UUID.randomUUID(), 1, now.minusSeconds(60), until, keys);
@@ -68,10 +79,16 @@ final class LabTrustFixture {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) throw new IllegalArgumentException("Disposable directory required");
+        if (args.length < 1 || args.length > 2 || (args.length == 2 && !"--external-lab-signers".equals(args[1]))) {
+            throw new IllegalArgumentException("Disposable directory required");
+        }
         Path directory = Path.of(args[0]);
         Instant now = Instant.now();
-        var material = create(now, now.plusSeconds(600));
+        var keys = new EnumMap<Purpose, String>(Purpose.class);
+        if (args.length == 2) {
+            for (var role : LabEvidenceSignerFixture.ROLES) keys.put(role, LabEvidenceSignerFixture.publicKey(directory, role));
+        }
+        var material = create(now, now.plusSeconds(600), keys);
         var snapshots = Files.createDirectory(directory.resolve("trust-snapshots"));
         var pins = Files.createDirectory(directory.resolve("trust-pins"));
         Files.write(snapshots.resolve("initial.bin"), material.snapshot());

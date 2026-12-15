@@ -42,6 +42,10 @@ class AttestationRegressionTest {
         assertEquals(67, LabTrustedContextTest.runChecks());
     }
     @Test
+    void cryptographicEvidenceV3() throws Exception {
+        assertEquals(132, LabCryptographicEvidenceV3Test.runChecks());
+    }
+    @Test
     void securityHardening() throws Exception {
         assertEquals(82, AttestationHardeningChecks.runChecks());
     }

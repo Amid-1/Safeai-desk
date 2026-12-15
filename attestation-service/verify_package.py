@@ -46,11 +46,13 @@ def main():
         require(PACKAGE + 'JdbcInventorySource.class' in entries, 'Missing independent inventory adapter')
         require(PACKAGE + 'IndependentTrustReader.class' in entries, 'Missing independent trust reader')
         require(PACKAGE + 'LabSourceEvidenceV3.class' in entries, 'Missing V3 diagnostic boundary')
+        require(PACKAGE + 'LabCryptographicEvidenceV3.class' in entries, 'Missing V3 cryptographic lab verifier')
         require(all(n.startswith(PACKAGE) or any(
             n == c + '.class' or n.startswith(c + '$') for c in CONTRACTS)
             for n in entries if n.endswith('.class')), 'Unexpected executable class')
         require(not any(('Test' in n.rsplit('/', 1)[-1] or 'JdbcIT' in n.rsplit('/', 1)[-1]
-                         or 'LabTrustFixture' in n.rsplit('/', 1)[-1])
+                         or 'LabTrustFixture' in n.rsplit('/', 1)[-1]
+                         or 'LabEvidenceSignerFixture' in n.rsplit('/', 1)[-1])
                         for n in entries if n.endswith('.class')),
                 'Test class leaked into runtime')
         manifest = archive.read('META-INF/MANIFEST.MF').decode('utf-8').replace('\r\n ', '')

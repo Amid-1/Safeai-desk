@@ -2,6 +2,7 @@ package ru.safeai.attestation;
 
 import ru.safeai.gateway.erasure.ChatExecutionAuthorityReader;
 import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier.Binding;
+import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier.Purpose;
 
 import javax.sql.DataSource;
 import java.nio.file.Files;
@@ -242,6 +243,21 @@ final class LabInventoryV111JdbcIT {
             if (mode.equals("valid")) {
                 require(reads.get()==4,"Expected four real inventory observations");
                 require(result.orElseThrow().bytes().length>0,"Missing diagnostic bytes");
+                var prepared=result.orElseThrow();
+                var signed=LabCryptographicEvidenceV3.collect(prepared,trust,CLOCK,
+                    LabEvidenceSignerFixture.remote(directory,Purpose.IDENTITY),
+                    LabEvidenceSignerFixture.remote(directory,Purpose.MANIFEST),
+                    LabEvidenceSignerFixture.remote(directory,Purpose.INDEPENDENT_DECISION)).orElseThrow();
+                require(LabCryptographicEvidenceV3.verify(prepared,signed,trust,CLOCK),"Signed commitment did not verify");
+                // Reuse the exact receipt and change only a signature. The cryptographic
+                // gate, not a failed SQL query, must reject the damaged proof.
+                var proofs=new java.util.ArrayList<>(signed.proofs());
+                var first=proofs.getFirst();
+                String damaged=(first.signatureHex().startsWith("0")?"1":"0")+first.signatureHex().substring(1);
+                proofs.set(0,new LabCryptographicEvidenceV3.Proof(first.statement(),damaged));
+                require(!LabCryptographicEvidenceV3.verify(prepared,new LabCryptographicEvidenceV3.Bundle(proofs),trust,CLOCK),
+                    "Tampered commitment verified");
+                System.out.println("V111 TWO DB CRYPTO EVIDENCE PASS: 3 isolated signer JVMs; strict receipt binding; tamper denied; no PERMIT");
                 var replay=LabSourceEvidenceV3.prepareTrusted(intent,oe,ae,registry,authority::observe,
                     trust,inventory::observe,jdbc,CLOCK);
                 require(replay.isEmpty(),"Replay returned candidate");

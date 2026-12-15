@@ -5,6 +5,7 @@ Only the fixture's two limited source credentials reach the Attestation JVM.
 Trust is root-signed by a separate disposable publisher JVM; step-up JWT events are synthetic.
 """
 import argparse
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,29 @@ ACL_EXPLODE = 'aclexplode(CASE WHEN cardinality(acl) > 0 THEN acl ELSE NULL::acl
 
 def ident(n):
     return str(uuid.UUID(int=n))
+
+
+def stop_signer(process):
+    if process.poll() is None:
+        process.kill()
+    process.communicate(timeout=10)
+
+
+def start_signers(java, classes, directory, env, stack):
+    roles = ('IDENTITY', 'MANIFEST', 'INDEPENDENT_DECISION')
+    processes = []
+    for role in roles:
+        process = subprocess.Popen([str(java), '-cp', classes, 'ru.safeai.attestation.LabEvidenceSignerFixture',
+                                    str(directory), role], env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        stack.callback(stop_signer, process)
+        processes.append(process)
+    deadline = time.monotonic() + 15
+    while not all((directory / ('evidence-' + role) / 'public.hex').is_file() for role in roles):
+        if any(process.poll() is not None for process in processes) or time.monotonic() >= deadline:
+            raise RuntimeError('Isolated lab signer startup failed')
+        time.sleep(0.02)
+    return list(zip(roles, processes, strict=True))
 
 
 def main():
@@ -270,18 +294,20 @@ def main():
                    SAFEAI_V111_VERIFIER_PASSWORD=passwords['safeai_stepup_lab'])
         repo=HERE.parent
         erasure=repo/'backend/src/main/java/ru/safeai/gateway/erasure'
-        with tempfile.TemporaryDirectory(prefix='safeai-v111-classes-') as classes:
+        with tempfile.TemporaryDirectory(prefix='safeai-v111-classes-') as classes, ExitStack() as signer_stack:
             sources=[erasure/'ChatExecutionPermitVerifier.java',erasure/'ChatExecutionAuthorityReader.java',erasure/'ChatExecutionFrozenManifest.java',erasure/'ChatExecutionTrustStore.java',
                      erasure.parent/'chat/service/ChatErasureLimits.java',*sorted((HERE/'src/main/java/ru/safeai/attestation').glob('*.java')),
                      HERE/'src/test/java/ru/safeai/attestation/LabInventoryV111JdbcIT.java',
-                     HERE/'src/test/java/ru/safeai/attestation/LabTrustFixture.java']
+                     HERE/'src/test/java/ru/safeai/attestation/LabTrustFixture.java',
+                     HERE/'src/test/java/ru/safeai/attestation/LabEvidenceSignerFixture.java']
             subprocess.run([str(args.java_home/'bin/javac'),'--release','21','-Xlint:all','-Werror','-d',classes,*map(str,sources)],
                            env=env,check=True,capture_output=True,timeout=90)
             # Publisher receives no Backend or Attestation credentials. It writes
             # only public test snapshots, pins and the root public configuration.
             publisher_env = {key: value for key, value in env.items() if not key.startswith('SAFEAI_')}
+            signers = start_signers(args.java_home/'bin/java', classes, fixture.parent, publisher_env, signer_stack)
             subprocess.run([str(args.java_home/'bin/java'), '-cp', classes,
-                            'ru.safeai.attestation.LabTrustFixture', str(fixture.parent)],
+                            'ru.safeai.attestation.LabTrustFixture', str(fixture.parent), '--external-lab-signers'],
                            env=publisher_env, check=True, capture_output=True, timeout=30)
             # The child pauses before its first consumption. Snapshot actual registered
             # intent and both events, not an empty database or fabricated ledger.
@@ -315,6 +341,20 @@ def main():
             if old_checkpoint is None:
                 raise RuntimeError('Pre-consumption backup handshake missing')
             lines=stdout.strip().splitlines()
+            crypto_marker = 'V111 TWO DB CRYPTO EVIDENCE PASS: 3 isolated signer JVMs; strict receipt binding; tamper denied; no PERMIT'
+            if lines.count(crypto_marker) != 1:
+                raise RuntimeError('Missing or duplicated cryptographic evidence result')
+            lines.remove(crypto_marker)
+            for role, process in signers:
+                output, error = process.communicate(timeout=5)
+                if process.returncode != 0 or output or error:
+                    raise RuntimeError('Isolated signer failed: '+role)
+                channel = fixture.parent / ('evidence-' + role)
+                if {p.name for p in channel.iterdir()} != {'public.hex', 'request.bin', 'signature.hex'}:
+                    raise RuntimeError('Unexpected isolated signer files: '+role)
+            if (fixture.parent/'evidence-PERMIT').exists():
+                raise RuntimeError('PERMIT signer must not exist')
+            print(crypto_marker, flush=True)
             def run_phase(phase, expected_exit=0):
                 result = subprocess.run([str(args.java_home/'bin/java'),'-cp',os.pathsep.join((classes,str(driver))),
                     'ru.safeai.attestation.LabInventoryV111JdbcIT',str(fixture),phase], env=env,

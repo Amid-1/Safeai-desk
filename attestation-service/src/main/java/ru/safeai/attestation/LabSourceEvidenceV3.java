@@ -100,6 +100,12 @@ final class LabSourceEvidenceV3 {
 
         Instant expiresAt() { return sourceDeadline; }
 
+        // Only a Prepared minted by the strict path is eligible for lab signing.
+        boolean trustedContext() { return TRUSTED_DOMAIN.equals(domain); }
+        Instant issuedAt() { return handoff.envelope().issuedAt(); }
+        LabCandidateHandoff.Intent intent() { return handoff.intent(); }
+
+
         /** Canonical immutable bytes, NOT signed evidence. No production verifier accepts this domain. */
         byte[] bytes() throws Exception {
             var i = handoff.intent();

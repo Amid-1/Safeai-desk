@@ -20,6 +20,7 @@ JAVA = {
     'inventoryVerification': ('INDEPENDENT INVENTORY JAVA PASS: 130 checks; simulated JDBC, V111 not provisioned', 130),
     'trustVerification': ('INDEPENDENT TRUST JAVA PASS: 79 checks; real Ed25519; external lab pin; no permit', 79),
     'trustedContextIntegration': ('TRUSTED CONTEXT JAVA PASS: 67 checks; real signed trust; simulated JDBC; no permit', 67),
+    'cryptographicEvidenceV3': ('CRYPTOGRAPHIC EVIDENCE V3 JAVA PASS: 132 checks; real Ed25519; strict lab commitments; no PERMIT', 132),
     'securityHardening': ('ATTESTATION HARDENING JAVA PASS: 82 checks; offline only', 82),
 }
 SQL = {
@@ -47,6 +48,7 @@ AUTHORITY_BASELINE = {'LINE': (66, 66), 'BRANCH': (80, 96), 'INSTRUCTION': (501,
 INVENTORY_MIN = {'LINE': 90, 'BRANCH': 75, 'INSTRUCTION': 90}
 MANIFEST_MIN = {'LINE': 80, 'BRANCH': 65, 'INSTRUCTION': 80}
 TRUST_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
+CRYPTO_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -120,7 +122,7 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     contract_pkg = next(p for p in packages if p.attrib['name'] == CONTRACTS)
     actual = [s.attrib.get('name') for s in pkg.findall('sourcefile')]
     expected = {p.name for p in sources.glob('*.java') if p.is_file() and not p.is_symlink()}
-    need(len(expected) >= 19 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java'} <= expected, 'Missing Attestation sources')
+    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java'} <= expected, 'Missing Attestation sources')
     need(len(actual) == len(set(actual)) and set(actual) == expected, 'Missing or unexpected JaCoCo source files')
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
          CONTRACT_SOURCES,
@@ -137,6 +139,9 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     trust_contract = contract_pkg.find("sourcefile[@name='ChatExecutionTrustStore.java']")
     need(trust is not None and trust_contract is not None, 'Missing trust reader or shared trust contract')
     check_minimum(trust, TRUST_MIN)
+    crypto = pkg.find("sourcefile[@name='LabCryptographicEvidenceV3.java']")
+    need(crypto is not None, 'Missing cryptographic evidence verifier coverage')
+    check_minimum(crypto, CRYPTO_MIN)
     for kind in TRUST_MIN:
         covered, missed = counter(trust_contract, kind)
         need(covered > 0 and covered + missed > 0, f'Shared trust contract {kind} not exercised')
@@ -159,10 +164,11 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
         need(total >= floor_total, f'JaCoCo {kind} denominator shrank: {total} < {floor_total}')
         need(covered * floor_total >= floor_covered * total,
              f'JaCoCo {kind} regression: {covered}/{total} < {floor_covered}/{floor_total}')
-        # A highly covered new reader must not mask a regression in the old package.
+        # Newly covered crypto/trust code must not mask regression in the old package.
         trust_covered, trust_missed = counter(trust, kind)
-        legacy_covered = covered - trust_covered
-        legacy_total = total - trust_covered - trust_missed
+        crypto_covered, crypto_missed = counter(crypto, kind)
+        legacy_covered = covered - trust_covered - crypto_covered
+        legacy_total = total - trust_covered - trust_missed - crypto_covered - crypto_missed
         need(legacy_total >= floor_total, f'Legacy Attestation {kind} denominator shrank')
         need(legacy_covered * floor_total >= floor_covered * legacy_total,
              f'Legacy Attestation {kind} regression: {legacy_covered}/{legacy_total}')
@@ -206,12 +212,13 @@ def main() -> int:
                      (args.java_log, args.psql_log, args.maven_log)))
         text = ('## Attestation Service — результаты CI\n\n'
                 '| Проверка | Результат |\n|---|---:|\n'
-                '| JUnit (без пропусков) | 9/9 |\n'
-                '| Java-сценарии (автономный runner) | 603 |\n'
+                '| JUnit (без пропусков) | 10/10 |\n'
+                '| Java-сценарии (автономный runner) | 735 |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
                 '| Inventory contract / simulated JDBC | 130/130 (included in Java total; V111 pending) |\n'
                 '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'
                 '| Trusted Context | 67/67 (real signatures, simulated JDBC; live V111 gate separate) |\n'
+                '| Cryptographic Evidence V3 | 132/132 (lab commitments; live V111 gate separate) |\n'
                 '| PostgreSQL / psql, без сети | 202 + 9 |\n'
                 '| PostgreSQL / Flyway (Maven verify) | 202 + 19 |\n'
                 '| V3 real JDBC, disposable DB | 12/12 |\n'
