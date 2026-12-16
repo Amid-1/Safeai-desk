@@ -10,7 +10,7 @@ DB = 'safeai_attestation_lab'
 MIGRATOR = 'safeai_attestation_migrator'
 MIGRATIONS = HERE / 'src/main/resources/db/migration'
 FILES = ('V1__identity_binding.sql', 'V2__step_up.sql', 'V3__permit_issuance.sql',
-         'V4__persistent_intent.sql')
+         'V4__persistent_intent.sql', 'V5__signing_outcome.sql')
 BOOTSTRAP = HERE / 'sql/bootstrap/bootstrap-roles.sql'
 
 

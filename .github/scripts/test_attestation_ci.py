@@ -73,9 +73,9 @@ class ReportTests(unittest.TestCase):
             ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+200-percent))
         self.java = '\n'.join(m for m, _ in reports.JAVA.values()) + '\n' + reports.AUTHORITY_MARKER
         sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
-        self.psql = sql + '\nATTESTATION MIGRATION PASS: 9 checks; transactional psql, no network'
+        self.psql = sql + '\nATTESTATION MIGRATION PASS: 15 checks; transactional psql, no network'
         jdbc = '\n'.join(f'PASS V3 JDBC {mode}: durable state {state}' for mode, state in reports.JDBC_CASES.items())
-        self.maven = self.java + '\n' + sql + '\n' + jdbc + '\n' + reports.JDBC_MARKER + '\nATTESTATION MIGRATION PASS: 19 checks; real Flyway\n' \
+        self.maven = self.java + '\n' + sql + '\n' + jdbc + '\n' + reports.JDBC_MARKER + '\nATTESTATION MIGRATION PASS: 26 checks; real Flyway\n' \
             'ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI\n[INFO] BUILD SUCCESS'
 
     def junit_check(self):
@@ -137,6 +137,13 @@ class ReportTests(unittest.TestCase):
     def test_incomplete_sql(self):
         with self.assertRaises(ValueError):
             reports.check_logs(self.java, self.psql, self.maven.replace('69 checks', '68 checks'))
+
+    def test_pre_v5_migration_logs_denied(self):
+        for psql, maven in ((self.psql.replace('15 checks; transactional psql','9 checks; transactional psql'), self.maven),
+                            (self.psql, self.maven.replace('26 checks; real Flyway','19 checks; real Flyway')),
+                            (self.psql.replace('15 checks; transactional psql','13 checks; transactional psql'), self.maven),
+                            (self.psql, self.maven.replace('26 checks; real Flyway','24 checks; real Flyway'))):
+            with self.assertRaises(ValueError): reports.check_logs(self.java, psql, maven)
 
     def test_psql_cannot_replace_flyway(self):
         with self.assertRaises(ValueError):
@@ -849,7 +856,7 @@ class MigrationTests(unittest.TestCase):
         self.directory = self.repo / flyway.ATTESTATION_MIGRATIONS
         self.directory.mkdir(parents=True)
         for name in ('V1__identity_binding.sql', 'V2__step_up.sql',
-                     'V3__permit_issuance.sql', 'V4__persistent_intent.sql'):
+                     'V3__permit_issuance.sql', 'V4__persistent_intent.sql', 'V5__signing_outcome.sql'):
             (self.directory / name).write_text('SELECT 1;\n')
         for args in (('init', '-q'), ('config', 'user.email', 'ci@example.invalid'),
                      ('config', 'user.name', 'CI'), ('add', '.'), ('commit', '-qm', 'fixture')):
@@ -859,11 +866,11 @@ class MigrationTests(unittest.TestCase):
         return flyway.validate_immutability(self.repo, 'HEAD', flyway.ATTESTATION_MIGRATIONS)
 
     def test_unchanged(self):
-        self.assertEqual(self.check(), (4, 4))
+        self.assertEqual(self.check(), (5, 5))
 
     def test_append(self):
-        (self.directory / 'V5__next.sql').write_text('SELECT 2;\n')
-        self.assertEqual(self.check(), (5, 4))
+        (self.directory / 'V6__next.sql').write_text('SELECT 2;\n')
+        self.assertEqual(self.check(), (6, 5))
 
     def test_edit_denied(self):
         (self.directory / 'V1__identity_binding.sql').write_text('SELECT 2;\n')
@@ -875,8 +882,12 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_v5_required(self):
+        (self.directory / 'V5__signing_outcome.sql').unlink()
+        with self.assertRaises(ValueError): self.check()
+
     def test_gap_denied(self):
-        (self.directory / 'V6__next.sql').write_text('SELECT 2;\n')
+        (self.directory / 'V7__next.sql').write_text('SELECT 2;\n')
         with self.assertRaises(ValueError):
             self.check()
 
@@ -886,7 +897,7 @@ class MigrationTests(unittest.TestCase):
             self.check()
 
     def test_symlink_denied(self):
-        (self.directory / 'V5__link.sql').symlink_to(self.directory / 'V1__identity_binding.sql')
+        (self.directory / 'V6__link.sql').symlink_to(self.directory / 'V1__identity_binding.sql')
         with self.assertRaises(ValueError):
             self.check()
 
@@ -951,6 +962,53 @@ class DurableIssuerHarnessTests(unittest.TestCase):
         self.assertIsNone(self.harness.durable_report('replay', 0, marker, ''))
         with self.assertRaises(RuntimeError): self.harness.durable_report(
             'replay', 0, 'DURABLE RESERVATION SHA256: ' + 'a' * 64 + '\n' + marker, '')
+
+    def test_signing_report_exact_start_and_terminal(self):
+        h = self.harness
+        a, b, c = 'a' * 64, 'b' * 64, 'c' * 64
+        output = '\n'.join(('SIGNING START SHA256: ' + a, 'SIGNING TERMINAL: VERIFIED:' + b,
+                            'DURABLE RESERVATION SHA256: ' + c, 'DURABLE ISSUER JVM PASS: success'))
+        self.assertEqual(h.signing_report('success', 0, output, ''), (c, a, ('VERIFIED', b)))
+        for wrong in (output.replace('VERIFIED', 'UNKNOWN'), output.replace('VERIFIED:' + b, 'VERIFIED:-'),
+                      '\n'.join(output.splitlines()[1:]), output + '\n' + output.splitlines()[0]):
+            with self.assertRaises(RuntimeError): h.signing_report('success', 0, wrong, '')
+
+    def test_signing_crash_requires_actual_exit_and_no_terminal(self):
+        h = self.harness
+        output = 'SIGNING START SHA256: ' + 'a' * 64 + '\nDURABLE RESERVATION SHA256: ' + 'b' * 64
+        for mode, code in [('crash-start', 75), ('crash-signed', 76)]:
+            self.assertEqual(h.signing_report(mode, code, output, ''), ('b' * 64, 'a' * 64, None))
+            with self.assertRaises(RuntimeError): h.signing_report(mode, 0, output, '')
+            with self.assertRaises(RuntimeError): h.signing_report(mode, code, output + '\nSIGNING TERMINAL: UNKNOWN:-', '')
+
+    def test_replay_never_reports_start_or_outcome(self):
+        h = self.harness
+        self.assertEqual(h.signing_report('replay', 0, 'DURABLE ISSUER JVM PASS: replay', ''), (None, None, None))
+        with self.assertRaises(RuntimeError): h.signing_report('replay', 0,
+            'SIGNING START SHA256: ' + 'a' * 64 + '\nDURABLE ISSUER JVM PASS: replay', '')
+
+    def test_signing_delta_matches_request_and_terminal(self):
+        import hashlib
+        import copy
+        before, after, event, _ = self.fixture()
+        permit = after['reservations'][0]['permit_id']
+        before.update(signing_starts=[], signing_outcomes=[])
+        after['reservations'][0].update(reserved_at='2026-01-01T00:00:00+00:00', deadline='2026-01-01T00:00:10+00:00')
+        start = {'permit_id': permit, 'reservation_digest': 'a' * 64, 'request_nonce': event,
+                 'request_digest': 'c' * 64, 'started_at': '2026-01-01T00:00:01+00:00'}
+        after['signing_starts'] = [start]
+        after['signing_outcomes'] = [{'permit_id': permit, 'outcome': 'VERIFIED', 'reason': 'VERIFIED_TEST_ENVELOPE',
+            'recorded_by': self.harness.VERIFIER, 'request_digest': 'c' * 64, 'signature_digest': 'd' * 64, 'observed_at': '2026-01-01T00:00:02+00:00'}]
+        fingerprint = hashlib.sha256('\n'.join((permit, start['reservation_digest'], event, start['request_digest'])).encode('ascii')).hexdigest()
+        self.harness.signing_delta(before, after, permit, 'success', fingerprint, ('VERIFIED', 'd' * 64))
+        for field, value in [('request_digest', 'e' * 64), ('request_nonce', permit), ('reservation_digest', 'e' * 64)]:
+            changed = copy.deepcopy(after)
+            changed['signing_starts'][0][field] = value
+            with self.assertRaises(RuntimeError): self.harness.signing_delta(before, changed, permit, 'success', fingerprint, ('VERIFIED', 'd' * 64))
+        for field, value in [('signature_digest', 'e' * 64), ('observed_at', '2026-01-01T00:00:11+00:00'), ('recorded_by', self.harness.RECONCILER), ('recorded_by', self.harness.WRITER), ('request_digest', 'e' * 64)]:
+            changed = copy.deepcopy(after)
+            changed['signing_outcomes'][0][field] = value
+            with self.assertRaises(RuntimeError): self.harness.signing_delta(before, changed, permit, 'success', fingerprint, ('VERIFIED', 'd' * 64))
 
 
 class TrustedSourceFinalTests(unittest.TestCase):
@@ -1039,6 +1097,30 @@ class TrustedSourceFinalTests(unittest.TestCase):
         log = self.repo / 'permit.log'
         for marker in final.PERMIT_MARKERS:
             if 'DURABLE' in marker:
+                log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
+                with self.assertRaises(ValueError): final.verify_permit_log(log)
+
+    def test_previous_reservation_only_log_denied(self):
+        log = self.repo / 'permit.log'
+        log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if 'SIGNING OUTCOME' not in m) + '\n')
+        with self.assertRaises(ValueError): final.verify_permit_log(log)
+
+    def test_each_outcome_marker_required(self):
+        log = self.repo / 'permit.log'
+        for marker in final.PERMIT_MARKERS:
+            if 'SIGNING OUTCOME' in marker:
+                log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
+                with self.assertRaises(ValueError): final.verify_permit_log(log)
+
+    def test_pre_hardening_signing_report_denied(self):
+        log = self.repo / 'permit.log'
+        log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if not m.startswith('SIGNING JOURNAL ')) + '\n')
+        with self.assertRaises(ValueError): final.verify_permit_log(log)
+
+    def test_each_signing_hardening_marker_required(self):
+        log = self.repo / 'permit.log'
+        for marker in final.PERMIT_MARKERS:
+            if marker.startswith('SIGNING JOURNAL '):
                 log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
                 with self.assertRaises(ValueError): final.verify_permit_log(log)
 

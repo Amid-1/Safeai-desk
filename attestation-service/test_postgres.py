@@ -157,8 +157,8 @@ def main():
         check_migration(admin("SELECT count(*) FROM pg_roles WHERE rolname IN ("
                               "'safeai_idbind_owner','safeai_idbind_proposer','safeai_idbind_approver',"
                               "'safeai_idbind_reader','safeai_stepup_lab','safeai_permit_reserver',"
-                              "'safeai_intent_lab','safeai_attestation_migrator') AND NOT rolcanlogin;") == '8',
-                        'all eight bootstrap roles initially NOLOGIN')
+                              "'safeai_intent_lab','safeai_attestation_migrator','safeai_permit_outcome_writer','safeai_permit_outcome_verifier','safeai_permit_reconciler') AND NOT rolcanlogin;") == '11',
+                        'all eleven bootstrap roles initially NOLOGIN')
         # The original bootstrap superuser is no longer an allowed migration actor.
         result = raw('postgres', migration_sql(1), True)
         check_migration(result.returncode != 0 and 'UNSAFE_ATTESTATION_MIGRATION_TARGET' in result.stderr,
@@ -640,16 +640,54 @@ def main():
         deny(intent_role,register(fixture(1630,1730)),'42501','unsafe author denied')
         ok('postgres',f'ALTER ROLE {intent_role} NOINHERIT NOLOGIN; ALTER ROLE {stepup_role} NOLOGIN;','', 'disable disposable roles')
         print(f'PERSISTENT INTENT POSTGRES PASS: {count-baseline_count} checks; disposable DB only', flush=True)
+        prior = admin("SELECT jsonb_build_array((SELECT jsonb_agg(r ORDER BY permit_id) FROM permit_issuance_lab.reservations r),"
+                      "(SELECT jsonb_agg(r ORDER BY ref) FROM permit_issuance_lab.used_refs r));")
+        rejected = raw('postgres', migration_sql(5), True)
+        check_migration(rejected.returncode != 0 and 'UNSAFE_ATTESTATION_MIGRATION_TARGET' in rejected.stderr,
+                        'V5 direct superuser migration denied')
+        admin(f"ALTER ROLE {MIGRATOR} LOGIN; ALTER ROLE safeai_permit_outcome_writer LOGIN;")
+        try:
+            rejected = raw(MIGRATOR, migration_sql(5), True)
+            check_migration(rejected.returncode != 0 and 'UNSAFE_ATTESTATION_MIGRATION_TARGET' in rejected.stderr,
+                            'V5 rejects pre-enabled outcome role')
+        finally:
+            admin(f"ALTER ROLE {MIGRATOR} NOLOGIN; ALTER ROLE safeai_permit_outcome_writer NOLOGIN;")
+        # V5 must fail closed on unexpected existing ACL/default ACL and roll back all its DDL.
+        for grant, revoke, message in (
+                ('ALTER DEFAULT PRIVILEGES FOR ROLE safeai_idbind_owner IN SCHEMA permit_issuance_lab GRANT SELECT ON TABLES TO safeai_idbind_reader;',
+                 'ALTER DEFAULT PRIVILEGES FOR ROLE safeai_idbind_owner IN SCHEMA permit_issuance_lab REVOKE SELECT ON TABLES FROM safeai_idbind_reader;',
+                 'UNSAFE_SIGNING_DEFAULT_ACL'),
+                ('GRANT SELECT ON permit_issuance_lab.reservations TO safeai_idbind_reader;',
+                 'REVOKE SELECT ON permit_issuance_lab.reservations FROM safeai_idbind_reader;',
+                 'UNSAFE_SIGNING_JOURNAL_ACL')):
+            admin(grant)
+            admin(f'ALTER ROLE {MIGRATOR} LOGIN;')
+            try:
+                rejected = raw(MIGRATOR, migration_sql(5), True)
+                check_migration(rejected.returncode != 0 and message in rejected.stderr
+                    and admin("SELECT to_regclass('permit_issuance_lab.signing_starts') IS NULL AND NOT EXISTS "
+                              "(SELECT FROM pg_constraint WHERE conname='reservations_permit_digest_uq');") == 't',
+                    'V5 ACL drift denied atomically: ' + message)
+            finally:
+                admin(f'ALTER ROLE {MIGRATOR} NOLOGIN;')
+                admin(revoke)
+        apply_version(5)
+        check_migration(prior == admin("SELECT jsonb_build_array((SELECT jsonb_agg(r ORDER BY permit_id) FROM permit_issuance_lab.reservations r),"
+                                       "(SELECT jsonb_agg(r ORDER BY ref) FROM permit_issuance_lab.used_refs r));"),
+                        'V5 preserves historical reservations and references')
+        check_migration(admin("SELECT (SELECT count(*) FROM permit_issuance_lab.signing_starts)=0 AND "
+                              "(SELECT count(*) FROM permit_issuance_lab.signing_outcomes)=0;") == 't',
+                        'V5 never fabricates historical outcomes')
         check_migration(admin("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
                               "WHERE n.nspname IN ('identity_binding','step_up_lab','permit_issuance_lab',"
                               "'persistent_intent_lab') AND c.relkind='r' "
-                              "AND pg_get_userbyid(c.relowner)='safeai_idbind_owner';") == '12',
-                        'all 12 tables owned by NOLOGIN schema owner')
+                              "AND pg_get_userbyid(c.relowner)='safeai_idbind_owner';") == '14',
+                        'all 14 tables owned by NOLOGIN schema owner')
         check_migration(admin("SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid "
                               "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN "
                               "('identity_binding','step_up_lab','permit_issuance_lab','persistent_intent_lab') "
-                              "AND NOT t.tgisinternal AND t.tgenabled='A';") == '11',
-                        'all eleven immutable triggers ALWAYS')
+                              "AND NOT t.tgisinternal AND t.tgenabled='A';") == '13',
+                        'all thirteen immutable triggers ALWAYS')
         # Runtime roles cannot SET ROLE to the owner or access Flyway history.
         result = raw(R, 'SET ROLE safeai_idbind_owner;')
         check_migration(result.returncode != 0 and '42501:' in result.stderr, 'reader cannot become owner')
@@ -660,7 +698,7 @@ def main():
             admin(f"ALTER ROLE {MIGRATOR} LOGIN PASSWORD '{migrator_password}';")
             try:
                 flyway(container, migrator_password, 'validate')
-                check_migration(True, 'Flyway validate V1-V4')
+                check_migration(True, 'Flyway validate V1-V5')
                 before = admin('SELECT version,checksum FROM attestation_history.flyway_schema_history '
                                'WHERE version IS NOT NULL ORDER BY installed_rank;')
                 flyway(container, migrator_password, 'migrate')
@@ -680,7 +718,7 @@ def main():
                     flyway(container, migrator_password, 'validate', locations=copy, denial='checksum mismatch')
                     check_migration(True, 'Flyway checksum drift denied')
                     changed.write_bytes(original)
-                    (copy / 'V5__rollback_probe.sql').write_text(
+                    (copy / 'V6__rollback_probe.sql').write_text(
                         'SET LOCAL ROLE safeai_idbind_owner;\n'
                         'CREATE TABLE identity_binding.rollback_probe(id integer);\n'
                         "DO $$ BEGIN RAISE EXCEPTION 'SAFEAI_TEST_ROLLBACK'; END; $$;\n",
@@ -688,7 +726,7 @@ def main():
                     flyway(container, migrator_password, 'migrate', locations=copy, denial='SAFEAI_TEST_ROLLBACK')
                     check_migration(admin("SELECT to_regclass('identity_binding.rollback_probe') IS NULL "
                                           "AND NOT EXISTS (SELECT FROM attestation_history.flyway_schema_history "
-                                          "WHERE version='5');") == 't', 'failed V5 rolls back DDL and history')
+                                          "WHERE version='6');") == 't', 'failed V6 rolls back DDL and history')
                 flyway(container, migrator_password, 'validate')
                 check_migration(True, 'original migration history remains valid')
             finally:

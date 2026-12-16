@@ -33,9 +33,9 @@ def validate_files(repo: Path, migrations: Path = MIGRATIONS) -> list[tuple[int,
                for i in range(1, len(migrations.parts) + 1)):
             raise ValueError("Символическая ссылка в пути миграций Attestation")
         expected = {"V1__identity_binding.sql", "V2__step_up.sql",
-                    "V3__permit_issuance.sql", "V4__persistent_intent.sql"}
+                    "V3__permit_issuance.sql", "V4__persistent_intent.sql", "V5__signing_outcome.sql"}
         if not expected.issubset({p.name for p in directory.iterdir()}):
-            raise ValueError("Отсутствует обязательная миграция Attestation V1–V4")
+            raise ValueError("Отсутствует обязательная миграция Attestation V1–V5")
         for path in directory.iterdir():
             if path.is_symlink() or path.is_dir() or not PATTERN.fullmatch(path.name):
                 raise ValueError(f"Неожиданный файл миграций Attestation: {path.name}")

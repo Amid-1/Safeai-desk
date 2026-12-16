@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -13,6 +15,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -32,6 +35,26 @@ CORE_POLICY = 'safeai-issuer-core-probe'
 PG_IMAGE = 'pgvector/pgvector:0.8.7-pg16-trixie@sha256:9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a'
 PG_DB = 'safeai_attestation_lab'
 PG_ROLE = 'safeai_permit_reserver'
+WRITER = 'safeai_permit_outcome_writer'
+VERIFIER = 'safeai_permit_outcome_verifier'
+RECONCILER = 'safeai_permit_reconciler'
+HALTS = {'crash': 74, 'crash-start': 75, 'crash-signed': 76}
+OUTCOME_OFFLINE = 'SIGNING OUTCOME OFFLINE PASS: 10 checks; simulated journal; no released PERMIT'
+HARDENING_OFFLINE = 'SIGNING JOURNAL HARDENING OFFLINE PASS: 8 checks; mocked JDBC boundaries; no PERMIT'
+VERIFICATION_OFFLINE = 'SIGNING JOURNAL VERIFICATION OFFLINE PASS: 4 checks; real Ed25519; post-commit confirmation; no PERMIT'
+HARDENING_LIVE = 'SIGNING JOURNAL HARDENING LIVE PASS: verifier role; composite FK; commit visibility; bounded discovery; ACL drift; lock timeout; PostgreSQL crash recovery; no PERMIT'
+OUTCOME_MARKERS = (
+    'SIGNING OUTCOME ACL PASS: distinct writer and reconciler; no raw mutation',
+    'SIGNING OUTCOME INITIAL PASS: 5 reservations; 3 starts; 2 verified; 3 unknown',
+    'SIGNING OUTCOME CASE PASS: post-sign rejection; denied persisted',
+    'SIGNING OUTCOME CASE PASS: JVM halt 75 after start; no KMS call',
+    'SIGNING OUTCOME CASE PASS: JVM halt 76 after KMS; no terminal before reconciliation',
+    'SIGNING OUTCOME CASE PASS: start acknowledgement loss; no KMS call',
+    'SIGNING OUTCOME CASE PASS: terminal acknowledgement loss; verified observation only',
+    'SIGNING OUTCOME RECONCILIATION PASS: expired incomplete; concurrent writer/reconciler; one terminal; late verified denied',
+    'SIGNING OUTCOME RESTORE PASS: exact reservation and outcome ledgers; no replay',
+    'OPENBAO SIGNING OUTCOME LIVE PASS: 10 reservations; 110 refs; 8 starts; 3 verified; 1 denied; 6 unknown; 6 KMS calls; no released PERMIT',
+)
 DURABLE_OFFLINE_MARKER = 'DURABLE ISSUER OFFLINE PASS: 7 checks; simulated journal; no released PERMIT'
 DURABLE_MARKERS = (
     'DURABLE ISSUER ACL PASS: dedicated reserver; no raw journal mutation',
@@ -175,7 +198,9 @@ def compile_issuer(classes, build):
     subprocess.run(['javac', '--release', '21', '-Xlint:all', '-Werror', '-proc:none', '-cp', compile_path, '-d', str(classes),
                     str(root / 'ru/safeai/attestation/LabIssuerCoreTransit.java'),
                     str(root / 'ru/safeai/gateway/erasure/LabPermitIssuerCoreProbe.java'),
-                    str(root / 'ru/safeai/gateway/erasure/LabPermitDurableJournalProbe.java')],
+                    str(root / 'ru/safeai/gateway/erasure/LabPermitDurableJournalProbe.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabSigningOutcomeJournal.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabSigningJournalHardeningTest.java')],
                    check=True, timeout=120, env=java_env())
     return cp
 
@@ -274,20 +299,20 @@ def assert_core_acl(port, root):
 
 
 
-def durable_java(classpath, mode, bao_port, pin, db_port, event, password, tokens):
+def durable_java(classpath, mode, bao_port, pin, db_port, event, password, writer_password, verifier_password, tokens):
     result = subprocess.run(['java', '-Dsun.net.http.retryPost=false', '-cp', classpath,
                              'ru.safeai.gateway.erasure.LabPermitDurableJournalProbe', mode, str(bao_port),
-                             pin, str(db_port), str(event)], input='\n'.join((password, *tokens)),
+                             pin, str(db_port), str(event)], input='\n'.join((password, writer_password, verifier_password, *tokens)),
                             text=True, capture_output=True, env=java_env(), timeout=45)
-    return durable_report(mode, result.returncode, result.stdout, result.stderr)
+    return signing_report(mode, result.returncode, result.stdout, result.stderr)
 
 
 def durable_report(mode, code, stdout, stderr):
-    require(not stderr and code == (74 if mode == 'crash' else 0), 'Durable issuer JVM failed: ' + mode)
+    require(not stderr and code == HALTS.get(mode, 0), 'Durable issuer JVM failed: ' + mode)
     lines = stdout.splitlines()
     marker = ('DURABLE ISSUER JVM RACE: one winner; one SQLSTATE 23505; one KMS call' if mode == 'race'
               else 'DURABLE ISSUER JVM PASS: ' + mode)
-    if mode != 'crash':
+    if mode not in HALTS:
         require(bool(lines) and lines.pop() == marker, 'Missing durable JVM marker')
     if mode == 'replay':
         require(not lines, 'Replay must not report a new reservation')
@@ -296,6 +321,64 @@ def durable_report(mode, code, stdout, stderr):
     match = re.fullmatch(r'DURABLE RESERVATION SHA256: ([0-9a-f]{64})', lines[0])
     require(match is not None, 'Invalid reservation fingerprint')
     return match[1]
+
+
+def expected_signing(mode):
+    start = mode not in ('crash', 'ambiguous', 'replay')
+    terminal = {'success': 'VERIFIED', 'race': 'VERIFIED', 'lost': 'UNKNOWN',
+                'denied': 'DENIED', 'finish-ambiguous': 'VERIFIED'}.get(mode)
+    return start, terminal
+
+
+def signing_report(mode, code, stdout, stderr):
+    lines = stdout.splitlines()
+    start, terminal = expected_signing(mode)
+    first = None
+    last = None
+    if start:
+        match = re.fullmatch(r'SIGNING START SHA256: ([0-9a-f]{64})', lines.pop(0) if lines else '')
+        require(match is not None, 'Missing exact signing start fingerprint')
+        first = match[1]
+    if terminal:
+        match = re.fullmatch(r'SIGNING TERMINAL: (VERIFIED|DENIED|UNKNOWN):([0-9a-f]{64}|-)', lines.pop(0) if lines else '')
+        require(match is not None and match[1] == terminal and (match[2] != '-') == (terminal == 'VERIFIED'),
+                'Missing or invalid signing terminal fingerprint')
+        last = (match[1], None if match[2] == '-' else match[2])
+    return durable_report(mode, code, '\n'.join(lines), stderr), first, last
+
+
+def signing_delta(before, after, permit, mode, start_fingerprint, terminal):
+    starts = {r['permit_id']: r for r in after['signing_starts']}
+    outcomes = {r['permit_id']: r for r in after['signing_outcomes']}
+    expect_start, expect_terminal = expected_signing(mode)
+    for key, actual, expect in [('signing_starts', starts, expect_start), ('signing_outcomes', outcomes, expect_terminal is not None)]:
+        old = {r['permit_id']: r for r in before[key]}
+        require(len(old) == len(before[key]) and len(actual) == len(after[key]) and
+                set(actual) == set(old) | ({permit} if expect else set()) and all(actual[k] == v for k, v in old.items()),
+                'Unexpected signing ledger delta: ' + key)
+    if expect_start:
+        row = starts[permit]
+        reservation = next(r for r in after['reservations'] if r['permit_id'] == permit)
+        content = '\n'.join((permit, row['reservation_digest'], row['request_nonce'], row['request_digest']))
+        require(row['reservation_digest'] == reservation['digest'] and row['request_nonce'] != permit
+                and any(r['ref'] == row['request_nonce'] and r['permit_id'] == permit for r in after['used_refs'])
+                and re.fullmatch(r'[0-9a-f]{64}', row['request_digest']) is not None
+                and hashlib.sha256(content.encode('ascii')).hexdigest() == start_fingerprint
+                and datetime.fromisoformat(reservation['reserved_at']) <= datetime.fromisoformat(row['started_at'])
+                    < datetime.fromisoformat(reservation['deadline']), 'Observed start differs from JVM request')
+    else:
+        require(start_fingerprint is None, 'Unexpected start fingerprint')
+    if expect_terminal:
+        row = outcomes[permit]
+        reason = {'VERIFIED': 'VERIFIED_TEST_ENVELOPE', 'DENIED': 'POST_SIGN_REJECTED', 'UNKNOWN': 'SIGNING_RESULT_UNKNOWN'}[expect_terminal]
+        require(terminal == (row['outcome'], row['signature_digest']) and row['outcome'] == expect_terminal
+                and row['reason'] == reason and row['recorded_by'] == (VERIFIER if expect_terminal == 'VERIFIED' else WRITER)
+                and row['request_digest'] == starts[permit]['request_digest']
+                and datetime.fromisoformat(row['observed_at']) >= datetime.fromisoformat(starts[permit]['started_at'])
+                and (expect_terminal != 'VERIFIED' or datetime.fromisoformat(row['observed_at']) < datetime.fromisoformat(reservation['deadline'])),
+                'Observed terminal differs from JVM result')
+    else:
+        require(terminal is None, 'Unexpected terminal fingerprint')
 
 
 def journal_delta(before, after, event, expected_fingerprint):
@@ -322,10 +405,12 @@ def journal_delta(before, after, event, expected_fingerprint):
 
 
 def durable_live(classpath, bao_port, root, pin):
-    """Only a new disposable PG16 container; the original V1–V4 DDL is applied unchanged."""
+    """Only a new disposable PG16 container; V1–V4 unchanged, V5 adds observations."""
     name = 'safeai-permit-journal-' + uuid.uuid4().hex
     network = name + '-net'
     password = secrets.token_urlsafe(32)
+    writer_password = secrets.token_urlsafe(32)
+    verifier_password = secrets.token_urlsafe(32)
     admin_password = secrets.token_urlsafe(32)
     migrator_password = secrets.token_urlsafe(32)
 
@@ -347,7 +432,9 @@ def durable_live(classpath, bao_port, root, pin):
         # A separate administrator connection observes actual committed rows, not JVM counters.
         text = sql("SELECT json_build_object('reservations', COALESCE((SELECT json_agg(r ORDER BY permit_id) "
                    "FROM permit_issuance_lab.reservations r),'[]'::json), 'used_refs', "
-                   "COALESCE((SELECT json_agg(r ORDER BY ref) FROM permit_issuance_lab.used_refs r),'[]'::json));")
+                   "COALESCE((SELECT json_agg(r ORDER BY ref) FROM permit_issuance_lab.used_refs r),'[]'::json),"
+                   "'signing_starts',COALESCE((SELECT json_agg(r ORDER BY permit_id) FROM permit_issuance_lab.signing_starts r),'[]'::json),"
+                   "'signing_outcomes',COALESCE((SELECT json_agg(r ORDER BY permit_id) FROM permit_issuance_lab.signing_outcomes r),'[]'::json));")
         data = json.loads(text, object_pairs_hook=unique_object)
         rows = data['reservations']
         refs = data['used_refs']
@@ -368,7 +455,7 @@ def durable_live(classpath, bao_port, root, pin):
 
     def invoke(mode, event, expected_spent):
         tokens = [scoped_token(bao_port, root, 1, CORE_POLICY) for _ in range(2 if mode == 'race' else 1)]
-        fingerprint = durable_java(classpath, mode, bao_port, pin, db_port, event, password, tokens)
+        fingerprint = durable_java(classpath, mode, bao_port, pin, db_port, event, password, writer_password, verifier_password, tokens)
         states = [token_state(token) for token in tokens]
         require(states.count(0) == expected_spent, 'Unexpected number of used OpenBao tokens: ' + mode)
         # Explicitly prove spent credentials cannot sign again. Never sign with an unused token.
@@ -382,7 +469,7 @@ def durable_live(classpath, bao_port, root, pin):
         return fingerprint
 
     def replay(event, before):
-        require(invoke('replay', event, 0) is None, 'Replay reported reservation')
+        require(invoke('replay', event, 0) == (None, None, None), 'Replay reported new journal state')
         require(ledger() == before, 'Replay changed the committed ledger')
 
     def acl_checks():
@@ -396,7 +483,8 @@ def durable_live(classpath, bao_port, root, pin):
                 sql(stmt + 'permit_issuance_lab.' + table + ';', PG_ROLE, denied='42501')
             sql('INSERT INTO permit_issuance_lab.' + table + ' DEFAULT VALUES;', PG_ROLE, denied='42501')
         sql('TRUNCATE permit_issuance_lab.reservations,permit_issuance_lab.used_refs;', PG_ROLE, denied='42501')
-        sql('SET ROLE safeai_idbind_owner; TRUNCATE permit_issuance_lab.reservations,permit_issuance_lab.used_refs;',
+        sql('SET ROLE safeai_idbind_owner; TRUNCATE permit_issuance_lab.reservations,permit_issuance_lab.used_refs,'
+            'permit_issuance_lab.signing_starts,permit_issuance_lab.signing_outcomes;',
             denied='42501')
         sql('UPDATE permit_issuance_lab.reservations SET digest=digest;', PG_ROLE, denied='42501')
         sql('UPDATE permit_issuance_lab.used_refs SET ref=ref;', PG_ROLE, denied='42501')
@@ -410,10 +498,251 @@ def durable_live(classpath, bao_port, root, pin):
                     "AND has_function_privilege(rolname,'permit_issuance_lab.reserve(uuid,text,uuid[],timestamptz)',"
                     "'EXECUTE'))") == 't', 'Unexpected reserve function ACL')
 
+    def outcome_acl():
+        for role in (WRITER, VERIFIER, RECONCILER):
+            require(sql("SELECT count(*) FROM pg_roles r WHERE rolname='" + role + "' AND rolcanlogin AND NOT "
+                        "(rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) "
+                        "AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid);") == '1', 'Unsafe outcome role')
+            for table in ('signing_starts', 'signing_outcomes', 'reservations', 'used_refs'):
+                for statement in ('SELECT * FROM ', 'DELETE FROM ', 'TRUNCATE '):
+                    sql(statement + 'permit_issuance_lab.' + table + ';', role, denied='42501')
+                sql('INSERT INTO permit_issuance_lab.' + table + ' DEFAULT VALUES;', role, denied='42501')
+                sql('UPDATE permit_issuance_lab.' + table + ' SET permit_id=permit_id;', role, denied='42501')
+            sql('SET ROLE safeai_idbind_owner;', role, denied='42501')
+            sql('SELECT permit_issuance_lab.reserve(NULL,NULL,NULL,NULL);', role, denied='42501')
+        for role in (PG_ROLE, RECONCILER, 'safeai_idbind_reader'):
+            # Reader has NOLOGIN at this boundary; check its effective privileges without changing it.
+            require(sql("SELECT NOT has_function_privilege('" + role + "','permit_issuance_lab.begin_signing(uuid,text,uuid,text)','EXECUTE') AND NOT has_function_privilege('"
+                        + role + "','permit_issuance_lab.finish_signing(uuid,text,uuid,text,text,text)','EXECUTE');") == 't', 'Wrong outcome writer ACL')
+        sql('SELECT permit_issuance_lab.begin_signing(NULL,NULL,NULL,NULL);', VERIFIER, denied='42501')
+        sql("SELECT permit_issuance_lab.finish_signing(NULL,NULL,NULL,NULL,'VERIFIED',repeat('a',64));", WRITER, denied='42501')
+        sql("SELECT permit_issuance_lab.finish_signing(NULL,NULL,NULL,NULL,'UNKNOWN',NULL);", VERIFIER, denied='42501')
+        sql('SELECT permit_issuance_lab.confirm_verified_outcome(NULL,NULL,NULL,NULL,NULL);', WRITER, denied='42501')
+        sql('SELECT permit_issuance_lab.confirm_signing_start(NULL,NULL,NULL,NULL);', VERIFIER, denied='42501')
+        for role in (WRITER, VERIFIER, PG_ROLE):
+            sql('SELECT * FROM permit_issuance_lab.find_expired_signing_attempts(1);', role, denied='42501')
+        for role in (PG_ROLE, WRITER, VERIFIER, RECONCILER):
+            sql('ALTER TABLE permit_issuance_lab.signing_starts DISABLE TRIGGER immutable_signing_starts;', role, denied='42501')
+        for limit in ('0','101','NULL'):
+            sql('SELECT * FROM permit_issuance_lab.find_expired_signing_attempts(' + limit + ');', RECONCILER, denied='23514')
+        sql('SELECT permit_issuance_lab.reconcile_signing(NULL);', WRITER, denied='42501')
+        sql('SELECT permit_issuance_lab.reconcile_signing(NULL);', PG_ROLE, denied='42501')
+        sql('SELECT permit_issuance_lab.begin_signing(NULL,NULL,NULL,NULL);', RECONCILER, denied='42501')
+        sql('SELECT permit_issuance_lab.finish_signing(NULL,NULL,NULL,NULL,NULL,NULL);', RECONCILER, denied='42501')
+        for table in ('signing_starts', 'signing_outcomes'):
+            sql('SET ROLE safeai_idbind_owner; UPDATE permit_issuance_lab.' + table + ' SET permit_id=permit_id;', denied='42501')
+            sql('SET ROLE safeai_idbind_owner; DELETE FROM permit_issuance_lab.' + table + ';', denied='42501')
+            sql('SET ROLE safeai_idbind_owner; TRUNCATE permit_issuance_lab.' + table
+                + (',permit_issuance_lab.signing_outcomes' if table == 'signing_starts' else '') + ';', denied='42501')
+        require(sql("SELECT count(*) FROM pg_trigger WHERE tgrelid IN "
+                    "('permit_issuance_lab.signing_starts'::regclass,'permit_issuance_lab.signing_outcomes'::regclass) "
+                    "AND NOT tgisinternal AND tgenabled='A'") == '2', 'Outcome append-only triggers missing')
+
+    def expired():
+        deadline = time.monotonic() + 22
+        while sql("SELECT count(*) FROM permit_issuance_lab.reservations r WHERE r.deadline>clock_timestamp() "
+                  "AND NOT EXISTS (SELECT FROM permit_issuance_lab.signing_outcomes o WHERE o.permit_id=r.permit_id);") != '0':
+            require(time.monotonic() < deadline, 'Unfinished signing attempts did not expire')
+            time.sleep(0.25)
+
+    def reconcile_stmt(permit):
+        return "SELECT permit_issuance_lab.reconcile_signing('" + permit + "');"
+
+    def finish_stmt(start, state, signature='NULL', request=None):
+        return "SELECT permit_issuance_lab.finish_signing('" + "','".join((start['permit_id'], start['reservation_digest'],
+                start['request_nonce'], request or start['request_digest'], state)) + "'," + signature + ");"
+
+    def reconcile_pending(before, *, race_permit=None, reconcile_race_permit=None):
+        expired()
+        complete = {r['permit_id']: r for r in before['signing_outcomes']}
+        started = {r['permit_id']: r for r in before['signing_starts']}
+        missing = {r['permit_id'] for r in before['reservations']} - set(complete)
+        discovery = 'SELECT * FROM permit_issuance_lab.find_expired_signing_attempts('
+        found = sql(discovery + '100);', RECONCILER).splitlines()
+        ordered = [r['permit_id'] for r in sorted(before['reservations'], key=lambda x: (datetime.fromisoformat(x['deadline']), x['permit_id']))
+                   if r['permit_id'] in missing]
+        require(found == ordered and sql(discovery + '1);', RECONCILER).splitlines() == ordered[:1],
+                'Reconciler discovery must return only bounded, ordered unfinished IDs')
+        for permit in found:
+            if permit == race_permit:
+                start = started[permit]
+                sql(finish_stmt(start, 'VERIFIED', "'" + 'a' * 64 + "'"), WRITER, denied='42501')
+                sql(finish_stmt(start, 'VERIFIED', "'" + 'a' * 64 + "'"), VERIFIER, denied='23514')
+                # Independent writer and reconciler compete for the same terminal row.
+                barrier = threading.Barrier(2)
+                def writer_attempt():
+                    barrier.wait(timeout=5)
+                    try:
+                        return sql(finish_stmt(start, 'UNKNOWN'), WRITER)
+                    except RuntimeError as exc:
+                        require(str(exc).endswith('SQLSTATE 23505'), 'Unexpected concurrent writer result')
+                        return '23505'
+                def observer_attempt():
+                    barrier.wait(timeout=5)
+                    return sql(reconcile_stmt(permit), RECONCILER)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    writer = pool.submit(writer_attempt)
+                    observer = pool.submit(observer_attempt)
+                    result = (writer.result(), observer.result())
+                require(result in (('t', 'f'), ('23505', 't')), 'Concurrent terminal write must have one winner')
+                sql(finish_stmt(start, 'UNKNOWN'), WRITER, denied='23505')
+            elif permit == reconcile_race_permit:
+                barrier = threading.Barrier(2)
+                def reconcile_attempt(_):
+                    barrier.wait(timeout=5)
+                    return sql(reconcile_stmt(permit), RECONCILER)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    attempts = list(pool.map(reconcile_attempt, range(2)))
+                require(sorted(attempts) == ['f', 't'], 'Concurrent reconciliation must have one winner')
+            else:
+                require(sql(reconcile_stmt(permit), RECONCILER) == 't', 'Expected one unknown outcome')
+            require(sql(reconcile_stmt(permit), RECONCILER) == 'f', 'Terminal outcome must be immutable')
+        after = ledger()
+        actual = {r['permit_id']: r for r in after['signing_outcomes']}
+        require(all(after[k] == before[k] for k in ('reservations', 'used_refs', 'signing_starts'))
+                and set(actual) == set(complete) | missing and all(actual[k] == v for k, v in complete.items()),
+                'Reconciliation changed prior history')
+        for permit in missing:
+            r = actual[permit]
+            reservation = next(x for x in before['reservations'] if x['permit_id'] == permit)
+            expected = (RECONCILER, 'EXPIRED_WITHOUT_OUTCOME' if permit in started else 'EXPIRED_WITHOUT_START')
+            actual_actor = (r['recorded_by'], r['reason'])
+            require(r['outcome'] == 'UNKNOWN' and r['signature_digest'] is None
+                    and (actual_actor == expected or permit == race_permit and actual_actor == (WRITER, 'SIGNING_RESULT_UNKNOWN'))
+                    and r['request_digest'] == (started[permit]['request_digest'] if permit in started else None)
+                    and datetime.fromisoformat(r['observed_at']) >= datetime.fromisoformat(reservation['deadline']),
+                    'Reconciliation falsely claimed a known result')
+        require(not sql(discovery + '100);', RECONCILER), 'Terminal outcomes must not be rediscovered')
+        return after
+
+    def start_stmt(reservation, nonce, digest):
+        return "SELECT permit_issuance_lab.begin_signing('" + "','".join((reservation['permit_id'], reservation['digest'], nonce, digest)) + "');"
+
+    def confirm_start(reservation, nonce, digest):
+        return start_stmt(reservation, nonce, digest).replace('begin_signing(', 'confirm_signing_start(')
+
+    def wait_sleep(application):
+        until = time.monotonic() + 5
+        while sql("SELECT count(*) FROM pg_stat_activity WHERE application_name='" + application
+                  + "' AND wait_event='PgSleep';") != '1':
+            require(time.monotonic() < until, 'Expected independent transaction at visibility barrier')
+            time.sleep(0.05)
+
+    def rollback_visibility(before, permit):
+        reservation = next(r for r in before['reservations'] if r['permit_id'] == permit)
+        nonce = next(r['ref'] for r in before['used_refs'] if r['permit_id'] == permit and r['ref'] != permit)
+        digest = hashlib.sha256(b'isolated-rollback-fixture').hexdigest()
+        confirm = confirm_start(reservation, nonce, digest)
+        require(sql(confirm, WRITER) == 'f', 'Missing start must not confirm')
+        require(permit not in sql('SELECT * FROM permit_issuance_lab.find_expired_signing_attempts(100);', RECONCILER).splitlines(),
+                'Fresh reservation must not be discovered as expired')
+        sql("SET ROLE safeai_idbind_owner; INSERT INTO permit_issuance_lab.signing_outcomes VALUES ('" + permit
+            + "','VERIFIED','VERIFIED_TEST_ENVELOPE',clock_timestamp(),'" + 'a' * 64
+            + "','" + VERIFIER + "','" + digest + "');", denied='23503')
+        def writer():
+            return sql("SET application_name='safeai-signing-rollback'; BEGIN; SET LOCAL synchronous_commit=off; "
+                       + start_stmt(reservation, nonce, digest) + "SHOW synchronous_commit; "
+                       "SET LOCAL synchronous_commit=off; SELECT pg_sleep(3); ROLLBACK;", WRITER)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(writer)
+            wait_sleep('safeai-signing-rollback')
+            require(sql(confirm, WRITER) == 'f', 'Uncommitted start visible to fresh connection')
+            require(pending.result().splitlines()[:2] == ['t', 'on'], 'Durable write did not set synchronous_commit')
+        require(sql(confirm, WRITER) == 'f' and ledger() == before, 'Rolled-back start must never confirm')
+
+    def hardening_catalog(before):
+        # Cross-reservation FK constraints must work even when a trusted owner bypasses API checks.
+        started = {r['permit_id'] for r in before['signing_starts']}
+        empty = next(r for r in before['reservations'] if r['permit_id'] not in started)
+        nonce = next(r['ref'] for r in before['used_refs'] if r['permit_id'] == empty['permit_id'] and r['ref'] != empty['permit_id'])
+        used_nonces = {r['request_nonce'] for r in before['signing_starts']}
+        foreign = next(r['ref'] for r in before['used_refs'] if r['permit_id'] != empty['permit_id'] and r['ref'] not in used_nonces)
+        def direct(reservation_digest, reference):
+            return "SET ROLE safeai_idbind_owner; INSERT INTO permit_issuance_lab.signing_starts VALUES ('" + "','".join(
+                (empty['permit_id'], reservation_digest, reference, 'b' * 64)) + "',clock_timestamp());"
+        sql(direct(empty['digest'], foreign), denied='23503')
+        sql(direct('0' * 64, nonce), denied='23503')
+        # ACL drift is rejected by V5 even when the unexpected grant is to an unrelated role.
+        discovery = 'SELECT * FROM permit_issuance_lab.find_expired_signing_attempts(1);'
+        drift = [
+            ('GRANT SELECT ON permit_issuance_lab.signing_starts TO safeai_idbind_reader;',
+             'REVOKE SELECT ON permit_issuance_lab.signing_starts FROM safeai_idbind_reader;'),
+            ('GRANT SELECT(request_digest) ON permit_issuance_lab.signing_starts TO safeai_idbind_reader;',
+             'REVOKE SELECT(request_digest) ON permit_issuance_lab.signing_starts FROM safeai_idbind_reader;'),
+            ('GRANT EXECUTE ON FUNCTION permit_issuance_lab.confirm_signing_start(uuid,text,uuid,text) TO safeai_idbind_reader;',
+             'REVOKE EXECUTE ON FUNCTION permit_issuance_lab.confirm_signing_start(uuid,text,uuid,text) FROM safeai_idbind_reader;'),
+            ('ALTER DEFAULT PRIVILEGES FOR ROLE safeai_idbind_owner IN SCHEMA permit_issuance_lab GRANT SELECT ON TABLES TO safeai_idbind_reader;',
+             'ALTER DEFAULT PRIVILEGES FOR ROLE safeai_idbind_owner IN SCHEMA permit_issuance_lab REVOKE SELECT ON TABLES FROM safeai_idbind_reader;'),
+            ('ALTER TABLE permit_issuance_lab.signing_starts DISABLE TRIGGER immutable_signing_starts;',
+             'ALTER TABLE permit_issuance_lab.signing_starts ENABLE ALWAYS TRIGGER immutable_signing_starts;'),
+        ]
+        for change, undo in drift:
+            sql(change)
+            try:
+                sql(discovery, RECONCILER, denied='42501')
+            finally:
+                sql(undo)
+        require(ledger() == before, 'Hardening mutation changed ledger')
+        # On an expired reservation, competing row lock must fail within the function's bound.
+        def locked():
+            return sql("SET application_name='safeai-signing-lock'; BEGIN; SELECT permit_id FROM permit_issuance_lab.reservations "
+                       "WHERE permit_id='" + empty['permit_id'] + "' FOR UPDATE; SELECT pg_sleep(4); ROLLBACK;")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(locked)
+            wait_sleep('safeai-signing-lock')
+            sql(reconcile_stmt(empty['permit_id']), RECONCILER, denied='55P03')
+            pending.result()
+        require(ledger() == before, 'Lock timeout altered ledger')
+        # Even a genuinely committed and verified observation is never fresh after deadline.
+        terminal = next(o for o in before['signing_outcomes'] if o['outcome'] == 'VERIFIED')
+        start = next(x for x in before['signing_starts'] if x['permit_id'] == terminal['permit_id'])
+        confirmation = "SELECT permit_issuance_lab.confirm_verified_outcome('" + "','".join((start['permit_id'], start['reservation_digest'],
+            start['request_nonce'], start['request_digest'], terminal['signature_digest'])) + "');"
+        require(sql(confirmation, VERIFIER) == 'f', 'Expired VERIFIED observation must not confirm')
+
+    def restart_postgres(before, events):
+        nonlocal db_port
+        # Only the random disposable container owned by this invocation; no --rm so its data survives SIGKILL.
+        require(docker('exec', name, 'sh', '-c', 'test "$(cat /proc/1/comm)" = postgres').returncode == 0,
+                'Expected disposable postmaster PID 1')
+        docker('kill', '--signal=KILL', name)
+        docker('start', name)
+        until = time.monotonic() + 90
+        while docker('exec', name, 'sh', '-c', 'test "$(cat /proc/1/comm)" = postgres && '
+                     'pg_isready -q -U postgres -d safeai_attestation_lab', required=False, timeout=5).returncode:
+            require(time.monotonic() < until, 'Disposable PostgreSQL crash recovery timeout')
+            time.sleep(0.5)
+        db_port = loopback_port(name)
+        require(ledger() == before, 'PostgreSQL crash recovery lost durable journal rows')
+        acl_checks()
+        outcome_acl()
+        for event in events:
+            replay(event, before)
+
+    def restore_latest(current, events):
+        dump = '/tmp/safeai-permit-journal.dump'
+        docker('exec', name, 'pg_dump', '-U', 'postgres', '-Fc', '-f', dump, '-d', PG_DB, timeout=45)
+        docker('exec', name, 'pg_restore', '--list', dump, timeout=30)
+        sql('DROP DATABASE ' + PG_DB + ' WITH (FORCE);', database='postgres')
+        sql('CREATE DATABASE ' + PG_DB + ';', database='postgres')
+        sql('REVOKE ALL ON DATABASE ' + PG_DB + ' FROM PUBLIC; GRANT CONNECT ON DATABASE ' + PG_DB +
+            ' TO safeai_idbind_proposer,safeai_idbind_approver,safeai_idbind_reader,safeai_stepup_lab,'
+            'safeai_permit_reserver,safeai_intent_lab,safeai_attestation_migrator,' + WRITER + ',' + VERIFIER + ',' + RECONCILER + ';')
+        docker('exec', name, 'pg_restore', '-U', 'postgres', '--exit-on-error', '--single-transaction',
+               '-d', PG_DB, dump, timeout=60)
+        for role in (PG_ROLE, WRITER, VERIFIER, RECONCILER):
+            require(sql("SELECT NOT has_schema_privilege('" + role + "','public','CREATE') AND NOT "
+                        "has_database_privilege('" + role + "',current_database(),'CREATE,TEMP')") == 't', 'Restored DB privileges unsafe')
+        acl_checks()
+        outcome_acl()
+        require(ledger() == current, 'Restored journal differs')
+        for event in events:
+            replay(event, current)
+
     docker('pull', PG_IMAGE, timeout=300)
     docker('network', 'create', network)
     try:
-        docker('run', '--rm', '-d', '--name', name, '--network', network,
+        docker('run', '-d', '--name', name, '--network', network,
                '--publish', '127.0.0.1::5432', '-e', 'POSTGRES_DB=' + PG_DB, '-e', 'POSTGRES_PASSWORD',
                '-e', 'POSTGRES_HOST_AUTH_METHOD=scram-sha-256', '--log-driver', 'none', PG_IMAGE,
                env={**os.environ, 'POSTGRES_PASSWORD': admin_password}, timeout=90)
@@ -429,23 +758,28 @@ def durable_live(classpath, bao_port, root, pin):
         sql(BOOTSTRAP.read_text(encoding='utf-8'), single=True)
         sql("ALTER ROLE safeai_attestation_migrator LOGIN PASSWORD '" + migrator_password + "';")
         try:
-            for version in range(1, 5):
+            for version in range(1, 6):
                 sql(migration_sql(version), 'safeai_attestation_migrator', single=True)
         finally:
             sql('ALTER ROLE safeai_attestation_migrator NOLOGIN PASSWORD NULL;')
         sql("ALTER ROLE " + PG_ROLE + " LOGIN PASSWORD '" + password + "';")
+        sql("ALTER ROLE " + WRITER + " LOGIN PASSWORD '" + writer_password + "'; ALTER ROLE " + VERIFIER
+            + " LOGIN PASSWORD '" + verifier_password + "'; ALTER ROLE " + RECONCILER + " LOGIN;")
         acl_checks()
         print(DURABLE_MARKERS[0])
         current = ledger()
-        require(current == {'reservations': [], 'used_refs': []}, 'Fresh journal must be empty')
+        require(current == {'reservations': [], 'used_refs': [], 'signing_starts': [], 'signing_outcomes': []}, 'Fresh journal must be empty')
         events = []
         for index, (mode, spent) in enumerate((('success', 1), ('race', 1), ('crash', 0),
                                                ('lost', 1), ('ambiguous', 0)), 1):
             event = uuid.uuid4()
             events.append(event)
-            fingerprint = invoke(mode, event, spent)
+            fingerprint, start_fingerprint, terminal = invoke(mode, event, spent)
             observed = ledger()
             permit_id = journal_delta(current, observed, event, fingerprint)
+            signing_delta(current, observed, permit_id, mode, start_fingerprint, terminal)
+            if mode == 'crash':
+                rollback_visibility(observed, permit_id)
             # Exact original UUID set and digest also fail, not merely a fresh envelope with one common event.
             row = next(r for r in observed['reservations'] if r['permit_id'] == permit_id)
             refs = sorted(r['ref'] for r in observed['used_refs'] if r['permit_id'] == permit_id)
@@ -458,34 +792,60 @@ def durable_live(classpath, bao_port, root, pin):
             current = observed
             print(DURABLE_MARKERS[index])
         require(len(current['reservations']) == 5 and len(current['used_refs']) == 55, 'Final journal count')
+        outcome_acl()
+        print(OUTCOME_MARKERS[0])
+        current = reconcile_pending(current)
+        require(len(current['signing_starts']) == 3 and sorted(r['outcome'] for r in current['signing_outcomes'])
+                == ['UNKNOWN'] * 3 + ['VERIFIED'] * 2, 'Initial outcome totals')
+        print(OUTCOME_MARKERS[1])
         # Exercise only latest restore. Anti-rollback of an earlier valid backup is a separate requirement.
-        dump = '/tmp/safeai-permit-journal.dump'
-        docker('exec', name, 'pg_dump', '-U', 'postgres', '-Fc', '-f', dump, '-d', PG_DB, timeout=45)
-        docker('exec', name, 'pg_restore', '--list', dump, timeout=30)
-        # Entire container and DB were created above by this invocation. Roles remain in this disposable cluster.
-        sql('DROP DATABASE ' + PG_DB + ' WITH (FORCE);', database='postgres')
-        sql('CREATE DATABASE ' + PG_DB + ';', database='postgres')
-        sql('REVOKE ALL ON DATABASE ' + PG_DB + ' FROM PUBLIC; GRANT CONNECT ON DATABASE ' + PG_DB +
-            ' TO safeai_idbind_proposer,safeai_idbind_approver,safeai_idbind_reader,safeai_stepup_lab,'
-            'safeai_permit_reserver,safeai_intent_lab,safeai_attestation_migrator;')
-        # Restore object owners, grants and triggers; do not use --no-owner or --no-acl.
-        docker('exec', name, 'pg_restore', '-U', 'postgres', '--exit-on-error', '--single-transaction',
-               '-d', PG_DB, dump, timeout=60)
-        # public schema ACL is not guaranteed by all pg_dump versions for the default public schema.
-        # Check it; never repair a mismatch to make replay tests pass.
-        require(sql("SELECT NOT has_schema_privilege('safeai_permit_reserver','public','CREATE') AND NOT "
-                    "has_database_privilege('safeai_permit_reserver',current_database(),'CREATE,TEMP')") == 't',
-                'Restored DB privileges unsafe')
-        acl_checks()
-        require(ledger() == current, 'Restored journal differs')
-        for event in events:
-            replay(event, current)
+        restore_latest(current, events)
         print(DURABLE_MARKERS[6])
+        print(DURABLE_MARKERS[7])
+        # The original five cases are preserved. Add five distinct signing-outcome cases.
+        race_permit = None
+        reconcile_race_permit = None
+        for index, (mode, spent) in enumerate((('denied', 1), ('crash-start', 0), ('crash-signed', 1),
+                                               ('begin-ambiguous', 0), ('finish-ambiguous', 1)), 2):
+            event = uuid.uuid4()
+            events.append(event)
+            fingerprint, start_fingerprint, terminal = invoke(mode, event, spent)
+            observed = ledger()
+            permit = journal_delta(current, observed, event, fingerprint)
+            signing_delta(current, observed, permit, mode, start_fingerprint, terminal)
+            if mode == 'crash-start':
+                start = next(r for r in observed['signing_starts'] if r['permit_id'] == permit)
+                sql(reconcile_stmt(permit), RECONCILER, denied='23514')
+                sql(finish_stmt(start, 'UNKNOWN', request='0' * 64), WRITER, denied='23514')
+                sql("SELECT permit_issuance_lab.begin_signing('" + "','".join((permit, '0' * 64,
+                    start['request_nonce'], start['request_digest'])) + "');", WRITER, denied='23514')
+                sql("SELECT permit_issuance_lab.begin_signing('" + "','".join((permit, start['reservation_digest'],
+                    str(uuid.UUID(int=0)), start['request_digest'])) + "');", WRITER, denied='23514')
+                sql("SELECT permit_issuance_lab.begin_signing('" + "','".join((permit, start['reservation_digest'],
+                    start['request_nonce'], start['request_digest'])) + "');", WRITER, denied='23505')
+            if mode == 'crash-signed':
+                race_permit = permit
+            if mode == 'begin-ambiguous':
+                reconcile_race_permit = permit
+            replay(event, observed)
+            current = observed
+            print(OUTCOME_MARKERS[index])
+        require(race_permit is not None and reconcile_race_permit is not None, 'Missing concurrent terminal fixtures')
+        current = reconcile_pending(current, race_permit=race_permit, reconcile_race_permit=reconcile_race_permit)
+        require(len(current['reservations']) == 10 and len(current['used_refs']) == 110 and len(current['signing_starts']) == 8
+                and sorted(r['outcome'] for r in current['signing_outcomes']) == ['DENIED'] + ['UNKNOWN'] * 6 + ['VERIFIED'] * 3,
+                'Final signing journal totals')
+        print(OUTCOME_MARKERS[7])
+        hardening_catalog(current)
+        restart_postgres(current, events)
+        restore_latest(current, events)
+        print(OUTCOME_MARKERS[8])
+        print(HARDENING_LIVE)
     finally:
-        docker('rm', '-f', name, required=False)
+        docker('rm', '-f', '-v', name, required=False)
         require(docker('container', 'inspect', name, required=False).returncode != 0, 'Disposable journal container remains')
         docker('network', 'rm', network)
-    print(DURABLE_MARKERS[7])
+    print(OUTCOME_MARKERS[9])
 
 def live(classes, core_classpath):
     # Never use a remote Docker context or an existing Bao service.
@@ -564,6 +924,20 @@ def main():
         require(result.returncode == 0 and result.stdout.splitlines() == [DURABLE_OFFLINE_MARKER]
                 and not result.stderr, 'Durable issuer offline checks failed')
         print(DURABLE_OFFLINE_MARKER)
+        result = subprocess.run(['java', '-cp', core_classpath,
+                                 'ru.safeai.gateway.erasure.LabPermitDurableJournalProbe', 'outcome-offline'],
+                                text=True, capture_output=True, env=java_env(), timeout=45)
+        require(result.returncode == 0 and result.stdout.splitlines() == [OUTCOME_OFFLINE]
+                and not result.stderr, 'Signing outcome offline checks failed')
+        print(OUTCOME_OFFLINE)
+        result = subprocess.run(['java', '-cp', core_classpath,
+                                 'ru.safeai.gateway.erasure.LabSigningJournalHardeningTest'],
+                                text=True, capture_output=True, env=java_env(), timeout=45)
+        require(result.returncode == 0 and result.stdout.splitlines().count(HARDENING_OFFLINE) == 1
+                and result.stdout.splitlines()[-1:] == [VERIFICATION_OFFLINE]
+                and not result.stderr, 'Signing journal transaction hardening checks failed')
+        print(HARDENING_OFFLINE)
+        print(VERIFICATION_OFFLINE)
         if args.live:
             live(classes, core_classpath)
 

@@ -194,8 +194,8 @@ def check_logs(java: str, psql: str, maven: str) -> None:
         expected = f'{name}: {count} checks; disposable DB only'
         marker(psql, expected)
         marker(maven, expected)
-    marker(psql, 'ATTESTATION MIGRATION PASS: 9 checks; transactional psql, no network')
-    marker(maven, 'ATTESTATION MIGRATION PASS: 19 checks; real Flyway')
+    marker(psql, 'ATTESTATION MIGRATION PASS: 15 checks; transactional psql, no network')
+    marker(maven, 'ATTESTATION MIGRATION PASS: 26 checks; real Flyway')
     for mode, state in JDBC_CASES.items():
         marker(maven, f'PASS V3 JDBC {mode}: durable state {state}')
     marker(maven, JDBC_MARKER)
@@ -227,8 +227,8 @@ def main() -> int:
                 '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'
                 '| Trusted Context | 67/67 (real signatures, simulated JDBC; live V111 gate separate) |\n'
                 '| Cryptographic Evidence V3 | 141/141 (lab commitments; live V111 gate separate) |\n'
-                '| PostgreSQL / psql, без сети | 202 + 9 |\n'
-                '| PostgreSQL / Flyway (Maven verify) | 202 + 19 |\n'
+                '| PostgreSQL / psql, без сети | 202 + 15 |\n'
+                '| PostgreSQL / Flyway (Maven verify) | 202 + 26 |\n'
                 '| V3 real JDBC, disposable DB | 12/12 |\n'
                 '| JAR / CLI boundary | PASS |\n')
         for kind, (covered, total) in metrics.items():

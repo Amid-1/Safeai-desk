@@ -100,6 +100,7 @@ def main():
         'identity_binding.revocations', 'step_up_lab.challenges', 'step_up_lab.events',
         'step_up_lab.consumptions', 'persistent_intent_lab.intents', 'persistent_intent_lab.receipts',
         'permit_issuance_lab.reservations', 'permit_issuance_lab.used_refs',
+        'permit_issuance_lab.signing_starts', 'permit_issuance_lab.signing_outcomes',
     )
 
     def fingerprint(database=DB):
@@ -223,7 +224,7 @@ def main():
                 flyway(container, migrator_password, 'validate', restore_database=target)
             finally:
                 raw('postgres', f'ALTER ROLE {MIGRATOR} NOLOGIN PASSWORD NULL;')
-            if raw('postgres', 'SELECT count(*) FROM attestation_history.flyway_schema_history WHERE success AND version IS NOT NULL;', database=target) != '4':
+            if raw('postgres', 'SELECT count(*) FROM attestation_history.flyway_schema_history WHERE success AND version IS NOT NULL;', database=target) != '5':
                 raise RuntimeError('Restored Attestation history incomplete')
             # Exact same intent and step-up event IDs, but only the latest has a receipt.
             op, permit, oe, ae = (ident(50000+n) for n in range(4))
@@ -244,7 +245,9 @@ def main():
                 raw(role, 'CREATE TEMP TABLE forbidden(id int);', database=target, denial='42501')
                 raw(role, 'SET ROLE safeai_idbind_owner;', database=target, denial='42501')
             raw('safeai_intent_lab', 'SELECT * FROM persistent_intent_lab.consume(NULL,NULL,NULL,NULL,NULL);', database=target, denial='42501')
-            if raw('postgres', "SELECT count(*) FROM permit_issuance_lab.reservations;", database=target) != '0':
+            if raw('postgres', "SELECT (SELECT count(*) FROM permit_issuance_lab.reservations),"
+                   "(SELECT count(*) FROM permit_issuance_lab.signing_starts),"
+                   "(SELECT count(*) FROM permit_issuance_lab.signing_outcomes);", database=target) != '0|0|0':
                 raise RuntimeError('Unexpected PERMIT reservation')
             return fingerprint(target)
         finally:
@@ -275,7 +278,7 @@ def main():
         try:
             flyway(container,migrator_password,'migrate')
             flyway(container,migrator_password,'validate')
-            if raw('postgres', 'SELECT count(*) FROM attestation_history.flyway_schema_history WHERE success AND version IS NOT NULL;') != '4':
+            if raw('postgres', 'SELECT count(*) FROM attestation_history.flyway_schema_history WHERE success AND version IS NOT NULL;') != '5':
                 raise RuntimeError('Incomplete Attestation history')
         finally:
             raw('postgres',f'ALTER ROLE {MIGRATOR} NOLOGIN PASSWORD NULL;')
