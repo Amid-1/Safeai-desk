@@ -75,7 +75,7 @@ class InfraPolicyTests(unittest.TestCase):
 
     def test_missing_gosu_binary_version_check_fails(self):
         self.alter('infra/postgres/Dockerfile',
-                   'test "$(go version /out/gosu)" = \'/out/gosu: go1.27.4\';',
+                   'test "$(go version /out/gosu)" = \'/out/gosu: go1.27.5\';',
                    'echo skipped;')
         with self.assertRaisesRegex(AssertionError, 'go version /out/gosu'):
             policy.assert_policy(self.repo)
