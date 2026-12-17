@@ -51,8 +51,8 @@ class ReportTests(unittest.TestCase):
                     ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         limits = ET.SubElement(self.jacoco, 'package', name=reports.LIMITS_PACKAGE)
         ET.SubElement(limits, 'sourcefile', name='ChatErasureLimits.java')
-        for i in range(20):
-            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java', 18:'IndependentTrustReader.java', 19:'LabCryptographicEvidenceV3.java'}.get(i, f'Class{i}.java')
+        for i in range(21):
+            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java', 18:'IndependentTrustReader.java', 19:'LabCryptographicEvidenceV3.java', 20:'LabSourceAdmissionContract.java'}.get(i, f'Class{i}.java')
             (self.sources / name).write_text('// fixture')
             src = ET.SubElement(self.pkg, 'sourcefile', name=name)
             if i == 0:
@@ -68,9 +68,12 @@ class ReportTests(unittest.TestCase):
             if i == 19:
                 for kind, percent in reports.CRYPTO_MIN.items():
                     ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+            if i == 20:
+                for kind, percent in reports.ADMISSION_MIN.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         for kind, (covered, total) in reports.BASELINE.items():
-            percent = reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind]
-            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+200-percent))
+            percent = reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind]
+            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+300-percent))
         self.java = '\n'.join(m for m, _ in reports.JAVA.values()) + '\n' + reports.AUTHORITY_MARKER
         sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
         self.psql = sql + '\nATTESTATION MIGRATION PASS: 15 checks; transactional psql, no network'
@@ -88,7 +91,7 @@ class ReportTests(unittest.TestCase):
 
     def test_valid_reports(self):
         self.junit_check()
-        self.assertEqual(self.cov_check(), {kind: (covered + reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind], total + 200)
+        self.assertEqual(self.cov_check(), {kind: (covered + reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind], total + 300)
                                            for kind, (covered, total) in reports.BASELINE.items()})
         reports.check_logs(self.java, self.psql, self.maven)
 
@@ -283,6 +286,43 @@ class ReportTests(unittest.TestCase):
     def test_new_crypto_coverage_cannot_mask_legacy_regression(self):
         old = self.pkg.find("sourcefile[@name='Class0.java']/counter[@type='LINE']")
         new = self.pkg.find("sourcefile[@name='LabCryptographicEvidenceV3.java']/counter[@type='LINE']")
+        for counter, delta in ((old,-1),(new,1)):
+            counter.set('covered', str(int(counter.get('covered')) + delta))
+            counter.set('missed', str(int(counter.get('missed')) - delta))
+        with self.assertRaisesRegex(ValueError, 'Legacy Attestation LINE regression'):
+            self.cov_check()
+
+    def test_admission_marker_required_in_junit(self):
+        self.junit.find("testcase[@name='sourceAdmissionContract']/system-out").text = 'SKIPPED'
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_admission_marker_exactly_once_in_both_logs(self):
+        marker = reports.JAVA['sourceAdmissionContract'][0]
+        for java, maven in ((self.java.replace(marker, 'SKIPPED'), self.maven),
+                            (self.java, self.maven.replace(marker, 'SKIPPED')),
+                            (self.java + '\n' + marker, self.maven),
+                            (self.java, self.maven + '\n' + marker)):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java, self.psql, maven)
+
+    def test_missing_admission_source(self):
+        (self.sources / 'LabSourceAdmissionContract.java').unlink()
+        self.pkg.remove(self.pkg.find("sourcefile[@name='LabSourceAdmissionContract.java']"))
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_admission_coverage_regression(self):
+        src = self.pkg.find("sourcefile[@name='LabSourceAdmissionContract.java']")
+        c = src.find("counter[@type='BRANCH']")
+        c.set('covered', str(reports.ADMISSION_MIN['BRANCH'] - 1))
+        c.set('missed', str(101 - reports.ADMISSION_MIN['BRANCH']))
+        with self.assertRaisesRegex(ValueError, 'LabSourceAdmissionContract.java BRANCH below'):
+            self.cov_check()
+
+    def test_new_admission_coverage_cannot_mask_legacy_regression(self):
+        old = self.pkg.find("sourcefile[@name='Class0.java']/counter[@type='LINE']")
+        new = self.pkg.find("sourcefile[@name='LabSourceAdmissionContract.java']/counter[@type='LINE']")
         for counter, delta in ((old,-1),(new,1)):
             counter.set('covered', str(int(counter.get('covered')) + delta))
             counter.set('missed', str(int(counter.get('missed')) - delta))

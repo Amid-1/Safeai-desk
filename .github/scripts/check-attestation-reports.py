@@ -22,6 +22,7 @@ JAVA = {
     'trustedContextIntegration': ('TRUSTED CONTEXT JAVA PASS: 67 checks; real signed trust; simulated JDBC; no permit', 67),
     'cryptographicEvidenceV3': ('CRYPTOGRAPHIC EVIDENCE V3 JAVA PASS: 141 checks; real Ed25519; strict lab commitments; no PERMIT', 141),
     'securityHardening': ('ATTESTATION HARDENING JAVA PASS: 82 checks; offline only', 82),
+    'sourceAdmissionContract': ('SOURCE ADMISSION CONTRACT JAVA PASS: 45 checks; diagnostic only; no PERMIT', 45),
 }
 SQL = {
     'IDENTITY BINDING POSTGRES PASS': 54,
@@ -49,6 +50,7 @@ INVENTORY_MIN = {'LINE': 90, 'BRANCH': 75, 'INSTRUCTION': 90}
 MANIFEST_MIN = {'LINE': 80, 'BRANCH': 65, 'INSTRUCTION': 80}
 TRUST_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
 CRYPTO_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
+ADMISSION_MIN = {'LINE': 90, 'BRANCH': 80, 'INSTRUCTION': 90}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -130,7 +132,7 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     contract_pkg = next(p for p in packages if p.attrib['name'] == CONTRACTS)
     actual = [s.attrib.get('name') for s in pkg.findall('sourcefile')]
     expected = {p.name for p in sources.glob('*.java') if p.is_file() and not p.is_symlink()}
-    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java'} <= expected, 'Missing Attestation sources')
+    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java', 'LabSourceAdmissionContract.java'} <= expected, 'Missing Attestation sources')
     need(len(actual) == len(set(actual)) and set(actual) == expected, 'Missing or unexpected JaCoCo source files')
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
          CONTRACT_SOURCES,
@@ -150,6 +152,9 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     crypto = pkg.find("sourcefile[@name='LabCryptographicEvidenceV3.java']")
     need(crypto is not None, 'Missing cryptographic evidence verifier coverage')
     check_minimum(crypto, CRYPTO_MIN)
+    admission = pkg.find("sourcefile[@name='LabSourceAdmissionContract.java']")
+    need(admission is not None, 'Missing source admission contract coverage')
+    check_minimum(admission, ADMISSION_MIN)
     for kind in TRUST_MIN:
         covered, missed = counter(trust_contract, kind)
         need(covered > 0 and covered + missed > 0, f'Shared trust contract {kind} not exercised')
@@ -172,11 +177,18 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
         need(total >= floor_total, f'JaCoCo {kind} denominator shrank: {total} < {floor_total}')
         need(covered * floor_total >= floor_covered * total,
              f'JaCoCo {kind} regression: {covered}/{total} < {floor_covered}/{floor_total}')
-        # Newly covered crypto/trust code must not mask regression in the old package.
+        # Newly covered admission code cannot compensate for regression in the prior package.
+        admission_covered, admission_missed = counter(admission, kind)
+        previous_covered = covered - admission_covered
+        previous_total = total - admission_covered - admission_missed
+        need(previous_total >= floor_total, f'Pre-admission Attestation {kind} denominator shrank')
+        need(previous_covered * floor_total >= floor_covered * previous_total,
+             f'Pre-admission Attestation {kind} regression')
+        # Newly covered crypto/trust/admission code must not mask regression in the old package.
         trust_covered, trust_missed = counter(trust, kind)
         crypto_covered, crypto_missed = counter(crypto, kind)
-        legacy_covered = covered - trust_covered - crypto_covered
-        legacy_total = total - trust_covered - trust_missed - crypto_covered - crypto_missed
+        legacy_covered = previous_covered - trust_covered - crypto_covered
+        legacy_total = previous_total - trust_covered - trust_missed - crypto_covered - crypto_missed
         need(legacy_total >= floor_total, f'Legacy Attestation {kind} denominator shrank')
         need(legacy_covered * floor_total >= floor_covered * legacy_total,
              f'Legacy Attestation {kind} regression: {legacy_covered}/{legacy_total}')
@@ -220,8 +232,9 @@ def main() -> int:
                      (args.java_log, args.psql_log, args.maven_log)))
         text = ('## Attestation Service — результаты CI\n\n'
                 '| Проверка | Результат |\n|---|---:|\n'
-                '| JUnit (без пропусков) | 10/10 |\n'
-                '| Java-сценарии (автономный runner) | 744 |\n'
+                f'| JUnit (без пропусков) | {len(JAVA)}/{len(JAVA)} |\n'
+                f'| Java-сценарии (автономный runner) | {sum(count for _, count in JAVA.values())} |\n'
+                '| Trusted Source Admission Contract | 45/45 (diagnostic consistency only; no PERMIT) |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
                 '| Inventory contract / simulated JDBC | 130/130 (included in Java total; V111 pending) |\n'
                 '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'

@@ -47,6 +47,7 @@ def main():
         require(PACKAGE + 'IndependentTrustReader.class' in entries, 'Missing independent trust reader')
         require(PACKAGE + 'LabSourceEvidenceV3.class' in entries, 'Missing V3 diagnostic boundary')
         require(PACKAGE + 'LabCryptographicEvidenceV3.class' in entries, 'Missing V3 cryptographic lab verifier')
+        require(PACKAGE + 'LabSourceAdmissionContract.class' in entries, 'Missing diagnostic admission contract')
         require(all(n.startswith(PACKAGE) or any(
             n == c + '.class' or n.startswith(c + '$') for c in CONTRACTS)
             for n in entries if n.endswith('.class')), 'Unexpected executable class')

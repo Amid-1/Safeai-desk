@@ -49,4 +49,8 @@ class AttestationRegressionTest {
     void securityHardening() throws Exception {
         assertEquals(82, AttestationHardeningChecks.runChecks());
     }
+    @Test
+    void sourceAdmissionContract() throws Exception {
+        assertEquals(45, LabSourceAdmissionContractTest.runChecks());
+    }
 }
