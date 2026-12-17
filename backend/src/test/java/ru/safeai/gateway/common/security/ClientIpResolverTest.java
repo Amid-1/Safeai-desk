@@ -467,4 +467,32 @@ class ClientIpResolverTest {
                 )
         );
     }
+    @Test
+    void ambiguousForwardedHeadersNeverChooseAnAttackerSuppliedAddress() {
+        ClientIpResolver resolver = resolver("127.0.0.0/8");
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRemoteAddr("127.0.0.1");
+        request.addHeader("X-Forwarded-For", "198.51.100.1");
+        request.addHeader("X-Forwarded-For", "198.51.100.2");
+        request.addHeader("X-Real-IP", "198.51.100.3");
+        assertThat(resolver.resolve(request)).isEqualTo("127.0.0.1");
+        request = new MockHttpServletRequest();
+        request.setRemoteAddr("127.0.0.1");
+        request.addHeader("X-Real-IP", "198.51.100.1");
+        request.addHeader("X-Real-IP", "198.51.100.2");
+        assertThat(resolver.resolve(request)).isEqualTo("127.0.0.1");
+    }
+
+    @Test
+    void invalidForwardedHeaderDoesNotFallBackToAnotherForwardedHeader() {
+        ClientIpResolver resolver = resolver("127.0.0.0/8");
+        for (String invalid : List.of("", "198.051.100.1", "１９８.51.100.1", "x".repeat(4097))) {
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.setRemoteAddr("127.0.0.1");
+            request.addHeader("X-Forwarded-For", invalid);
+            request.addHeader("X-Real-IP", "198.51.100.2");
+            assertThat(resolver.resolve(request)).isEqualTo("127.0.0.1");
+        }
+    }
+
 }

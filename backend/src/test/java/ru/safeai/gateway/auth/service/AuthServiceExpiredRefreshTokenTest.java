@@ -78,6 +78,9 @@ class AuthServiceExpiredRefreshTokenTest {
     @Mock
     private CsrfTokenRepository csrfTokenRepository;
 
+    @Mock
+    private AccessLogoutService accessLogoutService;
+
     private AuthService authService;
 
     @BeforeEach
@@ -98,7 +101,7 @@ class AuthServiceExpiredRefreshTokenTest {
                         clientIpResolver,
                         refreshTokenService,
                         authCookieService,
-                        csrfTokenRepository
+                        csrfTokenRepository, accessLogoutService
                 );
     }
 

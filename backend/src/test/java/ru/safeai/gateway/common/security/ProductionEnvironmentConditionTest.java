@@ -70,8 +70,8 @@ class ProductionEnvironmentConditionTest {
     }
 
     @Test
-    void absentMarkerAndUnrelatedProfilesAreNotProduction() {
-        assertThat(matches(null, "dev", "aws-live")).isFalse();
+    void unknownProfileWithoutMarkerEnablesProductionProtection() {
+        assertThat(matches(null, "dev", "aws-live")).isTrue();
     }
 
     @Test
@@ -80,8 +80,8 @@ class ProductionEnvironmentConditionTest {
     }
 
     @Test
-    void noActiveProfilesDoesNotAccidentallyEnableProduction() {
-        assertThat(matches(null)).isFalse();
+    void noActiveProfilesOrMarkerEnablesProductionProtection() {
+        assertThat(matches(null)).isTrue();
     }
 
     @Test
@@ -191,4 +191,13 @@ class ProductionEnvironmentConditionTest {
                 mock(AnnotatedTypeMetadata.class)
         );
     }
+    @Test
+    void unrecognizedOrConflictingSignalsCannotRelaxSecurity() {
+        assertThat(matches("staging", "local")).isTrue();
+        assertThat(matches("local", "local", "custom")).isTrue();
+        assertThat(matches("local")).isFalse();
+        assertThat(matches(null, "local-nginx", "local")).isFalse();
+        assertThat(matches(null, "auth-postgres-it")).isFalse();
+    }
+
 }

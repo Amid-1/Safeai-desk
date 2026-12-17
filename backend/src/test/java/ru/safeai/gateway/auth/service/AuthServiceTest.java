@@ -39,7 +39,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -49,6 +49,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
+
+    private static final UUID SESSION_ID = UUID.fromString("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
 
     private static final UUID USER_ID =
             UUID.fromString(
@@ -107,6 +109,9 @@ class AuthServiceTest {
     @Mock
     private LoginSessionResult loginSessionResult;
 
+    @Mock
+    private AccessLogoutService accessLogoutService;
+
     private AuthService authService;
 
     @BeforeEach
@@ -124,7 +129,7 @@ class AuthServiceTest {
                         clientIpResolver,
                         refreshTokenService,
                         authCookieService,
-                        csrfTokenRepository
+                        csrfTokenRepository, accessLogoutService
                 );
     }
 
@@ -260,6 +265,10 @@ class AuthServiceTest {
                 "access-token"
         );
 
+        LoginRateLimitService.Attempt attempt =
+                new LoginRateLimitService.Attempt("email-key", "ip-key", UUID.randomUUID());
+        when(loginRateLimitService.checkAllowed(EMAIL, IP_ADDRESS)).thenReturn(attempt);
+
         CurrentUserResponse result =
                 authService.login(
                         loginRequest,
@@ -328,10 +337,7 @@ class AuthServiceTest {
 
         order.verify(
                 loginRateLimitService
-        ).onLoginSuccess(
-                EMAIL,
-                IP_ADDRESS
-        );
+        ).onLoginSuccess(attempt);
 
         order.verify(
                 csrfTokenRepository
@@ -416,10 +422,7 @@ class AuthServiceTest {
         verify(
                 loginRateLimitService,
                 never()
-        ).onLoginSuccess(
-                anyString(),
-                anyString()
-        );
+        ).onLoginSuccess(nullable(LoginRateLimitService.Attempt.class));
 
         verifyNoInteractions(
                 loginSessionTransactionService,
@@ -478,10 +481,7 @@ class AuthServiceTest {
         verify(
                 loginRateLimitService,
                 never()
-        ).onLoginSuccess(
-                anyString(),
-                anyString()
-        );
+        ).onLoginSuccess(nullable(LoginRateLimitService.Attempt.class));
     }
 
     @Test
@@ -580,10 +580,7 @@ class AuthServiceTest {
 
         verify(
                 loginRateLimitService
-        ).onLoginSuccess(
-                EMAIL,
-                IP_ADDRESS
-        );
+        ).onLoginSuccess(null);
     }
 
     @Test
@@ -653,10 +650,7 @@ class AuthServiceTest {
         verify(
                 loginRateLimitService,
                 never()
-        ).onLoginSuccess(
-                anyString(),
-                anyString()
-        );
+        ).onLoginSuccess(nullable(LoginRateLimitService.Attempt.class));
 
         verifyNoInteractions(
                 jwtService,
@@ -723,10 +717,7 @@ class AuthServiceTest {
         verify(
                 loginRateLimitService,
                 never()
-        ).onLoginSuccess(
-                anyString(),
-                anyString()
-        );
+        ).onLoginSuccess(nullable(LoginRateLimitService.Attempt.class));
     }
 
     @Test
@@ -787,10 +778,7 @@ class AuthServiceTest {
         verify(
                 loginRateLimitService,
                 never()
-        ).onLoginSuccess(
-                anyString(),
-                anyString()
-        );
+        ).onLoginSuccess(nullable(LoginRateLimitService.Attempt.class));
     }
 
     @Test
@@ -1303,7 +1291,7 @@ class AuthServiceTest {
                 0L,
                 Set.of(
                         "ADMIN"
-                )
+                ), SESSION_ID
         );
     }
 
@@ -1319,4 +1307,42 @@ class AuthServiceTest {
                 )
         );
     }
+    @Test
+    void ambiguousRefreshDoesNotReachSessionTransaction() {
+        var request = request();
+        var response = new MockHttpServletResponse();
+        when(authCookieService.extractRefreshToken(request)).thenThrow(
+                new ru.safeai.gateway.auth.exception.AmbiguousAuthCookieException());
+        assertThatThrownBy(() -> authService.refresh(request, response))
+                .isInstanceOf(InvalidRefreshTokenException.class);
+        org.mockito.Mockito.verifyNoInteractions(refreshSessionTransactionService);
+        verify(authCookieService).clearAuthCookies(response);
+    }
+
+    @Test
+    void accessOnlyLogoutRevokesVerifiedSession() {
+        var request = request();
+        var response = new MockHttpServletResponse();
+        var principal = SafeAiUserPrincipal.accessTokenPrincipal(USER_ID, ORGANIZATION_ID,
+                0L, 0L, Set.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_USER")), SESSION_ID);
+        when(accessLogoutService.verifiedPrincipal(request, null)).thenReturn(Optional.of(principal));
+        when(accessLogoutService.revoke(principal)).thenReturn(Optional.empty());
+        authService.logout(request, response);
+        verify(accessLogoutService).revoke(principal);
+        org.mockito.Mockito.verifyNoInteractions(refreshTokenService);
+        verify(authCookieService).clearAuthCookies(response);
+    }
+
+    @Test
+    void ambiguousLogoutDoesNotRevokeAnArbitrarilySelectedSession() {
+        var request = request();
+        var response = new MockHttpServletResponse();
+        when(authCookieService.extractAccessToken(request)).thenThrow(
+                new ru.safeai.gateway.auth.exception.AmbiguousAuthCookieException());
+        assertThatThrownBy(() -> authService.logout(request, response))
+                .isInstanceOf(InvalidRefreshTokenException.class);
+        org.mockito.Mockito.verifyNoInteractions(refreshTokenService, accessLogoutService);
+        verify(authCookieService).clearAuthCookies(response);
+    }
+
 }

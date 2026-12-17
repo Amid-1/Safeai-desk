@@ -64,6 +64,7 @@ public class JwtService {
                 .expiresAt(expiresAt)
                 .subject(subject.userId().toString())
                 .id(UUID.randomUUID().toString())
+                .claim("sid", subject.sessionId().toString())
                 .claim(
                         "userId",
                         subject.userId().toString()
