@@ -29,6 +29,8 @@ SQL = {
     'STEP-UP POSTGRES PASS': 49,
     'PERMIT JOURNAL POSTGRES PASS': 30,
     'PERSISTENT INTENT POSTGRES PASS': 69,
+    'PERSISTENT RECEIPT READER POSTGRES PASS': 73,
+    'SIGNING CONFIRMATION HARDENING POSTGRES PASS': 39,
 }
 JDBC_CASES = {
     'valid': '1|1|1', 'race2': '1|1|1', 'race10': '1|1|1',
@@ -207,7 +209,7 @@ def check_logs(java: str, psql: str, maven: str) -> None:
         marker(psql, expected)
         marker(maven, expected)
     marker(psql, 'ATTESTATION MIGRATION PASS: 15 checks; transactional psql, no network')
-    marker(maven, 'ATTESTATION MIGRATION PASS: 26 checks; real Flyway')
+    marker(maven, 'ATTESTATION MIGRATION PASS: 31 checks; real Flyway')
     for mode, state in JDBC_CASES.items():
         marker(maven, f'PASS V3 JDBC {mode}: durable state {state}')
     marker(maven, JDBC_MARKER)
@@ -240,8 +242,10 @@ def main() -> int:
                 '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'
                 '| Trusted Context | 67/67 (real signatures, simulated JDBC; live V111 gate separate) |\n'
                 '| Cryptographic Evidence V3 | 141/141 (lab commitments; live V111 gate separate) |\n'
-                '| PostgreSQL / psql, без сети | 202 + 15 |\n'
-                '| PostgreSQL / Flyway (Maven verify) | 202 + 26 |\n'
+                '| PostgreSQL / psql, без сети | 314 + 15 |\n'
+                '| PostgreSQL / Flyway (Maven verify) | 314 + 31 |\n'
+                '| Persistent receipt reader (SQL only) | 73/73; no signing |\n'
+                '| Signing confirmation hardening (SQL only) | 39/39; no released PERMIT |\n'
                 '| V3 real JDBC, disposable DB | 12/12 |\n'
                 '| JAR / CLI boundary | PASS |\n')
         for kind, (covered, total) in metrics.items():

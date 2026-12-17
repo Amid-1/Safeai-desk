@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/attestation-service/verify_package.py
 """Fail closed on packaging drift; no network, secrets, or database operations."""
 import argparse
 from pathlib import Path
@@ -17,12 +18,12 @@ CONTRACTS = (
 )
 
 
-def require(ok, message):
+def require(ok: bool, message: str) -> None:
     if not ok:
         raise RuntimeError(message)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--java', default='java')
     args = parser.parse_args()
@@ -59,8 +60,11 @@ def main():
         manifest = archive.read('META-INF/MANIFEST.MF').decode('utf-8').replace('\r\n ', '')
         require('Main-Class: ru.safeai.attestation.AttestationLabMain' in manifest, 'Wrong entry point')
         require('lib/postgresql-42.7.15.jar' in manifest, 'Missing driver manifest classpath')
-    for argv, exit_code, marker in [(['--help'], 0, 'no evidence or permit'),
-                                    (['production'], 2, 'DENIED:')]:
+    cases: tuple[tuple[list[str], int, str], ...] = (
+        (['--help'], 0, 'no evidence or permit'),
+        (['production'], 2, 'DENIED:'),
+    )
+    for argv, exit_code, marker in cases:
         result = subprocess.run([args.java, '-jar', str(jar), *argv], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=15)
         require(result.returncode == exit_code and marker in result.stdout + result.stderr,

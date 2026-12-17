@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/attestation-service/stepup_live_lab.py
 """Disposable synthetic local E2E only. No access to the SafeAI database or OpenBao admin API."""
 import argparse
 import os
@@ -8,14 +9,14 @@ import subprocess
 import time
 import uuid
 
-from lab_migrations import BOOTSTRAP, MIGRATOR, flyway
+from lab_migrations import BOOTSTRAP, MIGRATOR, flyway, local_postgres_image_id, loopback_port
 
 HERE = pathlib.Path(__file__).resolve().parent
 DB = 'safeai_attestation_lab'
 ISSUER = 'http://localhost:18881/realms/safeai-erasure-lab'
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', default='pgvector/pgvector:0.8.7-pg16-trixie@sha256:'
                         '9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a')
@@ -26,16 +27,13 @@ def main():
                        for actor in ('owner', 'approver'))
     if owner == approver or not owner.int or not approver.int:
         raise RuntimeError('Distinct subjects required')
-    image = subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{.Id}}', opts.image],
-                                    text=True).strip()
-    if not image.startswith('sha256:') or len(image) != 71:
-        raise RuntimeError('Expected one local image ID')
+    image = local_postgres_image_id(opts.image)
     container = 'safeai-stepup-live-' + uuid.uuid4().hex[:12]
     reader, writer, admin, migrator = (secrets.token_urlsafe(32) for _ in range(4))
     owner_id, approver_id, org, owner_user, approver_user = (uuid.uuid4() for _ in range(5))
     started = False
 
-    def sql(role, statement, transaction=False):
+    def sql(role: str, statement: str, transaction: bool = False) -> str:
         cmd = ['docker', 'exec', '-i', container, 'psql', '-X', '-qAt', '-v',
                'ON_ERROR_STOP=1', '-U', role, '-d', DB]
         if transaction:
@@ -81,10 +79,7 @@ def main():
                 f"'{subject}','{org}','{user}','{uuid.uuid4()}');")
             sql('safeai_idbind_approver', f"SELECT identity_binding.approve('{binding}','{uuid.uuid4()}');")
         sql('postgres', 'ALTER ROLE safeai_idbind_proposer NOLOGIN; ALTER ROLE safeai_idbind_approver NOLOGIN;')
-        address = subprocess.check_output(['docker','port',container,'5432/tcp'], text=True).strip()
-        host, port = address.rsplit(':', 1)
-        if host != '127.0.0.1' or not port.isdigit():
-            raise RuntimeError('Expected IPv4 loopback only')
+        port = loopback_port(container)
         env = dict(os.environ, SAFEAI_STEPUP_DISPOSABLE_READER=reader, SAFEAI_STEPUP_DISPOSABLE_WRITER=writer)
         subprocess.run(['bash', str(HERE/'run.sh'), 'stepup-live',
                         f'jdbc:postgresql://127.0.0.1:{port}/{DB}', str(owner_id), str(approver_id)],

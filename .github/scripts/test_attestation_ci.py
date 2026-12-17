@@ -1,5 +1,6 @@
 # SafeAI-Desk/.github/scripts/test_attestation_ci.py
 """Negative tests for independent report and migration gates."""
+import ast
 import importlib.util
 import json
 import re
@@ -78,7 +79,7 @@ class ReportTests(unittest.TestCase):
         sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
         self.psql = sql + '\nATTESTATION MIGRATION PASS: 15 checks; transactional psql, no network'
         jdbc = '\n'.join(f'PASS V3 JDBC {mode}: durable state {state}' for mode, state in reports.JDBC_CASES.items())
-        self.maven = self.java + '\n' + sql + '\n' + jdbc + '\n' + reports.JDBC_MARKER + '\nATTESTATION MIGRATION PASS: 26 checks; real Flyway\n' \
+        self.maven = self.java + '\n' + sql + '\n' + jdbc + '\n' + reports.JDBC_MARKER + '\nATTESTATION MIGRATION PASS: 31 checks; real Flyway\n' \
             'ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI\n[INFO] BUILD SUCCESS'
 
     def junit_check(self):
@@ -143,10 +144,42 @@ class ReportTests(unittest.TestCase):
 
     def test_pre_v5_migration_logs_denied(self):
         for psql, maven in ((self.psql.replace('15 checks; transactional psql','9 checks; transactional psql'), self.maven),
-                            (self.psql, self.maven.replace('26 checks; real Flyway','19 checks; real Flyway')),
+                            (self.psql, self.maven.replace('31 checks; real Flyway','19 checks; real Flyway')),
                             (self.psql.replace('15 checks; transactional psql','13 checks; transactional psql'), self.maven),
-                            (self.psql, self.maven.replace('26 checks; real Flyway','24 checks; real Flyway'))):
+                            (self.psql, self.maven.replace('31 checks; real Flyway','24 checks; real Flyway'))):
             with self.assertRaises(ValueError): reports.check_logs(self.java, psql, maven)
+
+    def test_receipt_reader_marker_required_in_both_logs(self):
+        expected = 'PERSISTENT RECEIPT READER POSTGRES PASS: 73 checks; disposable DB only'
+        for psql, maven in ((self.psql.replace(expected, ''), self.maven),
+                            (self.psql, self.maven.replace(expected, '')),
+                            (self.psql + '\n' + expected, self.maven),
+                            (self.psql, self.maven + '\n' + expected),
+                            (self.psql, self.maven.replace('31 checks; real Flyway','26 checks; real Flyway'))):
+            with self.assertRaises(ValueError): reports.check_logs(self.java, psql, maven)
+
+    def test_signing_confirmation_marker_required_in_both_logs(self):
+        expected = 'SIGNING CONFIRMATION HARDENING POSTGRES PASS: 39 checks; disposable DB only'
+        for psql, maven in ((self.psql.replace(expected, ''), self.maven),
+                            (self.psql, self.maven.replace(expected, '')),
+                            (self.psql+'\n'+expected, self.maven), (self.psql,self.maven+'\n'+expected),
+                            (self.psql,self.maven.replace('31 checks; real Flyway','27 checks; real Flyway'))):
+            with self.assertRaises(ValueError): reports.check_logs(self.java,psql,maven)
+
+    def test_pre_key_hardening_sql_counts_denied(self):
+        new = 'SIGNING CONFIRMATION HARDENING POSTGRES PASS: 39 checks; disposable DB only'
+        old = 'SIGNING CONFIRMATION HARDENING POSTGRES PASS: 32 checks; disposable DB only'
+        for psql, maven in ((self.psql.replace(new, old), self.maven),
+                            (self.psql, self.maven.replace(new, old))):
+            with self.assertRaises(ValueError):
+                reports.check_logs(self.java, psql, maven)
+
+    def test_pre_relation_kind_fix_sql_counts_denied(self):
+        for new, old in ((73, 70), (39, 38)):
+            for psql, maven in ((self.psql.replace(f'{new} checks', f'{old} checks'), self.maven),
+                                (self.psql, self.maven.replace(f'{new} checks', f'{old} checks'))):
+                with self.assertRaises(ValueError):
+                    reports.check_logs(self.java, psql, maven)
 
     def test_psql_cannot_replace_flyway(self):
         with self.assertRaises(ValueError):
@@ -494,6 +527,14 @@ class V111InventoryReportTests(unittest.TestCase):
     def test_complete_suite(self):
         self.verify()
 
+    def test_pre_v7_restore_report_denied(self):
+        marker = 'V111 RESTORE ATTESTATION V7 HISTORY PASS: source, old and latest; exact reviewed versions V1-V7'
+        original = self.output.text
+        for evidence in (original.replace(marker+'\n', ''), original+'\n'+marker):
+            with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, 'Missing or duplicate V111 result'):
+                self.output.text = evidence
+                self.verify()
+
     def test_missing_marker(self):
         self.output.text = '\n'.join(self.gate.MARKERS[:-1])
         with self.assertRaises(ValueError):
@@ -634,7 +675,7 @@ class V111InventoryReportTests(unittest.TestCase):
 
     def test_every_restore_marker_is_mandatory(self):
         markers = [m for m in self.gate.MARKERS if m.startswith('V111 RESTORE ')]
-        self.assertEqual(6, len(markers))
+        self.assertEqual(7, len(markers))
         for marker in markers:
             with self.subTest(marker=marker):
                 self.output.text = '\n'.join(m for m in self.gate.MARKERS if m != marker)
@@ -850,6 +891,54 @@ class CodeqlWrapperStartupTests(unittest.TestCase):
             self.assertEqual(attempts, 3)
 
 
+class PostgresHarnessScopeTests(unittest.TestCase):
+    def test_main_helpers_are_not_rebound_by_test_fixtures(self):
+        # A loop target shares the enclosing function scope in Python. A SQL
+        # fixture must never overwrite a helper used by a later live scenario.
+        path = Path(__file__).resolve().parents[2] / 'attestation-service/test_postgres.py'
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        main = next(node for node in tree.body
+                    if isinstance(node, ast.FunctionDef) and node.name == 'main')
+
+        class Bindings(ast.NodeVisitor):
+            def __init__(self):
+                self.helpers = {}
+                self.rebindings = []
+
+            def visit_FunctionDef(self, node):
+                if node.name in self.helpers:
+                    self.rebindings.append((node.name, node.lineno))
+                self.helpers[node.name] = node.lineno
+                # The nested function body has its own local scope.
+
+            visit_AsyncFunctionDef = visit_FunctionDef
+
+            def visit_ClassDef(self, node):
+                self.rebindings.append((node.name, node.lineno))
+
+            def visit_Name(self, node):
+                if isinstance(node.ctx, (ast.Store, ast.Del)):
+                    self.rebindings.append((node.id, node.lineno))
+
+            def visit_ExceptHandler(self, node):
+                if node.name is not None:
+                    self.rebindings.append((node.name, node.lineno))
+                self.generic_visit(node)
+
+            def visit_alias(self, node):
+                self.rebindings.append((node.asname or node.name.split('.')[0], node.lineno))
+
+            def visit_Lambda(self, node):
+                pass
+
+        bindings = Bindings()
+        for statement in main.body:
+            bindings.visit(statement)
+        self.assertIn('revoke', bindings.helpers)
+        self.assertEqual([], [(name, line) for name, line in bindings.rebindings
+                              if name in bindings.helpers], 'A fixture rebinds a PostgreSQL helper')
+
+
 class RestoreFlywayTargetTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
@@ -862,6 +951,41 @@ class RestoreFlywayTargetTests(unittest.TestCase):
         self.port = patch.object(self.lab, 'loopback_port', return_value=54321).start()
         self.addCleanup(patch.stopall)
         self.run = patch.object(self.lab.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')).start()
+
+    def test_local_image_id_is_exact_and_bounded(self):
+        from unittest.mock import patch
+        image_id = 'sha256:' + 'a'*64
+        with patch.object(self.lab.subprocess, 'check_output', return_value=image_id+'\n') as inspect:
+            self.assertEqual(self.lab.local_postgres_image_id('reviewed-image'), image_id)
+            inspect.assert_called_once_with(
+                ['docker', 'image', 'inspect', '--format', '{{.Id}}', 'reviewed-image'],
+                text=True, timeout=10)
+
+    def test_local_image_id_rejects_malformed_or_multiple_results(self):
+        from unittest.mock import patch
+        valid = 'sha256:' + 'a'*64
+        for result in ('', 'sha256:'+'z'*64, 'sha256:'+'a'*63, valid+'\n'+valid):
+            with self.subTest(result=result), patch.object(self.lab.subprocess, 'check_output', return_value=result):
+                with self.assertRaises(RuntimeError):
+                    self.lab.local_postgres_image_id('reviewed-image')
+        self.run.assert_not_called()
+
+    def test_local_image_inspection_timeout_fails_closed(self):
+        from unittest.mock import patch
+        with patch.object(self.lab.subprocess, 'check_output',
+                          side_effect=subprocess.TimeoutExpired('docker image inspect', 10)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.lab.local_postgres_image_id('reviewed-image')
+        self.run.assert_not_called()
+
+    def test_exact_reviewed_history_required(self):
+        self.lab.require_reviewed_history('1,2,3,4,5,6,7')
+        for history in ('1,2,3,4,5', '1,2,3,4,5,6', '1,2,3,4,5,6,7,8', '1,2,3,4,5,7,6',
+                        '1,2,3,4,5,6,6', '1,2,3,4,5,6,7,7', '', None):
+            with self.subTest(history=history), self.assertRaises(RuntimeError):
+                self.lab.require_reviewed_history(history)
+        self.run.assert_not_called()
+        self.port.assert_not_called()
 
     def test_only_exact_restored_database_validation(self):
         for name in ('safeai_attestation_restore_old', 'safeai_attestation_restore_latest'):
@@ -896,7 +1020,7 @@ class MigrationTests(unittest.TestCase):
         self.directory = self.repo / flyway.ATTESTATION_MIGRATIONS
         self.directory.mkdir(parents=True)
         for name in ('V1__identity_binding.sql', 'V2__step_up.sql',
-                     'V3__permit_issuance.sql', 'V4__persistent_intent.sql', 'V5__signing_outcome.sql'):
+                     'V3__permit_issuance.sql', 'V4__persistent_intent.sql', 'V5__signing_outcome.sql', 'V6__persistent_receipt_reader.sql', 'V7__signing_confirmation_hardening.sql'):
             (self.directory / name).write_text('SELECT 1;\n')
         for args in (('init', '-q'), ('config', 'user.email', 'ci@example.invalid'),
                      ('config', 'user.name', 'CI'), ('add', '.'), ('commit', '-qm', 'fixture')):
@@ -906,11 +1030,11 @@ class MigrationTests(unittest.TestCase):
         return flyway.validate_immutability(self.repo, 'HEAD', flyway.ATTESTATION_MIGRATIONS)
 
     def test_unchanged(self):
-        self.assertEqual(self.check(), (5, 5))
+        self.assertEqual(self.check(), (7, 7))
 
     def test_append(self):
-        (self.directory / 'V6__next.sql').write_text('SELECT 2;\n')
-        self.assertEqual(self.check(), (6, 5))
+        (self.directory / 'V8__next.sql').write_text('SELECT 2;\n')
+        self.assertEqual(self.check(), (8, 7))
 
     def test_edit_denied(self):
         (self.directory / 'V1__identity_binding.sql').write_text('SELECT 2;\n')
@@ -926,8 +1050,16 @@ class MigrationTests(unittest.TestCase):
         (self.directory / 'V5__signing_outcome.sql').unlink()
         with self.assertRaises(ValueError): self.check()
 
+    def test_v6_required(self):
+        (self.directory / 'V6__persistent_receipt_reader.sql').unlink()
+        with self.assertRaises(ValueError): self.check()
+
+    def test_v7_required(self):
+        (self.directory / 'V7__signing_confirmation_hardening.sql').unlink()
+        with self.assertRaises(ValueError): self.check()
+
     def test_gap_denied(self):
-        (self.directory / 'V7__next.sql').write_text('SELECT 2;\n')
+        (self.directory / 'V9__next.sql').write_text('SELECT 2;\n')
         with self.assertRaises(ValueError):
             self.check()
 
@@ -937,7 +1069,7 @@ class MigrationTests(unittest.TestCase):
             self.check()
 
     def test_symlink_denied(self):
-        (self.directory / 'V6__link.sql').symlink_to(self.directory / 'V1__identity_binding.sql')
+        (self.directory / 'V8__link.sql').symlink_to(self.directory / 'V1__identity_binding.sql')
         with self.assertRaises(ValueError):
             self.check()
 
@@ -1151,6 +1283,14 @@ class TrustedSourceFinalTests(unittest.TestCase):
             if 'SIGNING OUTCOME' in marker:
                 log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
                 with self.assertRaises(ValueError): final.verify_permit_log(log)
+
+    def test_pre_v7_signing_report_denied(self):
+        log = self.repo / 'permit.log'
+        marker = next(m for m in final.PERMIT_MARKERS if m.startswith('SIGNING JOURNAL V7 LIVE PASS:'))
+        for markers in (tuple(m for m in final.PERMIT_MARKERS if m != marker), final.PERMIT_MARKERS+(marker,),
+                        tuple('SIGNING JOURNAL V7 LIVE PASS: bounded confirmations; reserve ACL gate; exact restored functions; no PERMIT' if m == marker else m for m in final.PERMIT_MARKERS)):
+            log.write_text('\n'.join(markers)+'\n')
+            with self.assertRaises(ValueError): final.verify_permit_log(log)
 
     def test_pre_hardening_signing_report_denied(self):
         log = self.repo / 'permit.log'

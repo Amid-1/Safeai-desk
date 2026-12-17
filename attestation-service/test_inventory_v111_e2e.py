@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/attestation-service/test_inventory_v111_e2e.py
 """Run a disposable second PostgreSQL and separate Java VM against the Backend IT fixture.
 
 Only the fixture's two limited source credentials reach the Attestation JVM.
@@ -15,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from lab_migrations import BOOTSTRAP, DB, HERE, MIGRATOR, flyway, loopback_port
+from lab_migrations import BOOTSTRAP, DB, HERE, MIGRATOR, HISTORY_SQL, require_reviewed_history, flyway, loopback_port
 
 IMAGE = ('pgvector/pgvector:0.8.7-pg16-trixie@sha256:'
          '9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a')
@@ -213,7 +214,7 @@ def main():
                 if raw('postgres', "SELECT to_regclass('attestation_history.flyway_schema_history') IS NULL;", database=target) != 't':
                     raise RuntimeError('Failed archive left a migrated database')
                 return None
-            raw('postgres', 'GRANT CONNECT ON DATABASE '+target+' TO safeai_idbind_reader,safeai_intent_lab,safeai_stepup_lab;')
+            raw('postgres', 'GRANT CONNECT ON DATABASE '+target+' TO safeai_idbind_reader,safeai_intent_lab,safeai_stepup_lab,safeai_receipt_reader;')
             if fingerprint(target) != expected:
                 raise RuntimeError('Restored Attestation checkpoint mismatch: '+generation)
             if acl_fingerprint(target) != expected_acl:
@@ -224,8 +225,7 @@ def main():
                 flyway(container, migrator_password, 'validate', restore_database=target)
             finally:
                 raw('postgres', f'ALTER ROLE {MIGRATOR} NOLOGIN PASSWORD NULL;')
-            if raw('postgres', 'SELECT count(*) FROM attestation_history.flyway_schema_history WHERE success AND version IS NOT NULL;', database=target) != '5':
-                raise RuntimeError('Restored Attestation history incomplete')
+            require_reviewed_history(raw('postgres', HISTORY_SQL, database=target))
             # Exact same intent and step-up event IDs, but only the latest has a receipt.
             op, permit, oe, ae = (ident(50000+n) for n in range(4))
             state = raw('postgres', f"""SELECT
@@ -278,8 +278,7 @@ def main():
         try:
             flyway(container,migrator_password,'migrate')
             flyway(container,migrator_password,'validate')
-            if raw('postgres', 'SELECT count(*) FROM attestation_history.flyway_schema_history WHERE success AND version IS NOT NULL;') != '5':
-                raise RuntimeError('Incomplete Attestation history')
+            require_reviewed_history(raw('postgres', HISTORY_SQL))
         finally:
             raw('postgres',f'ALTER ROLE {MIGRATOR} NOLOGIN PASSWORD NULL;')
         raw('postgres','ALTER ROLE safeai_idbind_proposer LOGIN; ALTER ROLE safeai_idbind_approver LOGIN;')
@@ -439,6 +438,7 @@ def main():
             raise RuntimeError('Source Attestation changed during restores')
         print('V111 RESTORE ATTESTATION PASS: pre-consumption intent and events; latest receipt and consumption preserved; role isolation; no PERMIT',flush=True)
         print('V111 RESTORE ATTESTATION CORRUPTION PASS: truncated archive rejected; no restored history',flush=True)
+        print('V111 RESTORE ATTESTATION V7 HISTORY PASS: source, old and latest; exact reviewed versions V1-V7',flush=True)
         print('V111 RESTORE ATTESTATION CHECKPOINT: expected='+latest_checkpoint+' old='+restored_old+' latest='+restored_latest,flush=True)
         print('V111 TWO DB ACCEPTANCE PASS: 10 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT',flush=True)
     except Exception as exc:

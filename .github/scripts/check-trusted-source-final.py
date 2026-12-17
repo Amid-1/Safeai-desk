@@ -147,6 +147,7 @@ PERMIT_MARKERS = (
     'SIGNING OUTCOME RECONCILIATION PASS: expired incomplete; concurrent writer/reconciler; one terminal; late verified denied',
     'SIGNING OUTCOME RESTORE PASS: exact reservation and outcome ledgers; no replay',
     'SIGNING JOURNAL HARDENING LIVE PASS: verifier role; composite FK; commit visibility; bounded discovery; ACL drift; lock timeout; PostgreSQL crash recovery; no PERMIT',
+    'SIGNING JOURNAL V7 LIVE PASS: bounded confirmations; reserve ACL and key gate; exact restored functions and constraints; no PERMIT',
     'OPENBAO SIGNING OUTCOME LIVE PASS: 10 reservations; 110 refs; 8 starts; 3 verified; 1 denied; 6 unknown; 6 KMS calls; no released PERMIT',
     'OPENBAO PERMIT BOUNDARY LIVE PASS: pinned image; scoped one-use token; ACL denied; no PERMIT',
     'OPENBAO ISSUER CORE LIVE PASS: actual issuer; verified envelope only; simulated reservation; no released PERMIT',

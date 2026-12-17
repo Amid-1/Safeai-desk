@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/attestation-service/test_permit_openbao.py
 """Disposable OpenBao boundary acceptance. Never connects to an existing KMS or DB."""
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from lab_migrations import BOOTSTRAP, migration_sql, loopback_port
+from lab_migrations import BOOTSTRAP, FILES, migration_sql, loopback_port
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -405,7 +406,7 @@ def journal_delta(before, after, event, expected_fingerprint):
 
 
 def durable_live(classpath, bao_port, root, pin):
-    """Only a new disposable PG16 container; V1–V4 unchanged, V5 adds observations."""
+    """Only a new disposable PG16 container; V1–V5 unchanged; current additive lab schema."""
     name = 'safeai-permit-journal-' + uuid.uuid4().hex
     network = name + '-net'
     password = secrets.token_urlsafe(32)
@@ -700,6 +701,40 @@ def durable_live(classpath, bao_port, root, pin):
             start['request_nonce'], start['request_digest'], terminal['signature_digest'])) + "');"
         require(sql(confirmation, VERIFIER) == 'f', 'Expired VERIFIED observation must not confirm')
 
+    def v7_catalog(before):
+        # Real catalog check and negative control in the same PG instance used by OpenBao.
+        # No added reservation, signing start, outcome or KMS call.
+        require(sql("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+                    "WHERE n.nspname='permit_issuance_lab' AND p.proname IN ('confirm_signing_start','confirm_verified_outcome') "
+                    "AND 'lock_timeout=2s'=ANY(p.proconfig) AND strpos(p.prosrc,'pg_current_xact_id_if_assigned()')>0 "
+                    "AND strpos(p.prosrc,'finished<admitted_deadline')>0;") == '2', 'V7 confirmation functions not restored')
+        sql('GRANT USAGE ON SCHEMA persistent_intent_lab TO '+WRITER+';')
+        try:
+            sql('SELECT permit_issuance_lab.reserve(NULL,NULL,NULL,NULL);', PG_ROLE, denied='42501')
+        finally:
+            sql('REVOKE USAGE ON SCHEMA persistent_intent_lab FROM '+WRITER+';')
+        # The same foreign key name/type must not hide a changed deletion action.
+        # The existing rows satisfy the reviewed key; no journal row is mutated.
+        ddl = ('ALTER TABLE permit_issuance_lab.signing_starts DROP CONSTRAINT signing_start_nonce_binding_fk, '
+               'ADD CONSTRAINT signing_start_nonce_binding_fk FOREIGN KEY (permit_id,request_nonce) '
+               'REFERENCES permit_issuance_lab.used_refs(permit_id,ref)')
+        sql(ddl+' ON DELETE CASCADE;', single=True)
+        try:
+            sql('SELECT permit_issuance_lab.reserve(NULL,NULL,NULL,NULL);', PG_ROLE, denied='42501')
+        finally:
+            sql(ddl+';', single=True)
+        # After restoring the exact ACL and key, the invalid request reaches input validation.
+        sql('SELECT permit_issuance_lab.reserve(NULL,NULL,NULL,NULL);', PG_ROLE, denied='23514')
+        require(ledger()==before, 'V7 ACL negative control changed ledger')
+        fingerprint = sql("SELECT encode(sha256(convert_to(jsonb_build_array("
+                          "(SELECT jsonb_agg(pg_get_functiondef(p.oid) ORDER BY p.proname) FROM pg_proc p "
+                          "WHERE p.pronamespace='permit_issuance_lab'::regnamespace),"
+                          "(SELECT jsonb_agg(jsonb_build_array(c.relname,k.conname,pg_get_constraintdef(k.oid)) "
+                          "ORDER BY c.relname,k.conname) FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid "
+                          "WHERE c.relnamespace='permit_issuance_lab'::regnamespace))::text,'UTF8')),'hex');")
+        require(re.fullmatch(r'[0-9a-f]{64}',fingerprint) is not None, 'Invalid V7 function and constraint fingerprint')
+        return fingerprint
+
     def restart_postgres(before, events):
         nonlocal db_port
         # Only the random disposable container owned by this invocation; no --rm so its data survives SIGKILL.
@@ -727,7 +762,7 @@ def durable_live(classpath, bao_port, root, pin):
         sql('CREATE DATABASE ' + PG_DB + ';', database='postgres')
         sql('REVOKE ALL ON DATABASE ' + PG_DB + ' FROM PUBLIC; GRANT CONNECT ON DATABASE ' + PG_DB +
             ' TO safeai_idbind_proposer,safeai_idbind_approver,safeai_idbind_reader,safeai_stepup_lab,'
-            'safeai_permit_reserver,safeai_intent_lab,safeai_attestation_migrator,' + WRITER + ',' + VERIFIER + ',' + RECONCILER + ';')
+            'safeai_permit_reserver,safeai_intent_lab,safeai_receipt_reader,safeai_attestation_migrator,' + WRITER + ',' + VERIFIER + ',' + RECONCILER + ';')
         docker('exec', name, 'pg_restore', '-U', 'postgres', '--exit-on-error', '--single-transaction',
                '-d', PG_DB, dump, timeout=60)
         for role in (PG_ROLE, WRITER, VERIFIER, RECONCILER):
@@ -758,7 +793,7 @@ def durable_live(classpath, bao_port, root, pin):
         sql(BOOTSTRAP.read_text(encoding='utf-8'), single=True)
         sql("ALTER ROLE safeai_attestation_migrator LOGIN PASSWORD '" + migrator_password + "';")
         try:
-            for version in range(1, 6):
+            for version in range(1, len(FILES) + 1):
                 sql(migration_sql(version), 'safeai_attestation_migrator', single=True)
         finally:
             sql('ALTER ROLE safeai_attestation_migrator NOLOGIN PASSWORD NULL;')
@@ -837,10 +872,13 @@ def durable_live(classpath, bao_port, root, pin):
                 'Final signing journal totals')
         print(OUTCOME_MARKERS[7])
         hardening_catalog(current)
+        v7_fingerprint = v7_catalog(current)
         restart_postgres(current, events)
         restore_latest(current, events)
+        require(v7_catalog(current)==v7_fingerprint, 'Restored V7 function or constraint definitions differ')
         print(OUTCOME_MARKERS[8])
         print(HARDENING_LIVE)
+        print('SIGNING JOURNAL V7 LIVE PASS: bounded confirmations; reserve ACL and key gate; exact restored functions and constraints; no PERMIT')
     finally:
         docker('rm', '-f', '-v', name, required=False)
         require(docker('container', 'inspect', name, required=False).returncode != 0, 'Disposable journal container remains')

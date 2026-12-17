@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/.github/scripts/check-v111-inventory-reports.py
 """Require the real V111 inventory tests in Backend CI, with no skipped cases."""
 from pathlib import Path
 import re
@@ -72,6 +73,7 @@ MARKERS = (
     'V111 RESTORE ATTESTATION PASS: pre-consumption intent and events; latest receipt and consumption preserved; role isolation; no PERMIT',
     'V111 RESTORE ATTESTATION CORRUPTION PASS: truncated archive rejected; no restored history',
     'V111 RESTORE ACL NORMALIZATION PASS: null and empty ACL; explicit grant option; rollback mutation',
+    'V111 RESTORE ATTESTATION V7 HISTORY PASS: source, old and latest; exact reviewed versions V1-V7',
 )
 
 def need(ok: bool, message: str) -> None:

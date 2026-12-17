@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/attestation-service/lab_migrations.py
 """Shared lab migration paths and isolated Flyway invocation; no production entry point."""
 import os
 from pathlib import Path
@@ -10,17 +11,37 @@ DB = 'safeai_attestation_lab'
 MIGRATOR = 'safeai_attestation_migrator'
 MIGRATIONS = HERE / 'src/main/resources/db/migration'
 FILES = ('V1__identity_binding.sql', 'V2__step_up.sql', 'V3__permit_issuance.sql',
-         'V4__persistent_intent.sql', 'V5__signing_outcome.sql')
+         'V4__persistent_intent.sql', 'V5__signing_outcome.sql', 'V6__persistent_receipt_reader.sql',
+         'V7__signing_confirmation_hardening.sql')
 BOOTSTRAP = HERE / 'sql/bootstrap/bootstrap-roles.sql'
+HISTORY_SQL = ("SELECT CASE WHEN bool_and(success) THEN string_agg(version, ',' ORDER BY installed_rank) END "
+               "FROM attestation_history.flyway_schema_history WHERE version IS NOT NULL;")
 
 
-def migration_sql(version):
+def require_reviewed_history(value: str | None) -> None:
+    """Reject absent, failed, old, extra, duplicate or reordered version histories."""
+    expected = ','.join(str(version) for version in range(1, len(FILES) + 1))
+    if value != expected:
+        raise RuntimeError('Incomplete or unexpected Attestation migration history')
+
+
+def migration_sql(version: int) -> str:
     if version not in range(1, len(FILES) + 1):
         raise ValueError('Unexpected migration version')
     return (MIGRATIONS / FILES[version - 1]).read_text(encoding='utf-8')
 
 
-def loopback_port(container):
+def local_postgres_image_id(image: str) -> str:
+    """Use a single existing local image; never pull implicitly."""
+    image_id = subprocess.check_output(
+        ['docker', 'image', 'inspect', '--format', '{{.Id}}', image],
+        text=True, timeout=10).strip()
+    if not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
+        raise RuntimeError('Expected a single existing local PostgreSQL image ID')
+    return image_id
+
+
+def loopback_port(container: str) -> int:
     address = subprocess.check_output(
         ['docker', 'port', container, '5432/tcp'], text=True, timeout=10).strip()
     match = re.fullmatch(r'127\.0\.0\.1:([1-9][0-9]{0,4})', address)
@@ -29,7 +50,9 @@ def loopback_port(container):
     return int(match[1])
 
 
-def flyway(container, password, goal, *, target=None, locations=None, denial=None, restore_database=None):
+def flyway(container: str, password: str, goal: str, *, target: int | str | None = None,
+           locations: Path | None = None, denial: str | None = None,
+           restore_database: str | None = None) -> str:
     # Only generated lab names and random launcher passwords. Caller owns lifecycle.
     if not re.fullmatch(r'safeai-(?:idbind-it|stepup-live)-[0-9a-f]{12}', container):
         raise ValueError('Expected disposable lab container name')
