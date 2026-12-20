@@ -76,7 +76,7 @@ def main():
         raise RuntimeError('Distinct disposable Backend credentials required')
     container = 'safeai-idbind-it-' + uuid.uuid4().hex[:12]
     migrator_password, admin_password = (secrets.token_urlsafe(32) for _ in range(2))
-    passwords = {role: secrets.token_urlsafe(32) for role in ('safeai_idbind_reader', 'safeai_intent_lab', 'safeai_stepup_lab')}
+    passwords = {role: secrets.token_urlsafe(32) for role in ('safeai_idbind_reader', 'safeai_intent_lab', 'safeai_stepup_lab', 'safeai_receipt_reader')}
     secret_values = [*source_credentials.values(), *passwords.values(), migrator_password, admin_password]
 
     def raw(role, sql, transaction=False, *, database=DB, denial=None):
@@ -293,7 +293,8 @@ def main():
         env = {key: os.environ[key] for key in ('PATH','HOME','JAVA_HOME','LANG','LC_ALL','TMPDIR','SYSTEMROOT') if key in os.environ}
         env.update(source_credentials, SAFEAI_V111_ATTESTATION_URL=f'jdbc:postgresql://127.0.0.1:{loopback_port(container)}/{DB}',
                    SAFEAI_V111_READER_PASSWORD=passwords['safeai_idbind_reader'],SAFEAI_V111_AUTHOR_PASSWORD=passwords['safeai_intent_lab'],
-                   SAFEAI_V111_VERIFIER_PASSWORD=passwords['safeai_stepup_lab'])
+                   SAFEAI_V111_VERIFIER_PASSWORD=passwords['safeai_stepup_lab'],
+                   SAFEAI_V111_RECEIPT_PASSWORD=passwords['safeai_receipt_reader'])
         repo=HERE.parent
         erasure=repo/'backend/src/main/java/ru/safeai/gateway/erasure'
         with tempfile.TemporaryDirectory(prefix='safeai-v111-classes-') as classes, ExitStack() as signer_stack:
@@ -314,6 +315,8 @@ def main():
             # The child pauses before its first consumption. Snapshot actual registered
             # intent and both events, not an empty database or fabricated ledger.
             old_checkpoint = None
+            admission_checkpoint = None
+            admission_checked = False
             with subprocess.Popen([str(args.java_home/'bin/java'),'-cp',os.pathsep.join((classes,str(driver))),
                                    'ru.safeai.attestation.LabInventoryV111JdbcIT',str(fixture),'normal'],
                                   env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as child:
@@ -326,11 +329,23 @@ def main():
                             if fingerprint() != old_checkpoint:
                                 raise RuntimeError('Attestation changed during pre-consumption backup')
                             (fixture.parent/'backup-done').touch(exist_ok=False)
+                        if admission_checkpoint is None and (fixture.parent/'admission-before').is_file():
+                            if old_checkpoint is None:
+                                raise RuntimeError('Missing pre-consumption checkpoint')
+                            admission_checkpoint = fingerprint()
+                            if raw('postgres', 'SELECT count(*) FROM persistent_intent_lab.receipts;') != '1':
+                                raise RuntimeError('Admission did not start after the first commit')
+                            (fixture.parent/'admission-start').touch(exist_ok=False)
+                        if not admission_checked and (fixture.parent/'admission-after').is_file():
+                            if admission_checkpoint is None or fingerprint() != admission_checkpoint:
+                                raise RuntimeError('Independent admission changed Attestation ledgers')
+                            admission_checked = True
+                            (fixture.parent/'admission-checked').touch(exist_ok=False)
                         remaining = deadline-time.monotonic()
                         if remaining <= 0:
                             raise RuntimeError('Two-database Java acceptance timed out')
                         try:
-                            stdout, stderr = child.communicate(timeout=remaining if old_checkpoint is not None else min(0.2, remaining))
+                            stdout, stderr = child.communicate(timeout=remaining if admission_checked else min(0.2, remaining))
                             break
                         except subprocess.TimeoutExpired:
                             continue
@@ -343,6 +358,12 @@ def main():
             if old_checkpoint is None:
                 raise RuntimeError('Pre-consumption backup handshake missing')
             lines=stdout.strip().splitlines()
+            admission_marker = ('V111 TWO DB ADMISSION PASS: committed V6 receipt; V110 authority; V111 manifest; '
+                                'wrong credentials denied; unchanged ledgers; no PERMIT')
+            if not admission_checked or lines.count(admission_marker) != 1:
+                raise RuntimeError('Missing independent admission reconciliation')
+            lines.remove(admission_marker)
+            print(admission_marker, flush=True)
             crypto_marker = 'V111 TWO DB CRYPTO EVIDENCE PASS: 3 isolated signer JVMs; strict receipt binding; tamper denied; no PERMIT'
             if lines.count(crypto_marker) != 1:
                 raise RuntimeError('Missing or duplicated cryptographic evidence result')

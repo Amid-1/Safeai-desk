@@ -64,6 +64,7 @@ MARKERS = (
     'V111 TWO DB RECONCILIATION PASS: trust-post-consumption-rotation 1|1|1',
     'V111 TWO DB RECONCILIATION PASS: concurrent-replay 1|1|1',
     'V111 TWO DB RECONCILIATION PASS: crash-recovery 1|1|1',
+    'V111 TWO DB ADMISSION PASS: committed V6 receipt; V110 authority; V111 manifest; wrong credentials denied; unchanged ledgers; no PERMIT',
     'V111 TWO DB CRYPTO EVIDENCE PASS: 3 isolated signer JVMs; strict receipt binding; tamper denied; no PERMIT',
     'V111 TWO DB CRASH RECOVERY PASS: JVM halt 73 after commit; separate restart; SQLSTATE 23505; exact ledger unchanged',
     'V111 TWO DB ACCEPTANCE PASS: 10 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT',

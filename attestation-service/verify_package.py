@@ -50,6 +50,7 @@ def main() -> None:
         require(PACKAGE + 'LabCryptographicEvidenceV3.class' in entries, 'Missing V3 cryptographic lab verifier')
         require(PACKAGE + 'LabSourceAdmissionContract.class' in entries, 'Missing diagnostic admission contract')
         require(PACKAGE + 'JdbcCommittedReceiptReader.class' in entries, 'Missing independent receipt adapter')
+        require(PACKAGE + 'LabIndependentAdmission.class' in entries, 'Missing independent admission')
         require(all(n.startswith(PACKAGE) or any(
             n == c + '.class' or n.startswith(c + '$') for c in CONTRACTS)
             for n in entries if n.endswith('.class')), 'Unexpected executable class')

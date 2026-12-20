@@ -28,6 +28,18 @@ final class LocalDataSource implements DataSource {
         return new LocalDataSource(url, "safeai_receipt_reader", password, true);
     }
 
+    static LocalDataSource backendReader(String url, String role, char[] password) {
+        if (!"safeai_v106_disposable".equals(database(url))
+            || !("safeai_erasure_authority_source".equals(role) || "safeai_erasure_inventory_source".equals(role))) {
+            throw new IllegalArgumentException("Expected disposable Backend source role");
+        }
+        var source = new LocalDataSource(url, role, password);
+        source.properties.setProperty("readOnly", "true");
+        source.properties.setProperty("readOnlyMode", "always");
+        source.properties.setProperty("ApplicationName", "safeai-independent-admission-lab");
+        return source;
+    }
+
     private LocalDataSource(String url, String user, char[] password, boolean receiptReader) {
         database(url);
         if (user == null || !user.matches("[a-z][a-z0-9_]{0,62}") || password == null

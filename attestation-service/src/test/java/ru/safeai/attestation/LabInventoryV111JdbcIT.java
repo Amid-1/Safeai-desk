@@ -31,9 +31,9 @@ final class LabInventoryV111JdbcIT {
         if (!value) throw new AssertionError(why);
     }
     /** Bounded asynchronous file handshake with the separate mutation fixture. */
-    private static void awaitHoldMutation(Path fixture) throws Exception {
-        Path done=fixture.resolveSibling("mutate-done");
-        Files.createFile(fixture.resolveSibling("mutate-ready"));
+    private static void awaitFixture(Path fixture, String readyName, String doneName) throws Exception {
+        Path done=fixture.resolveSibling(doneName);
+        Files.createFile(fixture.resolveSibling(readyName));
         var completed=new CompletableFuture<Void>();
         try (var scheduler=Executors.newSingleThreadScheduledExecutor()) {
             var task=scheduler.scheduleWithFixedDelay(()-> {
@@ -46,7 +46,7 @@ final class LabInventoryV111JdbcIT {
             try {
                 completed.get(5,TimeUnit.SECONDS);
             } catch (TimeoutException failure) {
-                throw new IllegalStateException("Hold fixture timed out",failure);
+                throw new IllegalStateException("Disposable fixture handshake timed out",failure);
             } finally {
                 task.cancel(false);
             }
@@ -217,7 +217,7 @@ final class LabInventoryV111JdbcIT {
                 if (mode.equals("post-consumption-hold") && read==3) {
                     // A separate privileged fixture process applies a real Backend hold.
                     // It never receives credentials for the Attestation database.
-                    awaitHoldMutation(fixture);
+                    awaitFixture(fixture,"mutate-ready","mutate-done");
                 }
                 return (mode.equals("login-denied")?unavailable:inventory).observe(request,organization);
             };
@@ -264,6 +264,25 @@ final class LabInventoryV111JdbcIT {
                 require(reads.get()==4,"Expected four real inventory observations");
                 require(result.orElseThrow().bytes().length>0,"Missing diagnostic bytes");
                 var prepared=result.orElseThrow();
+                // Independent post-consumption gate. No new receipt or signing reservation.
+                awaitFixture(fixture,"admission-before","admission-start");
+                char[] receiptSecret=System.getenv("SAFEAI_V111_RECEIPT_PASSWORD").toCharArray();
+                char[] authoritySecret=System.getenv("SAFEAI_V111_AUTHORITY_PASSWORD").toCharArray();
+                char[] inventorySecret=System.getenv("SAFEAI_V111_INVENTORY_PASSWORD").toCharArray();
+                var admission=LabIndependentAdmission.local(attestation,receiptSecret,backend,authoritySecret,inventorySecret,CLOCK);
+                var admitted=admission.observe(prepared).orElseThrow(()->new AssertionError("Independent admission failed"));
+                require(admitted.receipt().receipt().equals(prepared.receipt())
+                    && admitted.receipt().identity().equals(pair) && admitted.authority().grantId().equals(state.grantId())
+                    && admitted.inventory().manifest(b.manifestRef()).matchesBinding(b)
+                    && admitted.deadline().equals(prepared.expiresAt()), "Independent admission mismatch");
+                // Actual wrong login to each isolated Backend source, not a mock denial.
+                require(LabIndependentAdmission.local(attestation,receiptSecret,backend,inventorySecret,authoritySecret,CLOCK)
+                    .observe(prepared).isEmpty(), "Swapped Backend credentials accepted");
+                require(LabIndependentAdmission.local(attestation,receiptSecret,backend,authoritySecret,
+                    UUID.randomUUID().toString().toCharArray(),CLOCK).observe(prepared).isEmpty(), "Wrong inventory credential accepted");
+                require(admission.observe(prepared).isPresent(), "Fresh admission after negative probes failed");
+                awaitFixture(fixture,"admission-after","admission-checked");
+                System.out.println("V111 TWO DB ADMISSION PASS: committed V6 receipt; V110 authority; V111 manifest; wrong credentials denied; unchanged ledgers; no PERMIT");
                 var signed=LabCryptographicEvidenceV3.collect(prepared,trust,CLOCK,
                     LabEvidenceSignerFixture.remote(directory,Purpose.IDENTITY),
                     LabEvidenceSignerFixture.remote(directory,Purpose.MANIFEST),

@@ -52,8 +52,8 @@ class ReportTests(unittest.TestCase):
                     ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         limits = ET.SubElement(self.jacoco, 'package', name=reports.LIMITS_PACKAGE)
         ET.SubElement(limits, 'sourcefile', name='ChatErasureLimits.java')
-        for i in range(22):
-            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java', 18:'IndependentTrustReader.java', 19:'LabCryptographicEvidenceV3.java', 20:'LabSourceAdmissionContract.java', 21:'JdbcCommittedReceiptReader.java'}.get(i, f'Class{i}.java')
+        for i in range(23):
+            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java', 18:'IndependentTrustReader.java', 19:'LabCryptographicEvidenceV3.java', 20:'LabSourceAdmissionContract.java', 21:'JdbcCommittedReceiptReader.java', 22:'LabIndependentAdmission.java'}.get(i, f'Class{i}.java')
             (self.sources / name).write_text('// fixture')
             src = ET.SubElement(self.pkg, 'sourcefile', name=name)
             if i == 0:
@@ -75,9 +75,12 @@ class ReportTests(unittest.TestCase):
             if i == 21:
                 for kind, percent in reports.RECEIPT_MIN.items():
                     ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+            if i == 22:
+                for kind, percent in reports.INDEPENDENT_ADMISSION_MIN.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         for kind, (covered, total) in reports.BASELINE.items():
-            percent = reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind] + reports.RECEIPT_MIN[kind]
-            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+400-percent))
+            percent = reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind] + reports.RECEIPT_MIN[kind] + reports.INDEPENDENT_ADMISSION_MIN[kind]
+            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+500-percent))
         self.java = '\n'.join(m for m, _ in reports.JAVA.values()) + '\n' + reports.AUTHORITY_MARKER
         sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
         self.psql = sql + '\nATTESTATION MIGRATION PASS: 15 checks; transactional psql, no network'
@@ -96,7 +99,7 @@ class ReportTests(unittest.TestCase):
 
     def test_valid_reports(self):
         self.junit_check()
-        self.assertEqual(self.cov_check(), {kind: (covered + reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind] + reports.RECEIPT_MIN[kind], total + 400)
+        self.assertEqual(self.cov_check(), {kind: (covered + reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind] + reports.RECEIPT_MIN[kind] + reports.INDEPENDENT_ADMISSION_MIN[kind], total + 500)
                                            for kind, (covered, total) in reports.BASELINE.items()})
         reports.check_logs(self.java, self.psql, self.maven)
 
@@ -381,6 +384,31 @@ class ReportTests(unittest.TestCase):
                            (self.java,self.maven.replace(marker,'SKIPPED'))):
             with self.assertRaises(ValueError):
                 reports.check_logs(java,self.psql,maven)
+
+    def test_independent_admission_marker_required(self):
+        marker = reports.JAVA['independentAdmission'][0]
+        for java, maven in ((self.java.replace(marker, ''), self.maven),
+                            (self.java, self.maven.replace(marker, '')),
+                            (self.java, self.maven + '\n' + marker)):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java, self.psql, maven)
+        self.junit.find("testcase[@name='independentAdmission']/system-out").text = ''
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
+    def test_independent_admission_coverage_regression(self):
+        src = self.pkg.find("sourcefile[@name='LabIndependentAdmission.java']")
+        c = src.find("counter[@type='BRANCH']")
+        c.set('covered', '74')
+        c.set('missed', '26')
+        with self.assertRaises(ValueError):
+            self.cov_check()
+
+    def test_independent_admission_missing_source(self):
+        self.pkg.remove(self.pkg.find("sourcefile[@name='LabIndependentAdmission.java']"))
+        (self.sources / 'LabIndependentAdmission.java').unlink()
+        with self.assertRaises(ValueError):
+            self.cov_check()
 
     def test_receipt_coverage_regression(self):
         src = self.pkg.find("sourcefile[@name='JdbcCommittedReceiptReader.java']")
@@ -678,6 +706,16 @@ class V111InventoryReportTests(unittest.TestCase):
                     self.output.text = baseline.replace(marker,replacement)
                     with self.assertRaises(ValueError):
                         self.verify()
+
+    def test_two_db_independent_admission_required_once(self):
+        marker = next(m for m in self.gate.MARKERS if m.startswith('V111 TWO DB ADMISSION PASS:'))
+        original = self.output.text
+        for mutated in (original.replace(marker, ''), original + '\n' + marker,
+                        original.replace(marker, marker.replace('unchanged ledgers', 'changed ledgers'))):
+            self.output.text = mutated
+            with self.assertRaises(ValueError):
+                self.verify()
+        self.output.text = original
 
     def test_two_db_crypto_evidence_required_once(self):
         marker = next(m for m in self.gate.MARKERS if m.startswith('V111 TWO DB CRYPTO EVIDENCE PASS:'))

@@ -101,24 +101,74 @@ final class LabTrustedContextTest {
 
     }
 
+    private static Fixture trustReadFaultFixture(int target, int mode) throws Exception {
+        var f = new Fixture(NOW.plusSeconds(600));
+        f.reader(() -> {
+            if (f.snapshots.get()!=target) return f.material.snapshot();
+            if (mode==0) throw new IOException("Unavailable fixture");
+            if (mode==1) return null;
+            if (mode==2) {
+                byte[] bytes=f.material.snapshot().clone();
+                bytes[bytes.length-1]^=1;
+                return bytes;
+            }
+            return f.material.rotatedSnapshot();
+        }, () -> mode==3 && f.inventories.get()>=target ? f.material.rotatedPin() : f.material.pinBytes());
+        return f;
+    }
+
+    private static Fixture mismatchedPinFixture(int variant) throws Exception {
+        var f=new Fixture(NOW.plusSeconds(600));
+        var p=f.material.pin();
+        f.bind(switch (variant) {
+            case 0 -> new ExternalPin(UUID.randomUUID(), p.revision(), p.snapshotSha256());
+            case 1 -> new ExternalPin(p.deploymentId(), p.revision()+1, p.snapshotSha256());
+            default -> new ExternalPin(p.deploymentId(), p.revision(), "f".repeat(64));
+        });
+        return f;
+    }
+
+    private static Fixture expiringAuthorityFixture(int at) throws Exception {
+        var f=new Fixture(NOW.plusSeconds(1));
+        f.authority=(r,o,a)-> {
+            if (f.authorities.incrementAndGet()==at) f.clock.now=NOW.plusSeconds(1);
+            return Optional.of(f.data.authority());
+        };
+        return f;
+    }
+
+    private static Fixture staleAuthorityFixture(int at) throws Exception {
+        var f=new Fixture(NOW.plusSeconds(600));
+        f.authority=(r,o,a)-> {
+            var actual=f.data.authority();
+            if (f.authorities.incrementAndGet()!=at) return Optional.of(actual);
+            return Optional.of(new ru.safeai.gateway.erasure.ChatExecutionAuthorityReader.Observation(
+                actual.requestId(), actual.organizationId(), actual.approverId(), actual.grantId(), actual.grantRevision(),
+                actual.grantExpiresAt(), NOW.minusNanos(1), actual.ownerId(), actual.reviewerId(), actual.chatId(),
+                actual.caseVersion(), actual.resourceVersion(), actual.reviewVersion(), actual.holdRevision(),
+                actual.ownerTokenVersion(), actual.reviewerTokenVersion(), actual.approverTokenVersion(),
+                actual.organizationAuthVersion(), actual.policyVersion(), actual.authorityEpoch(), actual.allHoldsEpoch(), actual.intakeDigest()));
+        };
+        return f;
+    }
+
+    private static Fixture registryDriftFixture(int at, boolean rotate) throws Exception {
+        var f=new Fixture(NOW.plusSeconds(600));
+        var original=f.data.state.pair();
+        var advanced=new IdentityBindingService.Pair(original.owner(),original.approver(),original.registryEpoch()+1);
+        f.registry=(o,a)->Optional.of(f.identities.incrementAndGet()>=at?advanced:original);
+        if (rotate) {
+            f.reader(()->f.snapshots.get()>=at?f.material.rotatedSnapshot():f.material.snapshot(),
+                ()->f.inventories.get()>=at?f.material.rotatedPin():f.material.pinBytes());
+        }
+        return f;
+    }
+
     private static void checkTrustReadFaults() throws Exception {
         // Each read is independently mandatory on either side of the commit.
         for (int at=1; at<=4; at++) {
-            final int target = at;
             for (int fault=0; fault<4; fault++) {
-                final int mode = fault;
-                var f = new Fixture(NOW.plusSeconds(600));
-                f.reader(() -> {
-                    if (f.snapshots.get()!=target) return f.material.snapshot();
-                    if (mode==0) throw new IOException("Unavailable fixture");
-                    if (mode==1) return null;
-                    if (mode==2) {
-                        byte[] bytes=f.material.snapshot().clone();
-                        bytes[bytes.length-1]^=1;
-                        return bytes;
-                    }
-                    return f.material.rotatedSnapshot();
-                }, () -> mode==3 && f.inventories.get()>=target ? f.material.rotatedPin() : f.material.pinBytes());
+                var f = trustReadFaultFixture(at, fault);
                 check("trust fault at read "+at+" kind "+fault, f.prepare().isEmpty()
                     && f.inventories.get()==at && f.data.receipt.opened==(at<=2?0:1));
             }
@@ -127,13 +177,7 @@ final class LabTrustedContextTest {
         stale.reader(stale.material::snapshot, stale.material::rotatedPin);
         check("stale snapshot with newer external pin", stale.prepare().isEmpty() && stale.data.receipt.opened==0);
         for (int variant=0; variant<3; variant++) {
-            var f=new Fixture(NOW.plusSeconds(600));
-            var p=f.material.pin();
-            f.bind(switch (variant) {
-                case 0 -> new ExternalPin(UUID.randomUUID(), p.revision(), p.snapshotSha256());
-                case 1 -> new ExternalPin(p.deploymentId(), p.revision()+1, p.snapshotSha256());
-                default -> new ExternalPin(p.deploymentId(), p.revision(), "f".repeat(64));
-            });
+            var f = mismatchedPinFixture(variant);
             check("intent cannot supply trust field "+variant, f.prepare().isEmpty() && f.data.receipt.opened==0);
         }
         var unavailable=new Fixture(NOW.plusSeconds(600));
@@ -149,11 +193,7 @@ final class LabTrustedContextTest {
         noInventory.inventory=null;
         check("no inventory source denies", noInventory.prepare().isEmpty() && noInventory.data.receipt.opened==0);
         for (int at : new int[]{2,4}) {
-            var f=new Fixture(NOW.plusSeconds(1));
-            f.authority=(r,o,a)-> {
-                if (f.authorities.incrementAndGet()==at) f.clock.now=NOW.plusSeconds(1);
-                return Optional.of(f.data.authority());
-            };
+            var f = expiringAuthorityFixture(at);
             check("expiry after authority confirmation "+at, f.prepare().isEmpty() && f.data.receipt.opened==(at==2?0:1));
         }
         var rollback=new Fixture(NOW.plusSeconds(600));
@@ -167,17 +207,7 @@ final class LabTrustedContextTest {
         check("trust cannot substitute authority", deniedAuthority.prepare().isEmpty() && deniedAuthority.data.receipt.opened==0);
         // Authority may not reuse a recently cached observation across requests.
         for (int at : new int[]{1,3}) {
-            var f=new Fixture(NOW.plusSeconds(600));
-            f.authority=(r,o,a)-> {
-                var actual=f.data.authority();
-                if (f.authorities.incrementAndGet()!=at) return Optional.of(actual);
-                return Optional.of(new ru.safeai.gateway.erasure.ChatExecutionAuthorityReader.Observation(
-                    actual.requestId(), actual.organizationId(), actual.approverId(), actual.grantId(), actual.grantRevision(),
-                    actual.grantExpiresAt(), NOW.minusNanos(1), actual.ownerId(), actual.reviewerId(), actual.chatId(),
-                    actual.caseVersion(), actual.resourceVersion(), actual.reviewVersion(), actual.holdRevision(),
-                    actual.ownerTokenVersion(), actual.reviewerTokenVersion(), actual.approverTokenVersion(),
-                    actual.organizationAuthVersion(), actual.policyVersion(), actual.authorityEpoch(), actual.allHoldsEpoch(), actual.intakeDigest()));
-            };
+            var f = staleAuthorityFixture(at);
             check("stale authority read "+at, f.prepare().isEmpty() && f.data.receipt.opened==(at==1?0:1));
         }
         var deniedIdentity=new Fixture(NOW.plusSeconds(600));
@@ -240,14 +270,7 @@ final class LabTrustedContextTest {
         }
         for (int at : new int[]{2,4}) {
             for (boolean rotate : new boolean[]{false,true}) {
-                var f=new Fixture(NOW.plusSeconds(600));
-                var original=f.data.state.pair();
-                var advanced=new IdentityBindingService.Pair(original.owner(),original.approver(),original.registryEpoch()+1);
-                f.registry=(o,a)->Optional.of(f.identities.incrementAndGet()>=at?advanced:original);
-                if (rotate) {
-                    f.reader(()->f.snapshots.get()>=at?f.material.rotatedSnapshot():f.material.snapshot(),
-                        ()->f.inventories.get()>=at?f.material.rotatedPin():f.material.pinBytes());
-                }
+                var f = registryDriftFixture(at, rotate);
                 check("registry epoch drift read "+at+" simultaneous trust rotation "+rotate,
                     f.prepare().isEmpty() && f.identities.get()==at && f.snapshots.get()==at
                         && f.data.receipt.opened==(at==2?0:1));

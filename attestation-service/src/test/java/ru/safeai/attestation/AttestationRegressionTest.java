@@ -57,4 +57,8 @@ class AttestationRegressionTest {
     void committedReceiptJdbc() throws Exception {
         assertEquals(109, JdbcCommittedReceiptReaderTest.runChecks());
     }
+    @Test
+    void independentAdmission() throws Exception {
+        assertEquals(111, LabIndependentAdmissionTest.runChecks());
+    }
 }
