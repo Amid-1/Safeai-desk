@@ -52,8 +52,8 @@ class ReportTests(unittest.TestCase):
                     ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         limits = ET.SubElement(self.jacoco, 'package', name=reports.LIMITS_PACKAGE)
         ET.SubElement(limits, 'sourcefile', name='ChatErasureLimits.java')
-        for i in range(21):
-            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java', 18:'IndependentTrustReader.java', 19:'LabCryptographicEvidenceV3.java', 20:'LabSourceAdmissionContract.java'}.get(i, f'Class{i}.java')
+        for i in range(22):
+            name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java', 18:'IndependentTrustReader.java', 19:'LabCryptographicEvidenceV3.java', 20:'LabSourceAdmissionContract.java', 21:'JdbcCommittedReceiptReader.java'}.get(i, f'Class{i}.java')
             (self.sources / name).write_text('// fixture')
             src = ET.SubElement(self.pkg, 'sourcefile', name=name)
             if i == 0:
@@ -72,13 +72,17 @@ class ReportTests(unittest.TestCase):
             if i == 20:
                 for kind, percent in reports.ADMISSION_MIN.items():
                     ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+            if i == 21:
+                for kind, percent in reports.RECEIPT_MIN.items():
+                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         for kind, (covered, total) in reports.BASELINE.items():
-            percent = reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind]
-            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+300-percent))
+            percent = reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind] + reports.RECEIPT_MIN[kind]
+            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+400-percent))
         self.java = '\n'.join(m for m, _ in reports.JAVA.values()) + '\n' + reports.AUTHORITY_MARKER
         sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
         self.psql = sql + '\nATTESTATION MIGRATION PASS: 15 checks; transactional psql, no network'
         jdbc = '\n'.join(f'PASS V3 JDBC {mode}: durable state {state}' for mode, state in reports.JDBC_CASES.items())
+        jdbc += '\n' + '\n'.join(reports.RECEIPT_LIVE_MARKERS)
         self.maven = self.java + '\n' + sql + '\n' + jdbc + '\n' + reports.JDBC_MARKER + '\nATTESTATION MIGRATION PASS: 31 checks; real Flyway\n' \
             'ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI\n[INFO] BUILD SUCCESS'
 
@@ -92,7 +96,7 @@ class ReportTests(unittest.TestCase):
 
     def test_valid_reports(self):
         self.junit_check()
-        self.assertEqual(self.cov_check(), {kind: (covered + reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind], total + 300)
+        self.assertEqual(self.cov_check(), {kind: (covered + reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind] + reports.RECEIPT_MIN[kind], total + 400)
                                            for kind, (covered, total) in reports.BASELINE.items()})
         reports.check_logs(self.java, self.psql, self.maven)
 
@@ -360,6 +364,39 @@ class ReportTests(unittest.TestCase):
             counter.set('covered', str(int(counter.get('covered')) + delta))
             counter.set('missed', str(int(counter.get('missed')) - delta))
         with self.assertRaisesRegex(ValueError, 'Legacy Attestation LINE regression'):
+            self.cov_check()
+
+    def test_receipt_live_markers_required_exactly_once(self):
+        for marker in reports.RECEIPT_LIVE_MARKERS:
+            for maven in (self.maven.replace(marker, 'SKIPPED'), self.maven+'\n'+marker):
+                with self.assertRaises(ValueError):
+                    reports.check_logs(self.java,self.psql,maven)
+
+    def test_receipt_java_marker_required_in_junit_and_logs(self):
+        marker = reports.JAVA['committedReceiptJdbc'][0]
+        self.junit.find("testcase[@name='committedReceiptJdbc']/system-out").text = 'SKIPPED'
+        with self.assertRaises(ValueError):
+            self.junit_check()
+        for java,maven in ((self.java.replace(marker,'SKIPPED'),self.maven),
+                           (self.java,self.maven.replace(marker,'SKIPPED'))):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java,self.psql,maven)
+
+    def test_receipt_coverage_regression(self):
+        src = self.pkg.find("sourcefile[@name='JdbcCommittedReceiptReader.java']")
+        c = src.find("counter[@type='BRANCH']")
+        c.set('covered',str(reports.RECEIPT_MIN['BRANCH']-1))
+        c.set('missed',str(101-reports.RECEIPT_MIN['BRANCH']))
+        with self.assertRaisesRegex(ValueError,'JdbcCommittedReceiptReader.java BRANCH below'):
+            self.cov_check()
+
+    def test_receipt_coverage_cannot_mask_legacy_regression(self):
+        old = self.pkg.find("sourcefile[@name='Class0.java']/counter[@type='LINE']")
+        new = self.pkg.find("sourcefile[@name='JdbcCommittedReceiptReader.java']/counter[@type='LINE']")
+        for counter,delta in ((old,-1),(new,1)):
+            counter.set('covered',str(int(counter.get('covered'))+delta))
+            counter.set('missed',str(int(counter.get('missed'))-delta))
+        with self.assertRaisesRegex(ValueError,'Legacy Attestation LINE regression'):
             self.cov_check()
 
     def test_missing_trust_source(self):

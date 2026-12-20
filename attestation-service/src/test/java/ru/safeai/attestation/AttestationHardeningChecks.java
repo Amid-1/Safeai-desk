@@ -39,12 +39,12 @@ final class AttestationHardeningChecks {
     @FunctionalInterface private interface Checked { void run() throws Exception; }
     private static UUID id(long value) { return new UUID(0, value); }
     private static void check(boolean value) { if (!value) throw new AssertionError("Hardening check failed"); }
-    private void pass(String name, Checked test) throws Exception {
+    private void pass(String name, Checked test) {
         try { test.run(); } catch (Exception | AssertionError e) { throw new AssertionError(name, e); }
         count++;
         System.out.println("PASS " + name);
     }
-    private void denied(String name, Class<? extends Exception> type, Checked test) throws Exception {
+    private void denied(String name, Class<? extends Exception> type, Checked test) {
         pass(name, () -> {
             try { test.run(); } catch (Exception failure) {
                 if (type.isInstance(failure)) return;
@@ -115,7 +115,7 @@ final class AttestationHardeningChecks {
     private static IdentityBindingService.Pair read(Jdbc jdbc) throws SQLException {
         return new JdbcIdentityRegistry(jdbc.source()).readPair(id(4), id(6)).orElseThrow();
     }
-    private void registry() throws Exception {
+    private void registry() {
         pass("registry exact SQL parameters, unordered rows and cleanup", () -> {
             var j = new Jdbc(List.of(row(PAIR.approver()),row(PAIR.owner())));
             check(read(j).equals(PAIR));
@@ -146,8 +146,7 @@ final class AttestationHardeningChecks {
             denied("registry rejects substituted " + field, SQLException.class, () -> {
                 var bad = row(PAIR.approver());
                 bad.put(field, switch (field) {
-                    case "registry_epoch" -> 3L;
-                    case "enrolled_epoch" -> 3L;
+                    case "registry_epoch", "enrolled_epoch" -> 3L;
                     case "binding_id" -> id(4);
                     case "subject" -> id(5);
                     default -> "https://other.invalid";
@@ -189,7 +188,8 @@ final class AttestationHardeningChecks {
                 4,verified.tokenDigest(),5,verified.authenticatedAt().atOffset(ZoneOffset.UTC))));
             j.assertClosed();
         });
-        for (var rows : List.of(List.<Map<Object,Object>>of(), List.<Map<Object,Object>>of(Map.of(),Map.of()))) {
+        List<List<Map<Object,Object>>> recordRows = List.of(List.of(), List.of(Map.of(),Map.of()));
+        for (var rows : recordRows) {
             denied("record rejects unexpected row count " + rows.size(), SQLException.class, () -> {
                 var j = new Jdbc(rows);
                 try { new JdbcStepUpLab(j.source()).record(id(8),verified); } finally { j.assertClosed(); }
@@ -207,8 +207,9 @@ final class AttestationHardeningChecks {
             check(j.params.equals(Map.of(1,id(8),2,id(9),3,HASH,4,id(4),5,id(6),6,"OWNER",7,HASH,8,2L)));
             j.assertClosed();
         });
-        for (var rows : List.of(List.<Map<Object,Object>>of(), List.<Map<Object,Object>>of(Map.of()),
-                List.<Map<Object,Object>>of(Map.of(1,NOW.atOffset(ZoneOffset.UTC)),Map.of(1,NOW.atOffset(ZoneOffset.UTC))))) {
+        List<List<Map<Object,Object>>> challengeRows = List.of(List.of(), List.of(Map.of()),
+                List.of(Map.of(1,NOW.atOffset(ZoneOffset.UTC)),Map.of(1,NOW.atOffset(ZoneOffset.UTC))));
+        for (var rows : challengeRows) {
             denied("challenge missing, NULL or extra row (" + rows.size() + ")", SQLException.class, () -> {
                 var j = new Jdbc(rows); try { start(j); } finally { j.assertClosed(); }
             });
@@ -241,7 +242,7 @@ final class AttestationHardeningChecks {
             try { consume(j); } finally { check(j.closed == 1 && j.sql == null); }
         });
     }
-    private void boundaries() throws Exception {
+    private void boundaries() {
         pass("local endpoints accepted", () -> {
             AttestationLabMain.requireSeparateEndpoints(JDBC+"5433/safeai_attestation_lab",JDBC+"5432/safeai");
             check(LocalDataSource.port(JDBC+"65535/safeai") == 65535);
@@ -303,9 +304,10 @@ final class AttestationHardeningChecks {
         String signed = "vault:v1:" + Base64.getEncoder().encodeToString(signature.sign());
         pass("shared Ed25519 valid and malformed signatures", () -> {
             check(LabEd25519.verify(pin,evidence.bytes(),signed));
-            check(!LabEd25519.verify(pin,evidence.bytes(),"vault:v1:"+"!".repeat(88)));
-            check(!LabEd25519.verify(pin,evidence.bytes(),signed.substring(0,signed.length()-1)));
-            check(!LabEd25519.verify(pin,evidence.bytes(),null));
+            for (String invalid : Arrays.asList("vault:v1:"+"!".repeat(88),
+                    signed.substring(0,signed.length()-1),null)) {
+                check(!LabEd25519.verify(pin,evidence.bytes(),invalid));
+            }
         });
         pass("identity signature window future and deadline denied", () -> {
             check(new LabTransitSigner(raw,Clock.fixed(NOW,ZoneOffset.UTC)).verify(evidence,signed));

@@ -152,11 +152,11 @@ final class LabCryptographicEvidenceV3Test {
             System.arraycopy(sig, 0, result, canonical.length, sig.length);
             return result;
         }
-        Snapshot changed(Purpose purpose, boolean revoke, long revision) {
+        Snapshot changed(Purpose purpose, boolean revoke) {
             var entries = snapshot.keys().stream().map(k -> k.purpose() != purpose ? k : new KeyEntry(k.purpose(),
                 revoke ? k.keyId() : k.keyId()+"-next", revoke ? k.publicKeyHex() : HEX.formatHex(foreign.getPublic().getEncoded()),
                 k.validFrom(), k.validUntil(), revoke)).toList();
-            return new Snapshot(snapshot.deploymentId(), revision, snapshot.validFrom(), snapshot.validUntil(), entries);
+            return new Snapshot(snapshot.deploymentId(), snapshot.revision()+1, snapshot.validFrom(), snapshot.validUntil(), entries);
         }
     }
 
@@ -201,11 +201,50 @@ final class LabCryptographicEvidenceV3Test {
         check(label,denied);
     }
 
+    /** Owns disposable processes and files; cleanup failures are suppressed on an earlier test failure. */
+    private static final class SignerRun implements AutoCloseable {
+        final Path directory = Files.createTempDirectory("safeai-crypto-fixture-");
+        final List<Process> processes = new ArrayList<>();
+
+        SignerRun() throws IOException { }
+
+        @Override public void close() throws IOException {
+            IOException failure = null;
+            boolean interrupted = Thread.interrupted();
+            try {
+                for (var process : processes) {
+                    if (process.isAlive()) process.destroyForcibly();
+                    try {
+                        if (!process.waitFor(5,TimeUnit.SECONDS)) {
+                            throw new IOException("Signer cleanup timed out");
+                        }
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                        if (failure == null) failure = new IOException("Signer cleanup interrupted",e);
+                        else failure.addSuppressed(e);
+                    } catch (IOException e) {
+                        if (failure == null) failure = e;
+                        else failure.addSuppressed(e);
+                    }
+                }
+                try (var files=Files.walk(directory)) {
+                    for (Path path : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+                } catch (IOException e) {
+                    if (failure == null) failure = e;
+                    else failure.addSuppressed(e);
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+            if (failure != null) throw failure;
+        }
+    }
+
     /** Same one-shot transport as V111 IT, with simulated JDBC and no database credentials. */
     private static void externalRoundtrip() throws Exception {
-        Path directory=Files.createTempDirectory("safeai-crypto-fixture-");
-        var processes=new ArrayList<Process>();
-        try {
+        try (var run = new SignerRun()) {
+            Path directory=run.directory;
+            var processes=run.processes;
             String executable=Path.of(System.getProperty("java.home"),"bin","java").toString();
             // Surefire may use a manifest-only classpath. Use actual class source paths.
             String classes=Path.of(LabEvidenceSignerFixture.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
@@ -261,14 +300,6 @@ final class LabCryptographicEvidenceV3Test {
                 LabEvidenceSignerFixture.remote(directory,Purpose.IDENTITY),LabEvidenceSignerFixture.remote(directory,Purpose.MANIFEST),
                 LabEvidenceSignerFixture.remote(directory,Purpose.INDEPENDENT_DECISION)).isEmpty());
             rejects("PERMIT channel forbidden",()->LabEvidenceSignerFixture.roleDirectory(directory,Purpose.PERMIT));
-        } finally {
-            for (var process : processes) {
-                if (process.isAlive()) process.destroyForcibly();
-                if (!process.waitFor(5,TimeUnit.SECONDS)) throw new AssertionError("Signer cleanup timed out");
-            }
-            try (var files=Files.walk(directory)) {
-                for (Path path : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
-            }
         }
     }
 
@@ -419,11 +450,11 @@ final class LabCryptographicEvidenceV3Test {
         var later=f.prepared(); // same deterministic fixture is not a real replay check
         check("same exact immutable candidate re-verifies", Arrays.equals(later.bytes(),p.bytes()) && f.verify(later,bundle));
         for (Purpose role : Purpose.values()) {
-            var revoked=f.changed(role,true,2);
+            var revoked=f.changed(role,true);
             var reader=f.reader(()->f.signed(revoked),()->pinBytes(pin(revoked)));
             check("revoked trust purpose "+role, !LabCryptographicEvidenceV3.verify(p,bundle,reader,f.clock) && f.collect(p,reader).isEmpty());
         }
-        var rotated=f.changed(Purpose.IDENTITY,false,2);
+        var rotated=f.changed(Purpose.IDENTITY,false);
         var rotation=f.reader(()->f.signed(rotated),()->pinBytes(pin(rotated)));
         check("valid rotated snapshot invalidates previous commitment", rotation.read().isPresent() && !LabCryptographicEvidenceV3.verify(p,bundle,rotation,f.clock));
         var stale=f.reader(()->f.signed,()->pinBytes(pin(rotated)));
@@ -456,9 +487,14 @@ final class LabCryptographicEvidenceV3Test {
                         throw new InterruptedException("signer interrupted");
                     });
                 }
-                var result=LabCryptographicEvidenceV3.collect(p,f.trust,f.clock,signers.get(0),signers.get(1),signers.get(2));
-                check("signer fails closed "+i+"/"+fault,result.isEmpty() && calls.get()==i+1 && Thread.currentThread().isInterrupted()==(fault==3));
-                Thread.interrupted();
+                boolean denied;
+                boolean interrupted;
+                try {
+                    denied=LabCryptographicEvidenceV3.collect(p,f.trust,f.clock,signers.get(0),signers.get(1),signers.get(2)).isEmpty();
+                } finally {
+                    interrupted=Thread.interrupted();
+                }
+                check("signer fails closed "+i+"/"+fault,denied && calls.get()==i+1 && interrupted==(fault==3));
             }
         }
         check("null signer denied", LabCryptographicEvidenceV3.collect(p,f.trust,f.clock,null,f.signer(Purpose.MANIFEST),f.signer(Purpose.INDEPENDENT_DECISION)).isEmpty());

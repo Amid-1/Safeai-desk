@@ -141,10 +141,10 @@ final class LabIndependentInventoryTest {
             var next = new AtomicInteger(); var last = new Object[1];
             return proxy(ResultSet.class,(o,m,a)->switch(m.getName()) {
                 case "next" -> next.incrementAndGet() <= rows;
-                case "getObject", "getString" -> fields.get(a[0]);
-                case "getLong" -> { last[0] = fields.get(a[0]); yield last[0] == null ? 0L : last[0]; }
+                case "getObject", "getString" -> fields.get((String)a[0]);
+                case "getLong" -> { last[0] = fields.get((String)a[0]); yield last[0] == null ? 0L : last[0]; }
                 case "wasNull" -> last[0] == null;
-                case "getArray" -> { Object v = fields.get(a[0]); yield v == null ? null : array((List<?>)v); }
+                case "getArray" -> { Object v = fields.get((String)a[0]); yield v == null ? null : array((List<?>)v); }
                 case "close" -> null;
                 default -> throw new AssertionError(m.getName());
             });
@@ -172,6 +172,12 @@ final class LabIndependentInventoryTest {
         }
     }
 
+    private static void rejectManifestBinding(String label, ChatExecutionFrozenManifest manifest, Binding binding) {
+        check(label, !manifest.matchesBinding(binding));
+    }
+
+    private record MatchCase(String label, Binding binding, Instant start, Instant now, boolean expected) { }
+
     static int runChecks() throws Exception {
         checks=0;
         var f = new Fixture(); var b=f.binding; var o=f.observation;
@@ -190,7 +196,7 @@ final class LabIndependentInventoryTest {
         check("unchanged obligation rules",ChatExecutionFrozenManifest.externalObligations().size()==3);
         byte[] canonical=manifest.canonicalBytes(); canonical[0]^=1;
         check("canonical bytes defensive",!Arrays.equals(canonical,manifest.canonicalBytes()));
-        check("manifest null binding",!manifest.matchesBinding(null));
+        rejectManifestBinding("manifest null binding",manifest,null);
         var scope=manifest.scope();
         for(var changed:List.of(
             new ChatExecutionFrozenManifest.Scope(UUID.randomUUID(),scope.requestId(),scope.organizationId(),scope.ownerId(),scope.chatId(),scope.caseVersion(),scope.resourceVersion(),scope.intakeDigest()),
@@ -201,13 +207,13 @@ final class LabIndependentInventoryTest {
             new ChatExecutionFrozenManifest.Scope(scope.manifestRef(),scope.requestId(),scope.organizationId(),scope.ownerId(),scope.chatId(),scope.caseVersion()+1,scope.resourceVersion(),scope.intakeDigest()),
             new ChatExecutionFrozenManifest.Scope(scope.manifestRef(),scope.requestId(),scope.organizationId(),scope.ownerId(),scope.chatId(),scope.caseVersion(),scope.resourceVersion()+1,scope.intakeDigest()),
             new ChatExecutionFrozenManifest.Scope(scope.manifestRef(),scope.requestId(),scope.organizationId(),scope.ownerId(),scope.chatId(),scope.caseVersion(),scope.resourceVersion(),"f".repeat(64)))) {
-            check("manifest scope drift",!new ChatExecutionFrozenManifest(changed,f.messages,f.retrievals).matchesBinding(b));
+            rejectManifestBinding("manifest scope drift",new ChatExecutionFrozenManifest(changed,f.messages,f.retrievals),b);
         }
         denied("manifest null scope",()->new ChatExecutionFrozenManifest(null,List.of(),List.of()));
         denied("manifest null rows",()->new ChatExecutionFrozenManifest(scope,null,List.of()));
         denied("manifest duplicate rows",()->new ChatExecutionFrozenManifest(scope,List.of(NIL,NIL),List.of()));
         denied("manifest duplicate valid rows",()->new ChatExecutionFrozenManifest(scope,List.of(f.messages.getFirst(),f.messages.getFirst()),List.of()));
-        denied("manifest null row",()->new ChatExecutionFrozenManifest(scope,Arrays.asList((UUID)null),List.of()));
+        denied("manifest null row",()->new ChatExecutionFrozenManifest(scope,Collections.singletonList(null),List.of()));
         denied("manifest overflow",()->new ChatExecutionFrozenManifest(scope,Collections.nCopies(ChatErasureLimits.MAX_ROWS_PER_KIND+1,UUID.randomUUID()),List.of()));
         denied("manifest negative case version",()->new ChatExecutionFrozenManifest.Scope(scope.manifestRef(),scope.requestId(),scope.organizationId(),scope.ownerId(),scope.chatId(),-1,scope.resourceVersion(),scope.intakeDigest()));
         denied("manifest negative resource version",()->new ChatExecutionFrozenManifest.Scope(scope.manifestRef(),scope.requestId(),scope.organizationId(),scope.ownerId(),scope.chatId(),scope.caseVersion(),-1,scope.intakeDigest()));
@@ -215,15 +221,18 @@ final class LabIndependentInventoryTest {
         denied("manifest invalid intake",()->new ChatExecutionFrozenManifest.Scope(scope.manifestRef(),scope.requestId(),scope.organizationId(),scope.ownerId(),scope.chatId(),scope.caseVersion(),scope.resourceVersion(),"F".repeat(64)));
         check("canonical order independent", f.observation(List.of(f.messages.getLast(),f.messages.getFirst()),f.retrievals).matches(b,NOW,NOW));
         check("canonical order unsigned UUID", o.manifest(b.manifestRef()).messageIds().getFirst().equals(f.messages.getLast()));
-        check("digest mismatch", !o.matches(binding(b,"f".repeat(64)),NOW,NOW));
-        check("null binding", !o.matches(null,NOW,NOW));
-        check("null start", !o.matches(b,null,NOW));
-        check("null now", !o.matches(b,NOW,null));
-        check("clock rollback", !o.matches(b,NOW,NOW.minusNanos(1)));
-        check("stale observation", !o.matches(b,NOW.plusNanos(1),NOW.plusNanos(1)));
-        check("future observation", !o.matches(b,NOW.minusSeconds(1),NOW.minusNanos(1)));
-        check("exact deadline", !o.matches(b,NOW,NOW.plusSeconds(15)));
-        check("before deadline", o.matches(b,NOW,NOW.plusSeconds(15).minusNanos(1)));
+        for (var test : List.of(
+            new MatchCase("digest mismatch",binding(b,"f".repeat(64)),NOW,NOW,false),
+            new MatchCase("null binding",null,NOW,NOW,false),
+            new MatchCase("null start",b,null,NOW,false),
+            new MatchCase("null now",b,NOW,null,false),
+            new MatchCase("clock rollback",b,NOW,NOW.minusNanos(1),false),
+            new MatchCase("stale observation",b,NOW.plusNanos(1),NOW.plusNanos(1),false),
+            new MatchCase("future observation",b,NOW.minusSeconds(1),NOW.minusNanos(1),false),
+            new MatchCase("exact deadline",b,NOW,NOW.plusSeconds(15),false),
+            new MatchCase("before deadline",b,NOW,NOW.plusSeconds(15).minusNanos(1),true))) {
+            check(test.label(),o.matches(test.binding(),test.start(),test.now())==test.expected());
+        }
         check("missing message", !f.observation(List.of(),f.retrievals).matches(b,NOW,NOW));
         check("extra message", !f.observation(List.of(f.messages.getFirst(),f.messages.getLast(),UUID.randomUUID()),f.retrievals).matches(b,NOW,NOW));
         check("missing retrieval", !f.observation(f.messages,List.of()).matches(b,NOW,NOW));
@@ -235,7 +244,7 @@ final class LabIndependentInventoryTest {
         try { copied.messageIds().clear(); throw new AssertionError("mutable rows"); } catch (UnsupportedOperationException expected) { check("immutable rows",true); }
         denied("duplicate IDs",()->f.observation(List.of(f.messages.getFirst(),f.messages.getFirst()),f.retrievals));
         denied("nil ID",()->f.observation(List.of(NIL),f.retrievals));
-        denied("null ID",()->f.observation(Arrays.asList((UUID)null),f.retrievals));
+        denied("null ID",()->f.observation(Collections.singletonList(null),f.retrievals));
         denied("null list",()->f.observation(null,f.retrievals));
         denied("overflow",()->f.observation(Collections.nCopies(ChatErasureLimits.MAX_ROWS_PER_KIND+1,UUID.randomUUID()),f.retrievals));
         var max = new ArrayList<UUID>(); for(int i=1;i<=ChatErasureLimits.MAX_ROWS_PER_KIND;i++) max.add(new UUID(0,i));
@@ -257,7 +266,7 @@ final class LabIndependentInventoryTest {
         var changedDigest=new Jdbc(o);changedDigest.fields.put("intake_digest","f".repeat(64));check("intake drift",!changedDigest.observe(f).orElseThrow().matches(b,NOW,NOW));
         var missingTime=new Jdbc(o);missingTime.fields.put("observed_at",null);denied("missing timestamp",()->missingTime.observe(f));
         for(String col:List.of("message_ids","retrieval_run_ids")) {
-            for (List<?> invalid : Arrays.asList(null,List.of(NIL),Arrays.asList((UUID)null),List.of(f.messages.getFirst(),f.messages.getFirst()),Collections.nCopies(ChatErasureLimits.MAX_ROWS_PER_KIND+1,UUID.randomUUID()))) {
+            for (List<?> invalid : Arrays.asList(null,List.of(NIL),Collections.singletonList(null),List.of(f.messages.getFirst(),f.messages.getFirst()),Collections.nCopies(ChatErasureLimits.MAX_ROWS_PER_KIND+1,UUID.randomUUID()))) {
                 var j=new Jdbc(o);j.fields.put(col,invalid);denied("invalid array "+col+" "+(invalid==null?"null":invalid.size()),()->j.observe(f));
             }
         }
@@ -304,10 +313,14 @@ final class LabIndependentInventoryTest {
         var noSource=new Fixture();check("no inventory source denies",noSource.prepare(null).isEmpty() && noSource.receipt.opened==0);
         var nullContext=new Fixture();nullContext.context=()->null;check("null context denies",nullContext.prepare((r,org)->Optional.of(nullContext.observation)).isEmpty() && nullContext.receipt.opened==0);
         var interrupted=new Fixture();
+        boolean interruptDenied;
+        boolean interruptPreserved;
         try {
-            check("interrupt denies without consuming",interrupted.prepare((r,org)->{throw new InterruptedException("fixture");}).isEmpty()
-                && Thread.currentThread().isInterrupted() && interrupted.receipt.opened==0);
-        } finally { Thread.interrupted(); }
+            interruptDenied=interrupted.prepare((r,org)->{throw new InterruptedException("fixture");}).isEmpty();
+        } finally {
+            interruptPreserved=Thread.interrupted();
+        }
+        check("interrupt denies without consuming",interruptDenied && interruptPreserved && interrupted.receipt.opened==0);
         // An already consumed event is never restored or retried by the new path.
         var replay=new Fixture();check("first candidate",replay.prepare((r,org)->Optional.of(replay.observation)).isPresent());
         check("replay denied",replay.prepare((r,org)->Optional.of(replay.observation)).isEmpty());

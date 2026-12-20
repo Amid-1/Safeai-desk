@@ -5,8 +5,10 @@ import argparse
 import concurrent.futures
 import hashlib
 import pathlib
+import re
 import os
 import secrets
+import select
 import shutil
 import tempfile
 import struct
@@ -47,6 +49,26 @@ def q(value: str) -> str:
 
 def call(name: str, *args: str) -> str:
     return f"SELECT identity_binding.{name}({','.join(q(a) for a in args)});"
+
+
+def receipt_barrier(child: subprocess.Popen[str], expected: str) -> None:
+    """Fail closed on a missing marker; retain only fixed diagnostic codes from the child."""
+    stdout = child.stdout
+    if stdout is None:
+        raise AssertionError('Missing receipt test stdout')
+    ready = bool(select.select([stdout], [], [], 25)[0])
+    line = stdout.readline() if ready else ''
+    if ready and line.strip() == expected:
+        return
+    reason = 'timeout' if not ready else 'unexpected output' if line else 'child EOF'
+    if child.poll() is None:
+        child.kill()
+    _, error = child.communicate(timeout=10)
+    # Never include arbitrary driver exception text, URLs, credential values or row data.
+    safe = re.findall(r'RECEIPT JDBC DIAGNOSTIC: ([A-Z_]+ [A-Z0-9_]+)(?:\r?\n|$)', error)
+    detail = ', '.join(safe[-4:]) if safe else 'no classified child denial'
+    raise AssertionError(f'Committed receipt JDBC barrier failed: {expected}; '
+                         f'{reason}; child exit={child.returncode}; diagnostic={detail}')
 
 
 def main() -> None:
@@ -1191,6 +1213,90 @@ def main() -> None:
         crossing_deadline(32000, True)
         ok('postgres', ' '.join(f'ALTER ROLE {r} NOLOGIN;' for r in signing_roles), '', 'disable disposable V7 actors')
         print(f'SIGNING CONFIRMATION HARDENING POSTGRES PASS: {count-signing_base} checks; disposable DB only', flush=True)
+        if opts.jdbc_v3:
+            # 3d.2b: actual pgJDBC against the fully migrated disposable V1–V7 DB.
+            # The Java child owns the only consume attempt; the parent independently
+            # inspects its committed ledger and revokes identity before the deadline.
+            receipt_harness = target / 'test-classes/ru/safeai/attestation/LabCommittedReceiptJdbcIT.class'
+            if not receipt_harness.is_file():
+                raise RuntimeError('Missing committed receipt JDBC test classes')
+            read_passwords = {role: secrets.token_urlsafe(32) for role in (R,intent_role,stepup_role,receipt_role)}
+            env_receipt = dict(os.environ,
+                SAFEAI_RECEIPT_IT_URL=f'jdbc:postgresql://127.0.0.1:{loopback_port(container)}/{DB}',
+                SAFEAI_RECEIPT_IT_REGISTRY=read_passwords[R],
+                SAFEAI_RECEIPT_IT_AUTHOR=read_passwords[intent_role],
+                SAFEAI_RECEIPT_IT_VERIFIER=read_passwords[stepup_role],
+                SAFEAI_RECEIPT_IT_READER=read_passwords[receipt_role])
+            def receipt_seed(role: str, statement: str, expected: str | None = None) -> None:
+                result = raw(role, statement)
+                if result.returncode or (expected is not None and result.stdout.strip()!=expected):
+                    raise AssertionError('Committed receipt JDBC fixture failed')
+            def receipt_ledger() -> str:
+                op = q(ident(33000))
+                return admin("SELECT jsonb_build_array("
+                    f"(SELECT jsonb_agg(r) FROM persistent_intent_lab.receipts r WHERE operation_id={op}),"
+                    f"(SELECT jsonb_agg(c) FROM step_up_lab.consumptions c WHERE operation_id={op}));")
+            full_receipt_ledger = ("SELECT jsonb_build_array("
+                "(SELECT jsonb_agg(r ORDER BY operation_id) FROM persistent_intent_lab.receipts r),"
+                "(SELECT jsonb_agg(c ORDER BY operation_id) FROM step_up_lab.consumptions c));")
+            try:
+                for role, password in read_passwords.items():
+                    admin(f"ALTER ROLE {role} LOGIN PASSWORD '{password}';")
+                receipt_seed(P, propose(13,113,201,301,33010), '11')
+                receipt_seed(A, approve(13,33011), '12')
+                f = fixture(33000,33001,epoch=12,owner=(13,113,12,301))
+                for actor, statement, expected in (
+                    (intent_role,register(f),'t'),
+                    (stepup_role,start_intent(f,33002,'OWNER',33020),None),
+                    (stepup_role,event(33002,113,33020,33021),''),
+                    (stepup_role,start_intent(f,33003,'APPROVER',33022),None),
+                    (stepup_role,event(33003,102,33022,33023),'')):
+                    receipt_seed(actor,statement,expected)
+                if receipt_ledger() != '[null, null]':
+                    raise AssertionError('Fixture already consumed')
+                signing_before = admin(ledger_query)
+                command = [opts.java,'-cp',classpath,'ru.safeai.attestation.LabCommittedReceiptJdbcIT',str(f['created'])]
+                with subprocess.Popen(command,env=env_receipt,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE,text=True) as child:
+                    try:
+                        stdin = child.stdin
+                        if stdin is None:
+                            raise AssertionError('Missing receipt test stdin')
+                        receipt_barrier(child,'RECEIPT JDBC COMMITTED')
+                        fingerprint = admin(full_receipt_ledger)
+                        exact = admin("SELECT count(*) FROM persistent_intent_lab.receipts r "
+                            "JOIN step_up_lab.consumptions c USING(operation_id) "
+                            "JOIN persistent_intent_lab.intents i USING(operation_id) "
+                            f"WHERE r.operation_id={q(ident(33000))} AND i.permit_id={q(ident(33001))} "
+                            f"AND i.digest={q(f['digest'])} AND r.owner_event={q(ident(33002))} "
+                            f"AND r.approver_event={q(ident(33003))} AND r.owner_event=c.owner_event "
+                            "AND r.approver_event=c.approver_event AND r.consumed_at=c.consumed_at "
+                            "AND clock_timestamp()<r.consumed_at+interval '15 seconds';")
+                        if exact != '1':
+                            raise AssertionError('No exact live committed receipt')
+                        stdin.write('READ\n')
+                        stdin.flush()
+                        receipt_barrier(child,'RECEIPT JDBC READY')
+                        if admin(full_receipt_ledger)!=fingerprint or admin(ledger_query)!=signing_before:
+                            raise AssertionError('Independent committed read modified durable ledgers')
+                        receipt_seed(A,revoke(13,33012),'13')
+                        output, error = child.communicate(input='REVOKED\n',timeout=10)
+                        expected = 'COMMITTED RECEIPT JDBC LIVE CASE PASS: exact receipt; fresh read; wrong role denied; revoked identity denied'
+                        if child.returncode or output.strip()!=expected:
+                            for password in read_passwords.values():
+                                error=error.replace(password,'[REDACTED]')
+                            raise AssertionError('Committed receipt JDBC revocation test failed: '+error)
+                        if admin(full_receipt_ledger)!=fingerprint or admin(ledger_query)!=signing_before:
+                            raise AssertionError('Independent observation modified durable ledgers')
+                        print(expected,flush=True)
+                        print('COMMITTED RECEIPT JDBC POSTGRES PASS: V1-V7; unchanged ledgers; no PERMIT',flush=True)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                            child.communicate(timeout=10)
+            finally:
+                for role in read_passwords:
+                    admin(f'ALTER ROLE {role} NOLOGIN PASSWORD NULL;')
         if opts.flyway:
             admin(f"ALTER ROLE {MIGRATOR} LOGIN PASSWORD '{migrator_password}';")
             try:

@@ -163,7 +163,7 @@ final class LabSourceEvidenceV3Test {
             return new ChatExecutionAuthorityReader(source()).observe(f.b.requestId(),f.b.organizationId(),f.b.executionApproverId());
         }
     }
-    private static void deniedJdbc(String label, AuthorityJdbc j) throws Exception {
+    private static void deniedJdbc(String label, AuthorityJdbc j) {
         try { j.read(); } catch(SQLException expected) {
             check(label,j.opens==1 && (j.connectError?j.closes==0:j.closes==1)); return;
         }

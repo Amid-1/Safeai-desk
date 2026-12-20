@@ -17,7 +17,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -28,6 +30,29 @@ final class LabInventoryV111JdbcIT {
     private static void require(boolean value, String why) {
         if (!value) throw new AssertionError(why);
     }
+    /** Bounded asynchronous file handshake with the separate mutation fixture. */
+    private static void awaitHoldMutation(Path fixture) throws Exception {
+        Path done=fixture.resolveSibling("mutate-done");
+        Files.createFile(fixture.resolveSibling("mutate-ready"));
+        var completed=new CompletableFuture<Void>();
+        try (var scheduler=Executors.newSingleThreadScheduledExecutor()) {
+            var task=scheduler.scheduleWithFixedDelay(()-> {
+                try {
+                    if (Files.exists(done)) completed.complete(null);
+                } catch (RuntimeException failure) {
+                    completed.completeExceptionally(failure);
+                }
+            },0,20,TimeUnit.MILLISECONDS);
+            try {
+                completed.get(5,TimeUnit.SECONDS);
+            } catch (TimeoutException failure) {
+                throw new IllegalStateException("Hold fixture timed out",failure);
+            } finally {
+                task.cancel(false);
+            }
+        }
+    }
+
     private static UUID id(long value) { return new UUID(0, value); }
     private static UUID uuid(Properties p, String key) { return UUID.fromString(p.getProperty(key)); }
     private static long number(Properties p, String key) { return Long.parseLong(p.getProperty(key)); }
@@ -192,12 +217,7 @@ final class LabInventoryV111JdbcIT {
                 if (mode.equals("post-consumption-hold") && read==3) {
                     // A separate privileged fixture process applies a real Backend hold.
                     // It never receives credentials for the Attestation database.
-                    Files.createFile(fixture.resolveSibling("mutate-ready"));
-                    long deadline=System.nanoTime()+5_000_000_000L;
-                    while (!Files.exists(fixture.resolveSibling("mutate-done"))) {
-                        if (System.nanoTime()>=deadline) throw new IllegalStateException("Hold fixture timed out");
-                        Thread.sleep(20);
-                    }
+                    awaitHoldMutation(fixture);
                 }
                 return (mode.equals("login-denied")?unavailable:inventory).observe(request,organization);
             };

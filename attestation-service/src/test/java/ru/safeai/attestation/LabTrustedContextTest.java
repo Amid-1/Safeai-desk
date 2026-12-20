@@ -81,8 +81,11 @@ final class LabTrustedContextTest {
         }
     }
 
-    static int runChecks() throws Exception {
-        checks = 0;
+    static LabSourceEvidenceV3.Prepared shortReceiptFixture() throws Exception {
+        return new Fixture(NOW.plusSeconds(2)).prepare().orElseThrow();
+    }
+
+    private static void checkValidContext() throws Exception {
         var valid = new Fixture(NOW.plusSeconds(600));
         var result = valid.prepare().orElseThrow();
         check("valid diagnostic bytes", result.bytes().length > 0);
@@ -96,6 +99,9 @@ final class LabTrustedContextTest {
         var shortWindow = new Fixture(NOW.plusSeconds(2));
         check("trust deadline shortens candidate", shortWindow.prepare().orElseThrow().expiresAt().equals(NOW.plusSeconds(2)));
 
+    }
+
+    private static void checkTrustReadFaults() throws Exception {
         // Each read is independently mandatory on either side of the commit.
         for (int at=1; at<=4; at++) {
             final int target = at;
@@ -136,6 +142,9 @@ final class LabTrustedContextTest {
         var noTrust=new Fixture(NOW.plusSeconds(600));
         noTrust.trust=null;
         check("no trust source denies", noTrust.prepare().isEmpty() && noTrust.data.receipt.opened==0);
+    }
+
+    private static void checkIndependentSources() throws Exception {
         var noInventory=new Fixture(NOW.plusSeconds(600));
         noInventory.inventory=null;
         check("no inventory source denies", noInventory.prepare().isEmpty() && noInventory.data.receipt.opened==0);
@@ -179,14 +188,21 @@ final class LabTrustedContextTest {
         check("trust cannot substitute inventory", deniedInventory.prepare().isEmpty() && deniedInventory.data.receipt.opened==0);
         var interrupted=new Fixture(NOW.plusSeconds(600));
         interrupted.reader(() -> { throw new InterruptedException("fixture"); }, interrupted.material::pinBytes);
+        boolean interruptDenied;
+        boolean interruptPreserved;
         try {
-            check("interruption is preserved", interrupted.prepare().isEmpty() && Thread.currentThread().isInterrupted()
-                && interrupted.data.receipt.opened==0);
-        } finally { Thread.interrupted(); }
+            interruptDenied=interrupted.prepare().isEmpty();
+        } finally {
+            interruptPreserved=Thread.interrupted();
+        }
+        check("interruption is preserved",interruptDenied && interruptPreserved && interrupted.data.receipt.opened==0);
         var closeFault=new Fixture(NOW.plusSeconds(600));
         closeFault.data.receipt.failClose=true;
         check("ambiguous receipt not retried", closeFault.prepare().isEmpty() && closeFault.data.receipt.opened==1
             && closeFault.snapshots.get()==2);
+    }
+
+    private static void checkRepeatedSourceFailures() throws Exception {
         for (int at=1; at<=4; at++) {
             final int target=at;
             for (boolean sourceFailure : new boolean[]{false,true}) {
@@ -237,6 +253,14 @@ final class LabTrustedContextTest {
                         && f.data.receipt.opened==(at==2?0:1));
             }
         }
+    }
+
+    static int runChecks() throws Exception {
+        checks = 0;
+        checkValidContext();
+        checkTrustReadFaults();
+        checkIndependentSources();
+        checkRepeatedSourceFailures();
         System.out.println("TRUSTED CONTEXT JAVA PASS: "+checks+" checks; real signed trust; simulated JDBC; no permit");
         return checks;
     }

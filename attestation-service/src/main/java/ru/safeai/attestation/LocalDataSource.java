@@ -18,6 +18,17 @@ final class LocalDataSource implements DataSource {
     private final Properties properties = new Properties();
 
     LocalDataSource(String url, String user, char[] password) {
+        this(url, user, password, false);
+    }
+
+    static LocalDataSource receiptReader(String url, char[] password) {
+        if (!"safeai_attestation_lab".equals(database(url))) {
+            throw new IllegalArgumentException("Expected disposable Attestation database");
+        }
+        return new LocalDataSource(url, "safeai_receipt_reader", password, true);
+    }
+
+    private LocalDataSource(String url, String user, char[] password, boolean receiptReader) {
         database(url);
         if (user == null || !user.matches("[a-z][a-z0-9_]{0,62}") || password == null
             || password.length == 0 || password.length > 4096) {
@@ -32,7 +43,10 @@ final class LocalDataSource implements DataSource {
         properties.setProperty("connectTimeout", "5");
         properties.setProperty("socketTimeout", "6");
         properties.setProperty("sslmode", "disable");
-        properties.setProperty("ApplicationName", "safeai-identity-binding-lab");
+        properties.setProperty("ApplicationName", receiptReader
+            ? "safeai-committed-receipt-lab" : "safeai-identity-binding-lab");
+        // pgJDBC's default transaction mode does not enforce read-only in autocommit.
+        if (receiptReader) properties.setProperty("readOnlyMode", "always");
     }
 
     private static java.util.regex.Matcher endpoint(String url) {

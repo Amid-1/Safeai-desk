@@ -23,6 +23,7 @@ JAVA = {
     'cryptographicEvidenceV3': ('CRYPTOGRAPHIC EVIDENCE V3 JAVA PASS: 141 checks; real Ed25519; strict lab commitments; no PERMIT', 141),
     'securityHardening': ('ATTESTATION HARDENING JAVA PASS: 82 checks; offline only', 82),
     'sourceAdmissionContract': ('SOURCE ADMISSION CONTRACT JAVA PASS: 45 checks; diagnostic only; no PERMIT', 45),
+    'committedReceiptJdbc': ('COMMITTED RECEIPT JDBC JAVA PASS: 109 checks; simulated JDBC; no PERMIT', 109),
 }
 SQL = {
     'IDENTITY BINDING POSTGRES PASS': 54,
@@ -40,6 +41,10 @@ JDBC_CASES = {
 }
 AUTHORITY_MARKER = 'AUTHORITY JDBC HARDENING PASS: 91 checks; simulated JDBC'
 JDBC_MARKER = 'SOURCE EVIDENCE V3 JDBC POSTGRES PASS: 12 checks; disposable DB only'
+RECEIPT_LIVE_MARKERS = (
+    'COMMITTED RECEIPT JDBC LIVE CASE PASS: exact receipt; fresh read; wrong role denied; revoked identity denied',
+    'COMMITTED RECEIPT JDBC POSTGRES PASS: V1-V7; unchanged ledgers; no PERMIT',
+)
 PACKAGE = 'ru/safeai/attestation'
 CONTRACTS = 'ru/safeai/gateway/erasure'
 LIMITS_PACKAGE = 'ru/safeai/gateway/chat/service'
@@ -53,6 +58,7 @@ MANIFEST_MIN = {'LINE': 80, 'BRANCH': 65, 'INSTRUCTION': 80}
 TRUST_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
 CRYPTO_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
 ADMISSION_MIN = {'LINE': 90, 'BRANCH': 80, 'INSTRUCTION': 90}
+RECEIPT_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -134,7 +140,7 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     contract_pkg = next(p for p in packages if p.attrib['name'] == CONTRACTS)
     actual = [s.attrib.get('name') for s in pkg.findall('sourcefile')]
     expected = {p.name for p in sources.glob('*.java') if p.is_file() and not p.is_symlink()}
-    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java', 'LabSourceAdmissionContract.java'} <= expected, 'Missing Attestation sources')
+    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java', 'LabSourceAdmissionContract.java', 'JdbcCommittedReceiptReader.java'} <= expected, 'Missing Attestation sources')
     need(len(actual) == len(set(actual)) and set(actual) == expected, 'Missing or unexpected JaCoCo source files')
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
          CONTRACT_SOURCES,
@@ -157,6 +163,9 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     admission = pkg.find("sourcefile[@name='LabSourceAdmissionContract.java']")
     need(admission is not None, 'Missing source admission contract coverage')
     check_minimum(admission, ADMISSION_MIN)
+    receipt = pkg.find("sourcefile[@name='JdbcCommittedReceiptReader.java']")
+    need(receipt is not None, 'Missing committed receipt reader coverage')
+    check_minimum(receipt, RECEIPT_MIN)
     for kind in TRUST_MIN:
         covered, missed = counter(trust_contract, kind)
         need(covered > 0 and covered + missed > 0, f'Shared trust contract {kind} not exercised')
@@ -181,8 +190,9 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
              f'JaCoCo {kind} regression: {covered}/{total} < {floor_covered}/{floor_total}')
         # Newly covered admission code cannot compensate for regression in the prior package.
         admission_covered, admission_missed = counter(admission, kind)
-        previous_covered = covered - admission_covered
-        previous_total = total - admission_covered - admission_missed
+        receipt_covered, receipt_missed = counter(receipt, kind)
+        previous_covered = covered - admission_covered - receipt_covered
+        previous_total = total - admission_covered - admission_missed - receipt_covered - receipt_missed
         need(previous_total >= floor_total, f'Pre-admission Attestation {kind} denominator shrank')
         need(previous_covered * floor_total >= floor_covered * previous_total,
              f'Pre-admission Attestation {kind} regression')
@@ -213,6 +223,8 @@ def check_logs(java: str, psql: str, maven: str) -> None:
     for mode, state in JDBC_CASES.items():
         marker(maven, f'PASS V3 JDBC {mode}: durable state {state}')
     marker(maven, JDBC_MARKER)
+    for expected in RECEIPT_LIVE_MARKERS:
+        marker(maven, expected)
     marker(maven, 'ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI')
     need('BUILD SUCCESS' in lines(maven), 'Missing Maven BUILD SUCCESS')
     need('BUILD FAILURE' not in lines(maven), 'Maven BUILD FAILURE present')
@@ -237,6 +249,8 @@ def main() -> int:
                 f'| JUnit (без пропусков) | {len(JAVA)}/{len(JAVA)} |\n'
                 f'| Java-сценарии (автономный runner) | {sum(count for _, count in JAVA.values())} |\n'
                 '| Trusted Source Admission Contract | 45/45 (diagnostic consistency only; no PERMIT) |\n'
+                '| Committed receipt adapter | 109/109 (simulated JDBC; real V1–V7 JDBC separately) |\n'
+                '| Committed receipt JDBC live | PASS; exact receipt, role, revocation, unchanged ledgers |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
                 '| Inventory contract / simulated JDBC | 130/130 (included in Java total; V111 pending) |\n'
                 '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'

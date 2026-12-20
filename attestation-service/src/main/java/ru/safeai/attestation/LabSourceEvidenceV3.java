@@ -104,6 +104,7 @@ final class LabSourceEvidenceV3 {
         boolean trustedContext() { return TRUSTED_DOMAIN.equals(domain); }
         Instant issuedAt() { return handoff.envelope().issuedAt(); }
         LabCandidateHandoff.Intent intent() { return handoff.intent(); }
+        JdbcPersistentIntentLab.Receipt receipt() { return receipt; }
 
 
         /** Canonical immutable bytes, NOT signed evidence. No production verifier accepts this domain. */

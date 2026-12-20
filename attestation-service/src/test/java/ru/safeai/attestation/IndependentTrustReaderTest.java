@@ -182,10 +182,14 @@ final class IndependentTrustReaderTest {
         var noCache = reader(() -> count.getAndIncrement() == 0 ? original : null, () -> currentPin, CLOCK);
         check("first-read-valid", noCache.read().isPresent());
         check("second-read-no-stale-fallback", noCache.read().isEmpty());
+        boolean denied;
+        boolean interrupted;
         try {
-            check("interruption-denied-and-preserved", reader(() -> { throw new InterruptedException("fixture"); }, () -> currentPin, CLOCK).read().isEmpty()
-                && Thread.currentThread().isInterrupted());
-        } finally { Thread.interrupted(); }
+            denied = reader(() -> { throw new InterruptedException("fixture"); }, () -> currentPin, CLOCK).read().isEmpty();
+        } finally {
+            interrupted = Thread.interrupted();
+        }
+        check("interruption-denied-and-preserved", denied && interrupted);
         var slow = new MutableClock();
         check("read-deadline", reader(() -> { slow.now = NOW.plusSeconds(15); return original; }, () -> currentPin, slow).read().isEmpty());
         var backwards = new MutableClock();
