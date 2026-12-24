@@ -281,8 +281,6 @@ final class LabInventoryV111JdbcIT {
                 require(LabIndependentAdmission.local(attestation,receiptSecret,backend,authoritySecret,
                     UUID.randomUUID().toString().toCharArray(),CLOCK).observe(prepared).isEmpty(), "Wrong inventory credential accepted");
                 require(admission.observe(prepared).isPresent(), "Fresh admission after negative probes failed");
-                awaitFixture(fixture,"admission-after","admission-checked");
-                System.out.println("V111 TWO DB ADMISSION PASS: committed V6 receipt; V110 authority; V111 manifest; wrong credentials denied; unchanged ledgers; no PERMIT");
                 var signed=LabCryptographicEvidenceV3.collect(prepared,trust,CLOCK,
                     LabEvidenceSignerFixture.remote(directory,Purpose.IDENTITY),
                     LabEvidenceSignerFixture.remote(directory,Purpose.MANIFEST),
@@ -294,9 +292,33 @@ final class LabInventoryV111JdbcIT {
                 var first=proofs.getFirst();
                 String damaged=(first.signatureHex().startsWith("0")?"1":"0")+first.signatureHex().substring(1);
                 proofs.set(0,new LabCryptographicEvidenceV3.Proof(first.statement(),damaged));
-                require(!LabCryptographicEvidenceV3.verify(prepared,new LabCryptographicEvidenceV3.Bundle(proofs),trust,CLOCK),
+                var tampered = new LabCryptographicEvidenceV3.Bundle(proofs);
+                require(!LabCryptographicEvidenceV3.verify(prepared,tampered,trust,CLOCK),
                     "Tampered commitment verified");
+
+                // Semantic admission of the exact signed lab bundle, with real JDBC
+                // and separately provisioned public trust. No signer callback here.
+                var semantic = LabTrustedSemanticEvidence.local(attestation, receiptSecret, backend, authoritySecret,
+                    inventorySecret, uuid(trustConfig,"deployment"), trustConfig.getProperty("root"),
+                    trustConfig.getProperty("fingerprint"), snapshot, pin, CLOCK);
+                require(semantic.verify(prepared,tampered).isEmpty(), "Tampered semantic evidence accepted");
+                var wrongSemantic = LabTrustedSemanticEvidence.local(attestation, receiptSecret, backend, inventorySecret,
+                    authoritySecret, uuid(trustConfig,"deployment"), trustConfig.getProperty("root"),
+                    trustConfig.getProperty("fingerprint"), snapshot, pin, CLOCK);
+                require(wrongSemantic.verify(prepared,signed).isEmpty(), "Signed evidence bypassed independent source login");
+                var semanticResult = semantic.verify(prepared,signed).orElseThrow(
+                    () -> new AssertionError("Trusted semantic evidence failed"));
+                require(semanticResult.prepared()==prepared && semanticResult.bundle()==signed
+                    && !semanticResult.deadline().isAfter(prepared.expiresAt())
+                    && !semanticResult.deadline().isAfter(signed.proofs().getFirst().statement().expiresAt())
+                    && semanticResult.window().deadline().equals(semanticResult.deadline()),
+                    "Semantic evidence changed registered attempt or deadline");
+                // Parent compares all Attestation ledger rows across both the old
+                // admission checks and the new semantic verification, before replay.
+                awaitFixture(fixture,"admission-after","admission-checked");
+                System.out.println("V111 TWO DB ADMISSION PASS: committed V6 receipt; V110 authority; V111 manifest; wrong credentials denied; unchanged ledgers; no PERMIT");
                 System.out.println("V111 TWO DB CRYPTO EVIDENCE PASS: 3 isolated signer JVMs; strict receipt binding; tamper denied; no PERMIT");
+                System.out.println("V111 TWO DB SEMANTIC EVIDENCE PASS: exact signed commitments; independent V6 V110 V111 and pinned trust; tamper and wrong credential denied; unchanged ledgers; no PERMIT");
                 var replay=LabSourceEvidenceV3.prepareTrusted(intent,oe,ae,registry,authority::observe,
                     trust,inventory::observe,jdbc,CLOCK);
                 require(replay.isEmpty(),"Replay returned candidate");

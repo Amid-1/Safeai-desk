@@ -25,6 +25,7 @@ JAVA = {
     'sourceAdmissionContract': ('SOURCE ADMISSION CONTRACT JAVA PASS: 45 checks; diagnostic only; no PERMIT', 45),
     'committedReceiptJdbc': ('COMMITTED RECEIPT JDBC JAVA PASS: 109 checks; simulated JDBC; no PERMIT', 109),
     'independentAdmission': ('INDEPENDENT ADMISSION JAVA PASS: 111 checks; simulated sources; no PERMIT', 111),
+    'trustedSemanticEvidence': ('TRUSTED SEMANTIC EVIDENCE JAVA PASS: 60 checks; verified lab commitments and independent sources; no PERMIT', 60),
 }
 SQL = {
     'IDENTITY BINDING POSTGRES PASS': 54,
@@ -61,6 +62,7 @@ CRYPTO_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
 ADMISSION_MIN = {'LINE': 90, 'BRANCH': 80, 'INSTRUCTION': 90}
 RECEIPT_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
 INDEPENDENT_ADMISSION_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
+SEMANTIC_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -142,7 +144,7 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     contract_pkg = next(p for p in packages if p.attrib['name'] == CONTRACTS)
     actual = [s.attrib.get('name') for s in pkg.findall('sourcefile')]
     expected = {p.name for p in sources.glob('*.java') if p.is_file() and not p.is_symlink()}
-    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java', 'LabSourceAdmissionContract.java', 'JdbcCommittedReceiptReader.java', 'LabIndependentAdmission.java'} <= expected, 'Missing Attestation sources')
+    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java', 'LabSourceAdmissionContract.java', 'JdbcCommittedReceiptReader.java', 'LabIndependentAdmission.java', 'LabTrustedSemanticEvidence.java'} <= expected, 'Missing Attestation sources')
     need(len(actual) == len(set(actual)) and set(actual) == expected, 'Missing or unexpected JaCoCo source files')
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
          CONTRACT_SOURCES,
@@ -171,6 +173,9 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     independent_admission = pkg.find("sourcefile[@name='LabIndependentAdmission.java']")
     need(independent_admission is not None, 'Missing independent admission coverage')
     check_minimum(independent_admission, INDEPENDENT_ADMISSION_MIN)
+    semantic = pkg.find("sourcefile[@name='LabTrustedSemanticEvidence.java']")
+    need(semantic is not None, 'Missing trusted semantic evidence coverage')
+    check_minimum(semantic, SEMANTIC_MIN)
     for kind in TRUST_MIN:
         covered, missed = counter(trust_contract, kind)
         need(covered > 0 and covered + missed > 0, f'Shared trust contract {kind} not exercised')
@@ -197,9 +202,10 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
         admission_covered, admission_missed = counter(admission, kind)
         receipt_covered, receipt_missed = counter(receipt, kind)
         independent_covered, independent_missed = counter(independent_admission, kind)
-        previous_covered = covered - admission_covered - receipt_covered - independent_covered
+        semantic_covered, semantic_missed = counter(semantic, kind)
+        previous_covered = covered - admission_covered - receipt_covered - independent_covered - semantic_covered
         previous_total = (total - admission_covered - admission_missed - receipt_covered - receipt_missed
-                          - independent_covered - independent_missed)
+                          - independent_covered - independent_missed - semantic_covered - semantic_missed)
         need(previous_total >= floor_total, f'Pre-admission Attestation {kind} denominator shrank')
         need(previous_covered * floor_total >= floor_covered * previous_total,
              f'Pre-admission Attestation {kind} regression')
@@ -259,6 +265,7 @@ def main() -> int:
                 '| Committed receipt adapter | 109/109 (simulated JDBC; real V1–V7 JDBC separately) |\n'
                 '| Committed receipt JDBC live | PASS; exact receipt, role, revocation, unchanged ledgers |\n'
                 '| Independent authority / inventory admission | 111/111 (lab contract; V111 live gate separate) |\n'
+                '| Trusted semantic evidence | 60/60 (signed lab commitments + independent sources; V111 live gate separate) |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
                 '| Inventory contract / simulated JDBC | 130/130 (included in Java total; V111 pending) |\n'
                 '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'

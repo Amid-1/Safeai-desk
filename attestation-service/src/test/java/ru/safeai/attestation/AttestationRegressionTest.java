@@ -61,4 +61,8 @@ class AttestationRegressionTest {
     void independentAdmission() throws Exception {
         assertEquals(111, LabIndependentAdmissionTest.runChecks());
     }
+    @Test
+    void trustedSemanticEvidence() throws Exception {
+        assertEquals(60, LabTrustedSemanticEvidenceTest.runChecks());
+    }
 }

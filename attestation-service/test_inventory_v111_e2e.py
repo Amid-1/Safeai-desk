@@ -83,14 +83,14 @@ def main():
         cmd = ['docker', 'exec', '-i', container, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', role, '-d', database, '-v', 'VERBOSITY=verbose']
         if transaction:
             cmd.append('-1')
-        result = subprocess.run(cmd+['-f', '-'], input=sql, text=True, capture_output=True, timeout=30)
+        sql_result = subprocess.run(cmd+['-f', '-'], input=sql, text=True, capture_output=True, timeout=30)
         if denial is not None:
-            if result.returncode == 0 or denial not in result.stderr:
+            if sql_result.returncode == 0 or denial not in sql_result.stderr:
                 raise RuntimeError('Expected disposable SQL denial: '+denial)
             return ''
-        if result.returncode:
-            raise RuntimeError('Disposable SQL failed: '+result.stderr)
-        return result.stdout.strip()
+        if sql_result.returncode:
+            raise RuntimeError('Disposable SQL failed: '+sql_result.stderr)
+        return sql_result.stdout.strip()
 
     # All backup/restore commands address only the generated lab container.
     # Full archives retain object owners and ACL; database grants are recreated
@@ -156,7 +156,7 @@ def main():
         # Real PostgreSQL regression: cover the original empty array failure,
         # NULL, and a nonempty ACL with an actual grant option. Never turn a
         # nonempty ACL into an empty one or ignore a failed SQL statement.
-        cases = raw('postgres', f"""SET search_path=pg_catalog;
+        acl_cases = raw('postgres', f"""SET search_path=pg_catalog;
             WITH samples(label,acl) AS (VALUES
                 ('empty', ARRAY[]::aclitem[]),
                 ('null', NULL::aclitem[]),
@@ -168,7 +168,7 @@ def main():
                 AND x.privilege_type='USAGE' AND x.is_grantable),true)
             FROM samples LEFT JOIN LATERAL {ACL_EXPLODE} x ON true
             GROUP BY label ORDER BY label;""")
-        if cases != 'empty|0|t\nnull|0|t\npopulated|1|t':
+        if acl_cases != 'empty|0|t\nnull|0|t\npopulated|1|t':
             raise RuntimeError('ACL normalization lost or introduced entries')
         # Prove the same full fingerprint still detects real ACL drift.
         # The grant exists only inside this disposable observer transaction;
@@ -176,22 +176,22 @@ def main():
         probe = "SELECT NOT has_schema_privilege('safeai_idbind_reader','persistent_intent_lab','USAGE');"
         if raw('postgres', probe) != 't':
             raise RuntimeError('Expected isolated ACL mutation fixture')
-        changed = raw('postgres', "BEGIN; GRANT USAGE ON SCHEMA persistent_intent_lab "
-                      "TO safeai_idbind_reader WITH GRANT OPTION;\n" + acl_fingerprint_sql + "\nROLLBACK;")
+        grant_probe = "BEGIN; GRANT USAGE ON SCHEMA persistent_intent_lab TO safeai_idbind_reader WITH GRANT OPTION;"
+        changed = raw('postgres', '\n'.join((grant_probe, acl_fingerprint_sql, "ROLLBACK;")))
         if not re.fullmatch(r'[0-9a-f]{64}', changed) or changed == expected:
             raise RuntimeError('Object ACL fingerprint failed to detect grant mutation')
         if raw('postgres', probe) != 't' or acl_fingerprint() != expected:
             raise RuntimeError('Object ACL mutation rollback mismatch')
         print('V111 RESTORE ACL NORMALIZATION PASS: null and empty ACL; explicit grant option; rollback mutation',flush=True)
 
-    def docker_exec(*args, expected_failure=False):
-        result = subprocess.run(['docker', 'exec', container, *args], capture_output=True, text=True, timeout=90)
+    def docker_exec(*command_args, expected_failure=False):
+        archive_result = subprocess.run(['docker', 'exec', container, *command_args], capture_output=True, text=True, timeout=90)
         if expected_failure:
-            if result.returncode == 0 or result.returncode == 124 or not re.search(r'pg_restore:', result.stderr):
+            if archive_result.returncode == 0 or archive_result.returncode == 124 or not re.search(r'pg_restore:', archive_result.stderr):
                 raise RuntimeError('Expected archive restore rejection')
-        elif result.returncode:
-            raise RuntimeError('Disposable archive command failed: '+result.stderr)
-        return result.stdout
+        elif archive_result.returncode:
+            raise RuntimeError('Disposable archive command failed: '+archive_result.stderr)
+        return archive_result.stdout
 
     def dump(generation):
         if generation not in ('old', 'latest'):
@@ -200,13 +200,13 @@ def main():
                     '--format=custom', '--lock-wait-timeout=5s', '-U', 'postgres', '-d', DB,
                     '-f', '/tmp/safeai-attestation-'+generation+'.dump')
 
-    def restore(generation, expected, expected_acl=None, *, corrupt=False):
+    def restore(generation, expected, expected_object_acl=None, *, corrupt=False):
         if generation not in ('old', 'latest', 'bad') or corrupt != (generation == 'bad'):
             raise ValueError('Unexpected restore generation')
         target = 'safeai_attestation_restore_'+generation
-        raw('postgres', 'CREATE DATABASE '+target+' TEMPLATE template0;')
+        raw('postgres', f'CREATE DATABASE {target} TEMPLATE template0;')
         try:
-            raw('postgres', 'REVOKE ALL ON DATABASE '+target+' FROM PUBLIC;')
+            raw('postgres', f'REVOKE ALL ON DATABASE {target} FROM PUBLIC;')
             docker_exec('pg_restore', '--no-password', '--exit-on-error', '--single-transaction',
                         '-U', 'postgres', '-d', target, '/tmp/safeai-attestation-'+generation+'.dump',
                         expected_failure=corrupt)
@@ -214,12 +214,12 @@ def main():
                 if raw('postgres', "SELECT to_regclass('attestation_history.flyway_schema_history') IS NULL;", database=target) != 't':
                     raise RuntimeError('Failed archive left a migrated database')
                 return None
-            raw('postgres', 'GRANT CONNECT ON DATABASE '+target+' TO safeai_idbind_reader,safeai_intent_lab,safeai_stepup_lab,safeai_receipt_reader;')
+            raw('postgres', f'GRANT CONNECT ON DATABASE {target} TO safeai_idbind_reader,safeai_intent_lab,safeai_stepup_lab,safeai_receipt_reader;')
             if fingerprint(target) != expected:
                 raise RuntimeError('Restored Attestation checkpoint mismatch: '+generation)
-            if acl_fingerprint(target) != expected_acl:
+            if acl_fingerprint(target) != expected_object_acl:
                 raise RuntimeError('Restored Attestation object ACL or definition drift: '+generation)
-            raw('postgres', 'GRANT CONNECT ON DATABASE '+target+' TO '+MIGRATOR+';')
+            raw('postgres', f'GRANT CONNECT ON DATABASE {target} TO {MIGRATOR};')
             raw('postgres', f"ALTER ROLE {MIGRATOR} LOGIN PASSWORD '{migrator_password}';")
             try:
                 flyway(container, migrator_password, 'validate', restore_database=target)
@@ -227,13 +227,13 @@ def main():
                 raw('postgres', f'ALTER ROLE {MIGRATOR} NOLOGIN PASSWORD NULL;')
             require_reviewed_history(raw('postgres', HISTORY_SQL, database=target))
             # Exact same intent and step-up event IDs, but only the latest has a receipt.
-            op, permit, oe, ae = (ident(50000+n) for n in range(4))
+            restored_operation_id, restored_permit_id, restored_owner_event, restored_approver_event = (ident(50000+n) for n in range(4))
             state = raw('postgres', f"""SELECT
-                (SELECT count(*) FROM persistent_intent_lab.intents WHERE operation_id='{op}' AND permit_id='{permit}'),
-                (SELECT count(*) FROM step_up_lab.events WHERE id IN ('{oe}','{ae}')),
-                (SELECT count(*) FROM step_up_lab.consumptions WHERE operation_id='{op}'),
+                (SELECT count(*) FROM persistent_intent_lab.intents WHERE operation_id='{restored_operation_id}' AND permit_id='{restored_permit_id}'),
+                (SELECT count(*) FROM step_up_lab.events WHERE id IN ('{restored_owner_event}','{restored_approver_event}')),
+                (SELECT count(*) FROM step_up_lab.consumptions WHERE operation_id='{restored_operation_id}'),
                 (SELECT count(*) FROM persistent_intent_lab.receipts r JOIN step_up_lab.consumptions c USING(operation_id)
-                 WHERE r.operation_id='{op}' AND r.owner_event='{oe}' AND r.approver_event='{ae}'
+                 WHERE r.operation_id='{restored_operation_id}' AND r.owner_event='{restored_owner_event}' AND r.approver_event='{restored_approver_event}'
                  AND r.owner_event=c.owner_event AND r.approver_event=c.approver_event AND r.consumed_at=c.consumed_at);""", database=target)
             if state != ('1|2|0|0' if generation == 'old' else '1|2|1|1'):
                 raise RuntimeError('Restored consumption evidence mismatch: '+generation)
@@ -251,7 +251,7 @@ def main():
                 raise RuntimeError('Unexpected PERMIT reservation')
             return fingerprint(target)
         finally:
-            raw('postgres', 'DROP DATABASE '+target+' WITH (FORCE);')
+            raw('postgres', f'DROP DATABASE {target} WITH (FORCE);')
 
     try:
         subprocess.run(['docker','pull',IMAGE], check=True, capture_output=True, timeout=120)
@@ -263,10 +263,10 @@ def main():
                         '-e','POSTGRES_HOST_AUTH_METHOD=scram-sha-256',image],
                        env=dict(os.environ, POSTGRES_PASSWORD=admin_password), check=True, capture_output=True, timeout=45)
         for _ in range(90):
-            result = subprocess.run(['docker','exec',container,'sh','-c',
+            readiness_result = subprocess.run(['docker','exec',container,'sh','-c',
                 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -h 127.0.0.1 -U postgres -d safeai_attestation_lab'],
                 capture_output=True, timeout=5)
-            if not result.returncode:
+            if not readiness_result.returncode:
                 break
             time.sleep(1)
         else:
@@ -338,7 +338,7 @@ def main():
                             (fixture.parent/'admission-start').touch(exist_ok=False)
                         if not admission_checked and (fixture.parent/'admission-after').is_file():
                             if admission_checkpoint is None or fingerprint() != admission_checkpoint:
-                                raise RuntimeError('Independent admission changed Attestation ledgers')
+                                raise RuntimeError('Independent admission or semantic evidence changed Attestation ledgers')
                             admission_checked = True
                             (fixture.parent/'admission-checked').touch(exist_ok=False)
                         remaining = deadline-time.monotonic()
@@ -368,6 +368,11 @@ def main():
             if lines.count(crypto_marker) != 1:
                 raise RuntimeError('Missing or duplicated cryptographic evidence result')
             lines.remove(crypto_marker)
+            semantic_marker = ('V111 TWO DB SEMANTIC EVIDENCE PASS: exact signed commitments; independent V6 V110 V111 '
+                               'and pinned trust; tamper and wrong credential denied; unchanged ledgers; no PERMIT')
+            if lines.count(semantic_marker) != 1:
+                raise RuntimeError('Missing or duplicated semantic evidence result')
+            lines.remove(semantic_marker)
             for role, process in signers:
                 output, error = process.communicate(timeout=5)
                 if process.returncode != 0 or output or error:
@@ -378,13 +383,14 @@ def main():
             if (fixture.parent/'evidence-PERMIT').exists():
                 raise RuntimeError('PERMIT signer must not exist')
             print(crypto_marker, flush=True)
+            print(semantic_marker, flush=True)
             def run_phase(phase, expected_exit=0):
-                result = subprocess.run([str(args.java_home/'bin/java'),'-cp',os.pathsep.join((classes,str(driver))),
+                phase_result = subprocess.run([str(args.java_home/'bin/java'),'-cp',os.pathsep.join((classes,str(driver))),
                     'ru.safeai.attestation.LabInventoryV111JdbcIT',str(fixture),phase], env=env,
                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
-                if result.returncode != expected_exit:
-                    raise RuntimeError('Unexpected exit in '+phase+': '+result.stderr)
-                return result.stdout.strip()
+                if phase_result.returncode != expected_exit:
+                    raise RuntimeError('Unexpected exit in '+phase+': '+phase_result.stderr)
+                return phase_result.stdout.strip()
 
             crashed = run_phase('crash', 73)
             crash = re.fullmatch(r'V111 CRASH AFTER COMMIT: ([0-9a-f]{64})', crashed)
@@ -453,6 +459,8 @@ def main():
         dump('latest')
         restored_old = restore('old', old_checkpoint, expected_acl)
         restored_latest = restore('latest', latest_checkpoint, expected_acl)
+        if restored_old is None or restored_latest is None:
+            raise RuntimeError('Missing successful restore checkpoint')
         docker_exec('sh', '-c', 'umask 077; head -c 64 /tmp/safeai-attestation-latest.dump > /tmp/safeai-attestation-bad.dump')
         restore('bad', None, corrupt=True)
         if fingerprint() != latest_checkpoint or acl_fingerprint() != expected_acl:

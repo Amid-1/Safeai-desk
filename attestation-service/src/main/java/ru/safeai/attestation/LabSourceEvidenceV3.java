@@ -103,6 +103,7 @@ final class LabSourceEvidenceV3 {
         // Only a Prepared minted by the strict path is eligible for lab signing.
         boolean trustedContext() { return TRUSTED_DOMAIN.equals(domain); }
         Instant issuedAt() { return handoff.envelope().issuedAt(); }
+        LabCandidateHandoff.Diagnostic handoff() { return handoff; }
         LabCandidateHandoff.Intent intent() { return handoff.intent(); }
         JdbcPersistentIntentLab.Receipt receipt() { return receipt; }
 
