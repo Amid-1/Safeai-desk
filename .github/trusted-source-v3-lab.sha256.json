@@ -83,7 +83,7 @@
     "attestation-service/verify_package.py": "799bf0be9bbc12d3929e0c5884304d28ed6b30da1d0903a0af9d99e9ce62b953",
     "backend/.mvn/wrapper/maven-wrapper.properties": "e67de487071199117b7c9808dca5f56c73a44b656c925140ec68761947bdd384",
     "backend/mvnw": "cae96cef89ebea3531221f4ae17c23cf8edf67d00eae8306d4186ae1bbed4d02",
-    "backend/pom.xml": "271e31f498fd323bff2d50b9a206a58af4f56206c79e901d04f05b78e1ad23e7",
+    "backend/pom.xml": "fb2e7be580d658e73cabce7e77fefdc966090d88feaf34825fa8acfaa895b345",
     "backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java": "2bfbde2e5984a380bf5d6e61a5205d9f4cb6a44527cdacc8a38d3318305920e3",
     "backend/src/main/java/ru/safeai/gateway/erasure/ChatErasureEvidenceAssessment.java": "d02f4d0bba602b223a3a8f3fb50d26c37aeb7b528afe06727176710b69ee8f35",
     "backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionAssessment.java": "8336b91a37e8dc7ef6923fadadb05323f215c0e224020a827532a643d8aa0855",
