@@ -2,12 +2,15 @@
 # SafeAI-Desk/attestation-service/test_inventory_v111_e2e.py
 """Run a disposable second PostgreSQL and separate Java VM against the Backend IT fixture.
 
-Only the fixture's two limited source credentials reach the Attestation JVM.
-Trust is root-signed by a separate disposable publisher JVM; step-up JWT events are synthetic.
+Only limited Backend source credentials reach the Attestation JVM; the full
+signing probe also receives disposable journal-role credentials and a scoped KMS
+token. Trust is root-signed by a separate publisher JVM; step-up events are synthetic.
 """
 import argparse
 from contextlib import ExitStack
 import os
+import json
+import hashlib
 from pathlib import Path
 import re
 import secrets
@@ -17,26 +20,86 @@ import time
 import uuid
 
 from lab_migrations import BOOTSTRAP, DB, HERE, MIGRATOR, HISTORY_SQL, require_reviewed_history, flyway, loopback_port
+from test_permit_openbao import (IMAGE as BAO_IMAGE, KEY as BOUNDARY_KEY, FULL_POLICY, POLICY_TEXT,
+                                 docker, request, create_key, scoped_token)
 
 IMAGE = ('pgvector/pgvector:0.8.7-pg16-trixie@sha256:'
          '9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a')
 ISSUER = 'http://localhost:18881/realms/safeai-erasure-lab'
+FULL_KEY = 'lab-full-revalidation'
+FULL_CASES = (
+    (10, 'full-success', 'VERIFIED', 'VERIFIED_TEST_ENVELOPE', 1),
+    (11, 'full-pre-sign-denied', 'UNKNOWN', 'SIGNING_RESULT_UNKNOWN', 0),
+    (12, 'full-post-sign-denied', 'DENIED', 'POST_SIGN_REJECTED', 1),
+)
+JOURNAL_ROLES = {
+    'safeai_permit_reserver': 'SAFEAI_FULL_RESERVER',
+    'safeai_permit_outcome_writer': 'SAFEAI_FULL_WRITER',
+    'safeai_permit_outcome_verifier': 'SAFEAI_FULL_VERIFIER',
+}
+
+
+def require_local_docker() -> None:
+    if os.environ.get('DOCKER_HOST') or os.environ.get('DOCKER_CONTEXT'):
+        raise RuntimeError('Use the local Docker context')
+    contexts = json.loads(docker('context', 'inspect').stdout)
+    if len(contexts) != 1 or not contexts[0]['Endpoints']['docker']['Host'].startswith('unix://'):
+        raise RuntimeError('Local Unix-socket Docker context required')
+
+
+def start_full_kms(stack: ExitStack, secret_values: list[str]) -> tuple[int, str, str]:
+    # Same reviewed image, separate key and policy; root remains in this launcher.
+    docker('pull', BAO_IMAGE, timeout=300)
+    name = 'safeai-full-revalidation-' + uuid.uuid4().hex
+    network = name + '-net'
+    root = secrets.token_urlsafe(48)
+    secret_values.append(root)
+    docker('network', 'create', network)
+    stack.callback(docker, 'network', 'rm', network)
+    stack.callback(docker, 'rm', '-f', name, required=False)
+    docker('run', '--rm', '-d', '--name', name, '--network', network, '--pull', 'never',
+           '--publish', '127.0.0.1::8200', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+           '--log-driver', 'none', '-e', 'BAO_DEV_ROOT_TOKEN_ID', '-e', 'SKIP_SETCAP=true',
+           BAO_IMAGE, 'server', '-dev', '-dev-no-store-token', '-dev-listen-address=0.0.0.0:8200',
+           env=dict(os.environ, BAO_DEV_ROOT_TOKEN_ID=root))
+    address = docker('port', name, '8200/tcp').stdout.strip()
+    if not re.fullmatch(r'127\.0\.0\.1:[1-9][0-9]{0,4}', address):
+        raise RuntimeError('Unexpected disposable KMS port')
+    port = int(address.split(':')[1])
+    deadline = time.monotonic() + 45
+    while True:
+        try:
+            health = request(port, '/v1/sys/health')
+            if health['initialized'] is True and health['sealed'] is False and health['version'] == '2.7.3':
+                break
+        except (OSError, RuntimeError):
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Disposable KMS not ready')
+        time.sleep(0.25)
+    request(port, '/v1/sys/mounts/transit', root, {'type': 'transit'}, expected=204)
+    pin = create_key(port, root, FULL_KEY)
+    request(port, '/v1/sys/policies/acl/' + FULL_POLICY, root,
+            {'policy': POLICY_TEXT.replace(BOUNDARY_KEY, FULL_KEY)}, expected=204)
+    return port, root, pin
+
 # PostgreSQL aclexplode rejects zero-dimensional empty ACL arrays (22023).
 # NULL means no entries here; nonempty ACLs, including grant options, are unchanged.
 ACL_EXPLODE = 'aclexplode(CASE WHEN cardinality(acl) > 0 THEN acl ELSE NULL::aclitem[] END)'
 
 
-def ident(n):
+def ident(n: int) -> str:
     return str(uuid.UUID(int=n))
 
 
-def stop_signer(process):
+def stop_signer(process: subprocess.Popen[str]) -> None:
     if process.poll() is None:
         process.kill()
     process.communicate(timeout=10)
 
 
-def start_signers(java, classes, directory, env, stack):
+def start_signers(java: Path, classes: str, directory: Path, env: dict[str, str],
+                  stack: ExitStack) -> list[tuple[str, subprocess.Popen[str]]]:
     roles = ('IDENTITY', 'MANIFEST', 'INDEPENDENT_DECISION')
     processes = []
     for role in roles:
@@ -53,7 +116,7 @@ def start_signers(java, classes, directory, env, stack):
     return list(zip(roles, processes, strict=True))
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('fixture', type=Path)
     parser.add_argument('driver', type=Path)
@@ -77,9 +140,12 @@ def main():
     container = 'safeai-idbind-it-' + uuid.uuid4().hex[:12]
     migrator_password, admin_password = (secrets.token_urlsafe(32) for _ in range(2))
     passwords = {role: secrets.token_urlsafe(32) for role in ('safeai_idbind_reader', 'safeai_intent_lab', 'safeai_stepup_lab', 'safeai_receipt_reader')}
-    secret_values = [*source_credentials.values(), *passwords.values(), migrator_password, admin_password]
+    journal_passwords = {role: secrets.token_urlsafe(32) for role in JOURNAL_ROLES}
+    secret_values = [*source_credentials.values(), *passwords.values(), *journal_passwords.values(),
+                     migrator_password, admin_password]
 
-    def raw(role, sql, transaction=False, *, database=DB, denial=None):
+    def raw(role: str, sql: str, transaction: bool = False, *, database: str = DB,
+            denial: str | None = None) -> str:
         cmd = ['docker', 'exec', '-i', container, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', role, '-d', database, '-v', 'VERBOSITY=verbose']
         if transaction:
             cmd.append('-1')
@@ -104,9 +170,10 @@ def main():
         'permit_issuance_lab.signing_starts', 'permit_issuance_lab.signing_outcomes',
     )
 
-    def fingerprint(database=DB):
+    def fingerprint(database: str = DB, *, journal_only: bool = False) -> str:
+        tables = checkpoint_tables[-4:] if journal_only else checkpoint_tables
         parts = ','.join("(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb) FROM "
-                         + table + ' t)' for table in checkpoint_tables)
+                         + table + ' t)' for table in tables)
         digest = raw('postgres', "SET TIME ZONE 'UTC'; SELECT encode(sha256(convert_to(jsonb_build_array("
                      + parts + ")::text,'UTF8')),'hex');", database=database)
         if not re.fullmatch(r'[0-9a-f]{64}', digest):
@@ -146,13 +213,13 @@ def main():
             ) SELECT encode(sha256(convert_to(jsonb_agg(to_jsonb(c) ORDER BY kind,name)::text,'UTF8')),'hex') FROM canonical c;
             """
 
-    def acl_fingerprint(database=DB):
+    def acl_fingerprint(database: str = DB) -> str:
         digest = raw('postgres', acl_fingerprint_sql, database=database)
         if not re.fullmatch(r'[0-9a-f]{64}', digest):
             raise RuntimeError('Invalid restored object ACL checkpoint')
         return digest
 
-    def verify_acl_normalization(expected):
+    def verify_acl_normalization(expected: str) -> None:
         # Real PostgreSQL regression: cover the original empty array failure,
         # NULL, and a nonempty ACL with an actual grant option. Never turn a
         # nonempty ACL into an empty one or ignore a failed SQL statement.
@@ -184,7 +251,7 @@ def main():
             raise RuntimeError('Object ACL mutation rollback mismatch')
         print('V111 RESTORE ACL NORMALIZATION PASS: null and empty ACL; explicit grant option; rollback mutation',flush=True)
 
-    def docker_exec(*command_args, expected_failure=False):
+    def docker_exec(*command_args: str, expected_failure: bool = False) -> str:
         archive_result = subprocess.run(['docker', 'exec', container, *command_args], capture_output=True, text=True, timeout=90)
         if expected_failure:
             if archive_result.returncode == 0 or archive_result.returncode == 124 or not re.search(r'pg_restore:', archive_result.stderr):
@@ -193,14 +260,74 @@ def main():
             raise RuntimeError('Disposable archive command failed: '+archive_result.stderr)
         return archive_result.stdout
 
-    def dump(generation):
+    def verify_journal_totals(database: str = DB, populated: bool = True) -> None:
+        journal_counts = raw('postgres', """SELECT
+            (SELECT count(*) FROM permit_issuance_lab.reservations),
+            (SELECT count(*) FROM permit_issuance_lab.used_refs),
+            (SELECT count(*) FROM permit_issuance_lab.signing_starts),
+            (SELECT count(*) FROM permit_issuance_lab.signing_outcomes WHERE outcome='VERIFIED'),
+            (SELECT count(*) FROM permit_issuance_lab.signing_outcomes WHERE outcome='UNKNOWN'),
+            (SELECT count(*) FROM permit_issuance_lab.signing_outcomes WHERE outcome='DENIED');""", database=database)
+        if journal_counts != ('3|33|3|1|1|1' if populated else '0|0|0|0|0|0'):
+            raise RuntimeError('Unexpected full diagnostic journal totals')
+
+    def reconcile_full(case_index: int, case_mode: str, expected_outcome: str,
+                       expected_reason: str, case_output: str) -> None:
+        # The child can report digests only. Check independently committed data,
+        # exact receipt/event correlation and all eleven reference IDs.
+        match = re.fullmatch(r'FULL LIVE RESULT: ' + case_mode + r'\|([0-9a-f]{64})\|([0-9a-f]{64})'
+                             r'\|([0-9a-f-]{36})\|([0-9a-f]{64})\|([0-9a-f]{64}|-)'
+                             r'\|([0-9a-f]{64})\|' + expected_outcome, case_output)
+        if not match:
+            raise RuntimeError('Missing exact lab journal result: ' + case_mode)
+        intent, reservation, nonce, request_digest, signature, ref_digest = match.groups()
+        nonce = str(uuid.UUID(nonce))
+        if reservation != hashlib.sha256(
+                ('SAFEAI_LAB_FULL_LIVE_RESERVATION_V1:' + request_digest).encode('ascii')).hexdigest():
+            raise RuntimeError('Reservation digest does not bind exact KMS request')
+        if (signature != '-') != (expected_outcome == 'VERIFIED'):
+            raise RuntimeError('Unexpected diagnostic signature digest')
+        reference_base = 50000 + 100 * case_index
+        operation_id, permit_id, owner_event, approver_event, identity_ref, decision_ref, manifest_ref = (
+            ident(reference_base+n) for n in range(7))
+        signature_predicate = (f"o.signature_digest='{signature}'" if signature != '-'
+                               else 'o.signature_digest IS NULL')
+        recorder = ('safeai_permit_outcome_verifier' if expected_outcome == 'VERIFIED' else 'safeai_permit_outcome_writer')
+        row = raw('postgres', f"""BEGIN READ ONLY;
+            SELECT count(*) FROM persistent_intent_lab.receipts pr
+            JOIN persistent_intent_lab.intents i USING(operation_id)
+            JOIN step_up_lab.consumptions c USING(operation_id)
+            JOIN permit_issuance_lab.reservations r ON r.permit_id=i.permit_id
+            JOIN permit_issuance_lab.signing_starts s ON s.permit_id=r.permit_id
+            JOIN permit_issuance_lab.signing_outcomes o ON o.permit_id=r.permit_id
+            WHERE i.operation_id='{operation_id}' AND r.permit_id='{permit_id}' AND i.digest='{intent}'
+                AND pr.owner_event='{owner_event}' AND pr.approver_event='{approver_event}'
+                AND pr.owner_event=c.owner_event AND pr.approver_event=c.approver_event
+                AND pr.consumed_at=c.consumed_at AND pr.consumed_at<=r.reserved_at
+                AND r.deadline<=pr.consumed_at+interval '15 seconds'
+                AND r.digest='{reservation}' AND s.reservation_digest=r.digest
+                AND s.request_nonce='{nonce}' AND s.request_digest='{request_digest}'
+                AND o.request_digest=s.request_digest AND o.outcome='{expected_outcome}'
+                AND o.reason='{expected_reason}' AND o.recorded_by='{recorder}' AND {signature_predicate}
+                AND r.reserved_at<=s.started_at AND s.started_at<r.deadline
+                AND s.started_at<=o.observed_at AND (o.outcome<>'VERIFIED' OR o.observed_at<r.deadline);
+            SELECT count(*),count(*) FILTER(WHERE ref IN ('{operation_id}','{permit_id}','{owner_event}',
+                '{approver_event}','{identity_ref}','{decision_ref}','{manifest_ref}','{nonce}')),
+                encode(sha256(convert_to(string_agg(ref::text,chr(10) ORDER BY ref::text COLLATE "C"),'UTF8')),'hex')
+            FROM permit_issuance_lab.used_refs WHERE permit_id='{permit_id}';
+            COMMIT;""")
+        if row != '1\n11|8|' + ref_digest:
+            raise RuntimeError('Committed full diagnostic journal mismatch: ' + case_mode)
+
+    def dump(generation: str) -> None:
         if generation not in ('old', 'latest'):
             raise ValueError('Unexpected fixture generation')
         docker_exec('sh', '-c', 'umask 077; exec "$@"', 'dump', 'pg_dump', '--no-password',
                     '--format=custom', '--lock-wait-timeout=5s', '-U', 'postgres', '-d', DB,
                     '-f', '/tmp/safeai-attestation-'+generation+'.dump')
 
-    def restore(generation, expected, expected_object_acl=None, *, corrupt=False):
+    def restore(generation: str, expected: str | None, expected_object_acl: str | None = None,
+                *, corrupt: bool = False) -> str | None:
         if generation not in ('old', 'latest', 'bad') or corrupt != (generation == 'bad'):
             raise ValueError('Unexpected restore generation')
         target = 'safeai_attestation_restore_'+generation
@@ -245,14 +372,12 @@ def main():
                 raw(role, 'CREATE TEMP TABLE forbidden(id int);', database=target, denial='42501')
                 raw(role, 'SET ROLE safeai_idbind_owner;', database=target, denial='42501')
             raw('safeai_intent_lab', 'SELECT * FROM persistent_intent_lab.consume(NULL,NULL,NULL,NULL,NULL);', database=target, denial='42501')
-            if raw('postgres', "SELECT (SELECT count(*) FROM permit_issuance_lab.reservations),"
-                   "(SELECT count(*) FROM permit_issuance_lab.signing_starts),"
-                   "(SELECT count(*) FROM permit_issuance_lab.signing_outcomes);", database=target) != '0|0|0':
-                raise RuntimeError('Unexpected PERMIT reservation')
+            verify_journal_totals(target, generation == 'latest')
             return fingerprint(target)
         finally:
             raw('postgres', f'DROP DATABASE {target} WITH (FORCE);')
 
+    require_local_docker()
     try:
         subprocess.run(['docker','pull',IMAGE], check=True, capture_output=True, timeout=120)
         image = subprocess.check_output(['docker','image','inspect','--format','{{.Id}}',IMAGE], text=True, timeout=10).strip()
@@ -301,10 +426,20 @@ def main():
             sources=[erasure/'ChatExecutionPermitVerifier.java',erasure/'ChatExecutionAuthorityReader.java',erasure/'ChatExecutionFrozenManifest.java',erasure/'ChatExecutionTrustStore.java',
                      erasure.parent/'chat/service/ChatErasureLimits.java',*sorted((HERE/'src/main/java/ru/safeai/attestation').glob('*.java')),
                      HERE/'src/test/java/ru/safeai/attestation/LabInventoryV111JdbcIT.java',
+                     HERE/'src/test/java/ru/safeai/attestation/LabFullLiveSigningIT.java',
                      HERE/'src/test/java/ru/safeai/attestation/LabTrustFixture.java',
                      HERE/'src/test/java/ru/safeai/attestation/LabEvidenceSignerFixture.java']
             subprocess.run([str(args.java_home/'bin/javac'),'--release','21','-Xlint:all','-Werror','-d',classes,*map(str,sources)],
                            env=env,check=True,capture_output=True,timeout=90)
+            # Regression for the exact JSON request admitted by the scoped
+            # Transit policy; local HTTP fixture only, no KMS call or journal write.
+            wire = subprocess.run([str(args.java_home/'bin/java'), '-Dsun.net.http.retryPost=false',
+                                   '-cp', classes, 'ru.safeai.attestation.LabFullLiveSigningIT'],
+                                  env={key: value for key, value in env.items() if not key.startswith('SAFEAI_')},
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+            if (wire.returncode != 0 or wire.stderr or wire.stdout.splitlines() != [
+                    'FULL LIVE TRANSIT WIRE PASS: exact string key_version; HTTP denial; no PERMIT']):
+                raise RuntimeError('Full live Transit wire regression failed')
             # Publisher receives no Backend or Attestation credentials. It writes
             # only public test snapshots, pins and the root public configuration.
             publisher_env = {key: value for key, value in env.items() if not key.startswith('SAFEAI_')}
@@ -390,7 +525,7 @@ def main():
             print(crypto_marker, flush=True)
             print(semantic_marker, flush=True)
             print(revalidation_marker, flush=True)
-            def run_phase(phase, expected_exit=0):
+            def run_phase(phase: str, expected_exit: int = 0) -> str:
                 phase_result = subprocess.run([str(args.java_home/'bin/java'),'-cp',os.pathsep.join((classes,str(driver))),
                     'ru.safeai.attestation.LabInventoryV111JdbcIT',str(fixture),phase], env=env,
                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
@@ -419,7 +554,63 @@ def main():
                 raise RuntimeError('Restart changed ledger or did not deny exact replay')
             print('V111 TWO DB CRASH RECOVERY PASS: JVM halt 73 after commit; separate restart; SQLSTATE 23505; exact ledger unchanged',flush=True)
             lines.append(recovered)
+            # Preserve the old no-write gate, then run three fresh consumed
+            # candidates through real KMS and the durable journal before hold.
+            verify_journal_totals(populated=False)
+            with ExitStack() as full_stack:
+                bao_port, root, public_pin = start_full_kms(full_stack, secret_values)
+                for role, password in journal_passwords.items():
+                    raw('postgres', f"ALTER ROLE {role} LOGIN PASSWORD '{password}';")
+                full_env = dict(env, SAFEAI_FULL_KMS_PORT=str(bao_port), SAFEAI_FULL_KMS_PIN=public_pin,
+                                **{variable: journal_passwords[role] for role, variable in JOURNAL_ROLES.items()})
+                for full_index, full_mode, outcome, reason, calls in FULL_CASES:
+                    case_dir = fixture.parent / full_mode
+                    case_dir.mkdir(mode=0o700)
+                    case_fixture = case_dir / fixture.name
+                    case_fixture.write_bytes(fixture.read_bytes())
+                    with ExitStack() as case_stack:
+                        case_signers = start_signers(args.java_home/'bin/java', classes, case_dir, publisher_env, case_stack)
+                        subprocess.run([str(args.java_home/'bin/java'), '-cp', classes,
+                                        'ru.safeai.attestation.LabTrustFixture', str(case_dir), '--external-lab-signers'],
+                                       env=publisher_env, check=True, capture_output=True, timeout=30)
+                        token = scoped_token(bao_port, root, 1, FULL_POLICY)
+                        secret_values.append(token)
+                        child_result = subprocess.run([str(args.java_home/'bin/java'), '-Dsun.net.http.retryPost=false',
+                            '-cp', os.pathsep.join((classes, str(driver))), 'ru.safeai.attestation.LabInventoryV111JdbcIT',
+                            str(case_fixture), full_mode], env=full_env, input=token, capture_output=True,
+                            text=True, timeout=60)
+                        if child_result.returncode:
+                            raise RuntimeError('Full live JVM failed: ' + full_mode + ': ' + child_result.stderr)
+                        for purpose, signer in case_signers:
+                            signer_out, signer_err = signer.communicate(timeout=5)
+                            if signer.returncode or signer_out or signer_err:
+                                raise RuntimeError('Full live independent signer failed: ' + purpose)
+                            channel = case_dir / ('evidence-' + purpose)
+                            if {item.name for item in channel.iterdir()} != {'public.hex', 'request.bin', 'signature.hex'}:
+                                raise RuntimeError('Unexpected full live signer files')
+                        if (case_dir/'evidence-PERMIT').exists():
+                            raise RuntimeError('PERMIT signer must not exist')
+                        reconcile_full(full_index, full_mode, outcome, reason, child_result.stdout.strip())
+                        # Root observation does not consume a scoped use. No KMS call
+                        # is attempted to demonstrate the negative pre-sign result.
+                        if calls == 0:
+                            lookup = request(bao_port, '/v1/auth/token/lookup', root, {'token': token})
+                            if lookup.get('data', {}).get('num_uses') != 1:
+                                raise RuntimeError('Pre-sign denial consumed KMS token')
+                            request(bao_port, '/v1/auth/token/revoke', root, {'token': token}, expected=204)
+                        else:
+                            request(bao_port, '/v1/auth/token/lookup', root, {'token': token}, expected=(400,403))
+                        print(f'V111 TWO DB FULL LIVE CASE PASS: {full_mode}; {outcome}; {calls} KMS calls; no PERMIT',
+                              flush=True)
+                verify_journal_totals()
+                for role in journal_passwords:
+                    raw('postgres', f'ALTER ROLE {role} NOLOGIN PASSWORD NULL;')
+            print('V111 TWO DB FULL LIVE PASS: 3 exact receipts; 3 reservations; 33 refs; 3 starts; '
+                  '1 verified; 1 unknown; 1 denied; 2 KMS calls; no PERMIT', flush=True)
+            journal_checkpoint = fingerprint(journal_only=True)
             lines.append(run_phase('hold'))
+            if fingerprint(journal_only=True) != journal_checkpoint:
+                raise RuntimeError('Read-only hold rejection changed the signing journal')
             cases = ((0,'valid',1),(1,'wrong-manifest',0),(2,'login-denied',0),
                      (4,'trust-invalid-signature',0),(5,'trust-stale-snapshot',0),
                      (6,'trust-pre-consumption-rotation',0),(7,'trust-post-consumption-rotation',1),
@@ -454,9 +645,7 @@ def main():
                 if counts != '|'.join([str(count)]*3):
                     raise RuntimeError('Receipt reconciliation failed: '+mode)
                 print('V111 TWO DB RECONCILIATION PASS: '+mode+' '+counts,flush=True)
-        if raw('postgres', "SELECT (SELECT count(*) FROM permit_issuance_lab.reservations),"
-               "(SELECT count(*) FROM permit_issuance_lab.used_refs);") != '0|0':
-            raise RuntimeError('Diagnostic integration must not reserve any PERMIT identifiers')
+        verify_journal_totals()
         latest_checkpoint = fingerprint()
         expected_acl = acl_fingerprint()
         verify_acl_normalization(expected_acl)
@@ -472,6 +661,7 @@ def main():
         if fingerprint() != latest_checkpoint or acl_fingerprint() != expected_acl:
             raise RuntimeError('Source Attestation changed during restores')
         print('V111 RESTORE ATTESTATION PASS: pre-consumption intent and events; latest receipt and consumption preserved; role isolation; no PERMIT',flush=True)
+        print('V111 RESTORE FULL LIVE JOURNAL PASS: old empty; latest exact reservations, refs, starts and outcomes; no PERMIT',flush=True)
         print('V111 RESTORE ATTESTATION CORRUPTION PASS: truncated archive rejected; no restored history',flush=True)
         print('V111 RESTORE ATTESTATION V7 HISTORY PASS: source, old and latest; exact reviewed versions V1-V7',flush=True)
         print('V111 RESTORE ATTESTATION CHECKPOINT: expected='+latest_checkpoint+' old='+restored_old+' latest='+restored_latest,flush=True)

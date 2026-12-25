@@ -8,7 +8,7 @@ import re
 import sys
 from collections import defaultdict
 from pathlib import Path
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 MODULES = ('common','auth','user','organization','ratelimit','usage','audit','model','ai','chat','knowledge','identity')
 
@@ -22,7 +22,7 @@ def verify(repo: Path) -> dict:
 
     observed: dict[str, list[tuple[str, bool]]] = defaultdict(list)
     for xml in files:
-        root = ET.parse(xml).getroot()
+        root = ElementTree.parse(xml).getroot()
         for testcase in root.iter('testcase'):
             classname = testcase.attrib.get('classname', '')
             if classname:
@@ -69,11 +69,14 @@ def verify(repo: Path) -> dict:
         parts = classname.split('.')
         if len(parts) >= 5 and parts[:3] == ['ru','safeai','gateway']:
             report_modules[parts[3]].add(classname)
-    result = {'local_it': integration, 'external_it': external,
-              'modules': {m: {'test_sources':source_tests[m], 'executed_classes':len(report_modules[m])} for m in MODULES}}
+    module_stats: dict[str, dict[str, int]] = {
+        m: {'test_sources': source_tests[m], 'executed_classes': len(report_modules[m])}
+        for m in MODULES
+    }
+    result = {'local_it': integration, 'external_it': external, 'modules': module_stats}
     print('Локальные интеграционные *IT:',len(integration),'из',len(integration),'обнаружены в отчётах')
     print('Внешние Redis *IT (отдельный защищённый запуск):',len(external))
-    for module, stats in result['modules'].items():
+    for module, stats in module_stats.items():
         print(f'{module:15} тестовых исходников={stats["test_sources"]:3} классов в отчётах={stats["executed_classes"]:3}')
     uncovered = [m for m in MODULES if source_tests[m] and not report_modules[m]]
     if uncovered:
@@ -87,7 +90,7 @@ def main() -> int:
     args=p.parse_args()
     try:
         result=verify(args.repo.resolve())
-    except (ValueError, OSError, ET.ParseError) as error:
+    except (ValueError, OSError, ElementTree.ParseError) as error:
         print(f'CI TEST DISCOVERY FAILED: {error}',file=sys.stderr)
         return 1
     out=args.repo.resolve()/'backend/target/ci-test-inventory.json'

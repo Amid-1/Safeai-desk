@@ -10,6 +10,8 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('policy', HERE / 'check-infra-security-policy.py')
+if spec is None or spec.loader is None:
+    raise ImportError("Cannot load regression test target")
 policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
 ROOT = HERE.parents[1]
@@ -48,9 +50,10 @@ class InfraPolicyTests(unittest.TestCase):
     def alter_publish_needs(self, replacement):
         path = self.repo / '.github/workflows/production-release.yml'
         content = path.read_text(encoding='utf-8')
-        job = re.search(r'(?ms)^  publish:\n(.*?)(?=^  \w[\w-]*:|\Z)', content)
-        self.assertIsNotNone(job)
-        block, count = re.subn(r'(?m)^    needs: \[[^\]\n]+\][ \t]*$',
+        job = re.search(r'(?ms)^ {2}publish:\n(.*?)(?=^ {2}\w[\w-]*:|\Z)', content)
+        if job is None:
+            raise AssertionError("Missing publish job in fixture")
+        block, count = re.subn(r'(?m)^ {4}needs: \[[^]\n]+][ \t]*$',
                                '    needs: ' + replacement, job[1])
         self.assertEqual(1, count)
         path.write_text(content[:job.start(1)] + block + content[job.end(1):],

@@ -2,7 +2,7 @@
 #!/usr/bin/env python3
 """Fail-closed проверка двух внешних Redis-тестов после Failsafe verify."""
 from pathlib import Path
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 import sys
 
 EXPECTED = {
@@ -17,7 +17,7 @@ def main(root: Path) -> int:
         print('Нет XML-отчётов Failsafe',file=sys.stderr);return 1
     executed=set()
     for file in reports:
-        for test in ET.parse(file).getroot().iter('testcase'):
+        for test in ElementTree.parse(file).getroot().iter('testcase'):
             cls=test.get('classname','')
             if cls in EXPECTED:
                 if any(test.find(tag) is not None for tag in ('skipped','error','failure')):

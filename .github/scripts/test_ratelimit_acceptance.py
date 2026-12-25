@@ -5,11 +5,13 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 SPEC = importlib.util.spec_from_file_location(
     "ratelimit_gate", Path(__file__).with_name("check-ratelimit-acceptance.py")
 )
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("Cannot load regression test target")
 gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
 
@@ -21,11 +23,11 @@ class RateLimitReportGateTest(unittest.TestCase):
         self.directory = Path(self.tmp.name)
         for name, methods in gate.REQUIRED.items():
             suite = gate.PREFIX + name
-            root = ET.Element("testsuite", name=suite, tests=str(len(methods)),
+            root = ElementTree.Element("testsuite", name=suite, tests=str(len(methods)),
                               errors="0", failures="0", skipped="0")
             for method in methods:
-                ET.SubElement(root, "testcase", classname=suite, name=method)
-            ET.ElementTree(root).write(self.directory / f"TEST-{suite}.xml")
+                ElementTree.SubElement(root, "testcase", classname=suite, name=method)
+            ElementTree.ElementTree(root).write(self.directory / f"TEST-{suite}.xml")
         self.target = self.directory / f"TEST-{gate.PREFIX}RateLimitProductionAcceptanceIT.xml"
 
     def verify(self):
@@ -33,7 +35,7 @@ class RateLimitReportGateTest(unittest.TestCase):
             return gate.verify(self.directory)
 
     def mutate(self, action):
-        tree = ET.parse(self.target)
+        tree = ElementTree.parse(self.target)
         action(tree.getroot())
         tree.write(self.target)
 
@@ -63,9 +65,9 @@ class RateLimitReportGateTest(unittest.TestCase):
     def test_nested_unsuccessful_or_retried_case_blocks(self):
         for tag in ("skipped", "error", "failure", "flakyFailure", "rerunFailure"):
             with self.subTest(tag=tag):
-                tree = ET.parse(self.target)
+                tree = ElementTree.parse(self.target)
                 case = tree.getroot().find("testcase")
-                child = ET.SubElement(case, tag)
+                child = ElementTree.SubElement(case, tag)
                 tree.write(self.target)
                 with self.assertRaisesRegex(ValueError, "unsuccessful or retried"):
                     self.verify()
@@ -85,7 +87,7 @@ class RateLimitReportGateTest(unittest.TestCase):
     def test_duplicate_case_blocks(self):
         def duplicate(root):
             case = root.find("testcase")
-            ET.SubElement(root, "testcase", **case.attrib)
+            ElementTree.SubElement(root, "testcase", **case.attrib)
             root.set("tests", str(len(root.findall("testcase"))))
         self.mutate(duplicate)
         with self.assertRaisesRegex(ValueError, "duplicate"):
@@ -98,7 +100,7 @@ class RateLimitReportGateTest(unittest.TestCase):
 
     def test_malformed_xml_blocks(self):
         self.target.write_text("<testsuite", encoding="utf-8")
-        with self.assertRaises(ET.ParseError):
+        with self.assertRaises(ElementTree.ParseError):
             self.verify()
 
 

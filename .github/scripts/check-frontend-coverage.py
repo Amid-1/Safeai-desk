@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 import sys
+from typing import Any
 
 FORMAT = 1
 TOLERANCE = 0.01  # One percentage point, matching the backend gate.
@@ -72,18 +73,23 @@ def capture(summary_path: Path) -> dict:
         raise ValueError("No measurable Vitest lines")
 
     report = load_report_module().frontend_stats(summary_path)
-    modules = {}
+    modules: dict[str, dict[str, float | list[int] | None]] = {}
     for row in report["rows"]:
-        module = {}
+        module: dict[str, float | list[int] | None] = {}
         for kind, field in (("line", "line_count"),
                             ("branch", "branch_count")):
             total = row[field]
             fraction = row[kind]
+            if type(total) is not int or total < 0:
+                raise ValueError(f"Invalid {kind} denominator: {row['name']}")
             if fraction is None:
                 if total != 0:
                     raise ValueError(f"Missing {kind} ratio: {row['name']}")
                 covered = 0
             else:
+                if (total == 0 or type(fraction) not in (int, float)
+                        or not math.isfinite(fraction) or not 0 <= fraction <= 1):
+                    raise ValueError(f"Invalid {kind} ratio: {row['name']}")
                 covered = round(fraction * total)
                 if abs(fraction - covered / total) > 1e-9:
                     raise ValueError(f"Inconsistent {kind} ratio: {row['name']}")
@@ -91,7 +97,7 @@ def capture(summary_path: Path) -> dict:
             module[kind + "_counts"] = [covered, total - covered]
         modules[row["name"]] = module
 
-    overall = {}
+    overall: dict[str, float | list[int] | None] = {}
     for kind, key in (("line", "lines"), ("branch", "branches")):
         covered, total = file_sums[key]
         overall[kind] = covered / total if total else None
@@ -100,7 +106,7 @@ def capture(summary_path: Path) -> dict:
     return {"_format": FORMAT, "modules": modules}
 
 
-def validate(baseline: dict) -> dict:
+def validate(baseline: dict) -> dict[str, dict[str, Any]]:
     if not isinstance(baseline, dict) or baseline.get("_format") != FORMAT:
         raise ValueError("Unsupported frontend coverage baseline format")
     modules = baseline.get("modules")
@@ -111,11 +117,13 @@ def validate(baseline: dict) -> dict:
             raise ValueError(f"Invalid baseline group: {name}")
         for kind in KINDS:
             counts = item.get(kind + "_counts")
-            value = item.get(kind)
+            if kind not in item:
+                raise ValueError(f"Missing baseline ratio: {name}.{kind}")
+            value = item[kind]
             if (not isinstance(counts, list) or len(counts) != 2 or
                     any(type(x) is not int or x < 0 for x in counts)):
                 raise ValueError(f"Invalid baseline counts: {name}.{kind}")
-            total = sum(counts)
+            total = sum(counts, 0)
             if total == 0:
                 if value is not None:
                     raise ValueError(f"Empty baseline must be null: {name}.{kind}")
@@ -139,10 +147,12 @@ def enforce(current: dict, baseline: dict) -> list[str]:
         old = before[name]
         new = now[name]
         for kind in KINDS:
-            previous = old[kind]
-            actual = new[kind]
-            old_total = sum(old[kind + "_counts"])
-            new_total = sum(new[kind + "_counts"])
+            previous: float | None = old[kind]
+            actual: float | None = new[kind]
+            old_counts: list[int] = old[kind + "_counts"]
+            new_counts: list[int] = new[kind + "_counts"]
+            old_total = sum(old_counts)
+            new_total = sum(new_counts)
             threshold = (MIN_TOTAL_DENOMINATOR_RATIO if name == "_total"
                          else MIN_GROUP_DENOMINATOR_RATIO)
             if old_total and new_total < old_total * threshold:

@@ -23,9 +23,9 @@ def unique(values: list[str], source: str) -> set[str]:
 def validate(repo: Path) -> dict:
     java = (repo / JAVA).read_text(encoding="utf-8")
     ts = (repo / FRONT).read_text(encoding="utf-8")
-    enum_block = re.search(r"enum\s+AuditEventType\s*\{([^}]*)\}", java, re.S)
-    list_block = re.search(r"AUDIT_EVENT_TYPES\s*=\s*\[([^\]]*)\]\s*as const", ts, re.S)
-    labels_block = re.search(r"Record<AuditEventType, string>\s*=\s*\{([^}]*)\}", ts, re.S)
+    enum_block = re.search(r"enum\s+AuditEventType\s*\{([^}]*)}", java, re.S)
+    list_block = re.search(r"AUDIT_EVENT_TYPES\s*=\s*\[([^]]*)]\s*as const", ts, re.S)
+    labels_block = re.search(r"Record<AuditEventType, string>\s*=\s*\{([^}]*)}", ts, re.S)
     if not enum_block or not list_block or not labels_block:
         raise ValueError("Структура справочников изменилась; требуется пересмотр проверки")
     # Не игнорируем нераспознанные элементы при изменении синтаксиса enum/list.

@@ -8,10 +8,10 @@ import os
 import re
 import sys
 from pathlib import Path
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 CLASS = 'ru.safeai.attestation.AttestationRegressionTest'
-JAVA = {
+JAVA: dict[str, tuple[str, int]] = {
     'identityBinding': ('IDENTITY BINDING JAVA PASS: 31 tests; no evidence or permit issued', 31),
     'stepUp': ('STEP-UP JAVA PASS: 36 checks; lab diagnostic only', 36),
     'candidateHandoff': ('CANDIDATE HANDOFF JAVA PASS: 31 checks; diagnostic only', 31),
@@ -89,7 +89,7 @@ def check_junit(reports: Path) -> None:
     need(bool(files), 'Missing Surefire XML')
     seen = set()
     for report in files:
-        root = ET.parse(report).getroot()
+        root = ElementTree.parse(report).getroot()
         need(root.tag == 'testsuite', 'Invalid Surefire root')
         cases = root.findall('testcase')
         need(bool(cases), 'Empty Surefire suite')
@@ -98,8 +98,8 @@ def check_junit(reports: Path) -> None:
             need(int(root.attrib[attr]) == 0, f'Surefire {attr} is not zero')
         for case in cases:
             name = case.attrib.get('name')
-            need(case.attrib.get('classname') == CLASS and name in JAVA,
-                 f'Unexpected test: {case.attrib!r}')
+            if case.attrib.get('classname') != CLASS or name is None or name not in JAVA:
+                raise ValueError(f'Unexpected test: {case.attrib!r}')
             need(name not in seen, f'Duplicate test: {name}')
             need(not any(case.find(t) is not None for t in
                          ('skipped', 'failure', 'error', 'flakyFailure', 'flakyError',
@@ -120,7 +120,7 @@ def check_junit(reports: Path) -> None:
     need(seen == set(JAVA), f'Missing tests: {sorted(set(JAVA) - seen)}')
 
 
-def counter(node: ET.Element, kind: str) -> tuple[int, int]:
+def counter(node: ElementTree.Element, kind: str) -> tuple[int, int]:
     values = [c for c in node.findall('counter') if c.attrib.get('type') == kind]
     need(len(values) == 1, f'Missing or duplicated {kind} counter: {node.attrib}')
     covered, missed = (int(values[0].attrib[k]) for k in ('covered', 'missed'))
@@ -128,7 +128,7 @@ def counter(node: ET.Element, kind: str) -> tuple[int, int]:
     return covered, missed
 
 
-def check_minimum(source: ET.Element, thresholds: dict[str, int]) -> None:
+def check_minimum(source: ElementTree.Element, thresholds: dict[str, int]) -> None:
     for kind, percent in thresholds.items():
         covered, missed = counter(source, kind)
         total = covered + missed
@@ -137,7 +137,7 @@ def check_minimum(source: ET.Element, thresholds: dict[str, int]) -> None:
 
 
 def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
-    root = ET.parse(report).getroot()
+    root = ElementTree.parse(report).getroot()
     need(root.tag == 'report', 'Invalid JaCoCo report')
     packages = root.findall('package')
     need(sorted(p.attrib.get('name', '') for p in packages) == sorted([PACKAGE, CONTRACTS, LIMITS_PACKAGE]),
@@ -156,36 +156,45 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
          'Missing or unexpected shared row-limit source')
     manifest = contract_pkg.find("sourcefile[@name='ChatExecutionFrozenManifest.java']")
     inventory = pkg.find("sourcefile[@name='JdbcInventorySource.java']")
-    need(manifest is not None and inventory is not None, 'Missing inventory coverage')
+    if manifest is None or inventory is None:
+        raise ValueError('Missing inventory coverage')
     check_minimum(manifest, MANIFEST_MIN)
     check_minimum(inventory, INVENTORY_MIN)
     trust = pkg.find("sourcefile[@name='IndependentTrustReader.java']")
     trust_contract = contract_pkg.find("sourcefile[@name='ChatExecutionTrustStore.java']")
-    need(trust is not None and trust_contract is not None, 'Missing trust reader or shared trust contract')
+    if trust is None or trust_contract is None:
+        raise ValueError('Missing trust reader or shared trust contract')
     check_minimum(trust, TRUST_MIN)
     crypto = pkg.find("sourcefile[@name='LabCryptographicEvidenceV3.java']")
-    need(crypto is not None, 'Missing cryptographic evidence verifier coverage')
+    if crypto is None:
+        raise ValueError('Missing cryptographic evidence verifier coverage')
     check_minimum(crypto, CRYPTO_MIN)
     admission = pkg.find("sourcefile[@name='LabSourceAdmissionContract.java']")
-    need(admission is not None, 'Missing source admission contract coverage')
+    if admission is None:
+        raise ValueError('Missing source admission contract coverage')
     check_minimum(admission, ADMISSION_MIN)
     receipt = pkg.find("sourcefile[@name='JdbcCommittedReceiptReader.java']")
-    need(receipt is not None, 'Missing committed receipt reader coverage')
+    if receipt is None:
+        raise ValueError('Missing committed receipt reader coverage')
     check_minimum(receipt, RECEIPT_MIN)
     independent_admission = pkg.find("sourcefile[@name='LabIndependentAdmission.java']")
-    need(independent_admission is not None, 'Missing independent admission coverage')
+    if independent_admission is None:
+        raise ValueError('Missing independent admission coverage')
     check_minimum(independent_admission, INDEPENDENT_ADMISSION_MIN)
     semantic = pkg.find("sourcefile[@name='LabTrustedSemanticEvidence.java']")
-    need(semantic is not None, 'Missing trusted semantic evidence coverage')
+    if semantic is None:
+        raise ValueError('Missing trusted semantic evidence coverage')
     check_minimum(semantic, SEMANTIC_MIN)
     revalidation = pkg.find("sourcefile[@name='LabSigningRevalidation.java']")
-    need(revalidation is not None, 'Missing signing revalidation coverage')
+    if revalidation is None:
+        raise ValueError('Missing signing revalidation coverage')
     check_minimum(revalidation, REVALIDATION_MIN)
     for kind in TRUST_MIN:
         covered, missed = counter(trust_contract, kind)
         need(covered > 0 and covered + missed > 0, f'Shared trust contract {kind} not exercised')
     authority = contract_pkg.find("sourcefile[@name='ChatExecutionAuthorityReader.java']")
-    need(authority is not None, 'Missing Authority contract coverage')
+    if authority is None:
+        raise ValueError('Missing Authority contract coverage')
     for kind, (floor_covered, floor_total) in AUTHORITY_BASELINE.items():
         covered, missed = counter(authority, kind)
         total = covered + missed
@@ -294,7 +303,7 @@ def main() -> int:
             with Path(summary).open('a', encoding='utf-8') as stream:
                 stream.write(text)
         return 0
-    except (OSError, ValueError, KeyError, ET.ParseError) as exc:
+    except (OSError, ValueError, KeyError, ElementTree.ParseError) as exc:
         print(f'ATTESTATION REPORTS FAILED: {exc}', file=sys.stderr)
         return 1
 

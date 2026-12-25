@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import sys
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 PREFIX = "ru.safeai.gateway.ratelimit."
 REQUIRED = {
@@ -87,7 +87,7 @@ def verify(directory: Path) -> int:
     for short_name, required in REQUIRED.items():
         suite = PREFIX + short_name
         path = directory / f"TEST-{suite}.xml"
-        root = ET.parse(path).getroot()
+        root = ElementTree.parse(path).getroot()
         if root.tag != "testsuite" or root.get("name") != suite:
             raise ValueError(f"{path.name}: unexpected suite")
         for field in ("failures", "errors", "skipped"):
@@ -124,7 +124,7 @@ def main() -> int:
         return 0
     try:
         passed = verify(args.reports)
-    except (OSError, ValueError, ET.ParseError) as exc:
+    except (OSError, ValueError, ElementTree.ParseError) as exc:
         print(f"RATELIMIT LOCAL ACCEPTANCE BLOCKED: {exc}", file=sys.stderr)
         return 1
     print(f"RATELIMIT LOCAL ACCEPTANCE OK: {passed} tests, no failures/errors/skips/retries")

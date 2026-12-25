@@ -13,7 +13,8 @@ HERE = Path(__file__).resolve().parent
 
 def load(filename: str):
     spec = importlib.util.spec_from_file_location(filename.replace('.', '_'), HERE / filename)
-    assert spec and spec.loader
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {filename}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -33,7 +34,7 @@ class DashboardTests(unittest.TestCase):
 <counter type="BRANCH" covered="1" missed="1"/>
 </package></report>''', encoding='utf-8')
             baseline = root / 'baseline.json'
-            modules = {k: {'line': None, 'branch': None} for k in report.MODULES}
+            modules: dict[str, dict[str, float | None]] = {k: {'line': None, 'branch': None} for k in report.MODULES}
             modules['_total'] = {'line': 0.6, 'branch': 0.4}
             baseline.write_text(json.dumps({'_format': 1, 'modules': modules}), encoding='utf-8')
             reports = root / 'junit'; reports.mkdir()
@@ -60,6 +61,18 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(data['rows'][0]['name'], 'chat')
             self.assertEqual(data['overall']['line'], 0.8)
 
+    def test_invalid_vitest_counter_is_not_truncated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'coverage-summary.json'
+            for covered in (1.5, True, '1'):
+                with self.subTest(covered=covered):
+                    entry = {'lines': {'covered': covered, 'total': 4},
+                             'branches': {'covered': 1, 'total': 2}}
+                    path.write_text(json.dumps({'total': entry, '/repo/frontend/src/features/chat/App.tsx': entry}),
+                                    encoding='utf-8')
+                    with self.assertRaisesRegex(ValueError, 'Invalid Vitest lines counters'):
+                        report.frontend_stats(path)
+
     def test_frontend_knowledge_controller_moves_preserve_logical_coverage(self):
         files = (
             'useKnowledgeDeletionController.ts',
@@ -82,8 +95,12 @@ class DashboardTests(unittest.TestCase):
                 rows = {row['name']: row for row in report.frontend_stats(path)['rows']}
                 self.assertEqual(rows['knowledge']['line_count'], 70)
                 self.assertEqual(rows['knowledge']['branch_count'], 28)
-                self.assertAlmostEqual(rows['knowledge']['line'], 0.8)
-                self.assertAlmostEqual(rows['knowledge']['branch'], 0.5)
+                line = rows['knowledge']['line']
+                branch = rows['knowledge']['branch']
+                if line is None or branch is None:
+                    self.fail('Knowledge coverage measurements are missing')
+                self.assertAlmostEqual(line, 0.8)
+                self.assertAlmostEqual(branch, 0.5)
                 self.assertEqual(rows['chat']['line_count'], 12)
                 self.assertEqual(rows['chat']['branch_count'], 8)
 

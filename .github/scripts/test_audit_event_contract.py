@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("audit_contract", Path(__file__).with_name("check-audit-event-contract.py"))
+if spec is None or spec.loader is None:
+    raise ImportError("Cannot load regression test target")
 contract = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(contract)
 
@@ -15,9 +17,9 @@ class AuditContractTest(unittest.TestCase):
         self.repo = Path(self.temp.name)
         for p in (contract.JAVA, contract.FRONT, contract.MIGRATIONS / "V1__audit.sql"):
             (self.repo / p).parent.mkdir(parents=True, exist_ok=True)
-        self.java = self.repo / contract.JAVA
-        self.front = self.repo / contract.FRONT
-        self.sql = self.repo / contract.MIGRATIONS / "V1__audit.sql"
+        self.java: Path = self.repo / contract.JAVA
+        self.front: Path = self.repo / contract.FRONT
+        self.sql: Path = self.repo / contract.MIGRATIONS / "V1__audit.sql"
         self.java.write_text("public enum AuditEventType { EVENT_ONE, EVENT_TWO }", encoding="utf-8")
         self.front.write_text(
             "const AUDIT_EVENT_TYPES = ['EVENT_ONE','EVENT_TWO',] as const\n"

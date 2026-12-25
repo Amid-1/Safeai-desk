@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from typing import Any
 
 from lab_migrations import BOOTSTRAP, FILES, migration_sql, loopback_port
 
@@ -33,6 +34,7 @@ PEERS = ('lab-identity', 'lab-manifest', 'lab-decision', 'lab-permit')
 POLICY = 'safeai-permit-boundary-probe'
 CORE_KEY = 'lab-issuer-core'
 CORE_POLICY = 'safeai-issuer-core-probe'
+FULL_POLICY = 'safeai-full-revalidation-probe'
 PG_IMAGE = 'pgvector/pgvector:0.8.7-pg16-trixie@sha256:9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a'
 PG_DB = 'safeai_attestation_lab'
 PG_ROLE = 'safeai_permit_reserver'
@@ -87,13 +89,13 @@ POLICY_TEXT = '''path "transit/sign/lab-permit-boundary" {
 '''
 
 
-def require(ok, message):
+def require(ok: object, message: str) -> None:
     if not ok:
         raise RuntimeError(message)
 
 
-def unique_object(items):
-    out = {}
+def unique_object(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     for key, value in items:
         require(key not in out, 'Duplicate JSON field')
         out[key] = value
@@ -108,7 +110,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 
-def request(port, path, token=None, data=None, expected=200, method=None):
+def request(port: int, path: str, token: str | None = None, data: dict[str, Any] | None = None,
+            expected: int | tuple[int, ...] = 200, method: str | None = None) -> dict[str, Any]:
     require(isinstance(port, int) and 1 <= port <= 65535, 'Invalid lab port')
     require(path.startswith('/v1/') and not any(c in path for c in '?\\#%'), 'Invalid lab path')
     headers = {'Accept': 'application/json'}
@@ -126,21 +129,27 @@ def request(port, path, token=None, data=None, expected=200, method=None):
             require(response.status in statuses, 'Unexpected HTTP status: ' + str(response.status))
             raw = response.read(65537)
             require(len(raw) <= 65536, 'Response too large')
-            return json.loads(raw, object_pairs_hook=unique_object) if raw else {}
+            if not raw:
+                return {}
+            payload = json.loads(raw, object_pairs_hook=unique_object)
+            if not isinstance(payload, dict):
+                raise RuntimeError('Expected JSON object from disposable KMS')
+            return payload
     except urllib.error.HTTPError as error:
         if error.code in statuses:
             return {}
         raise RuntimeError('Unexpected HTTP status: ' + str(error.code) + ' at ' + path) from None
 
 
-def docker(*args, env=None, timeout=60, required=True):
+def docker(*args: str, env: dict[str, str] | None = None, timeout: int = 60,
+           required: bool = True) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(['docker', *args], env=env, capture_output=True, text=True, timeout=timeout)
     if required:
         require(result.returncode == 0, 'Docker operation failed: ' + args[0])
     return result
 
 
-def java_env():
+def java_env() -> dict[str, str]:
     return {k: os.environ[k] for k in ('PATH', 'JAVA_HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'SystemRoot') if k in os.environ}
 
 
@@ -225,7 +234,7 @@ def java(classes, args, marker, token=None):
     print(result.stdout, end='')
 
 
-def create_key(port, root, name):
+def create_key(port: int, root: str, name: str) -> str:
     request(port, '/v1/transit/keys/' + name, root,
             {'type': 'ed25519', 'exportable': False, 'allow_plaintext_backup': False, 'derived': False},
             expected=(200, 204))
@@ -240,8 +249,8 @@ def create_key(port, root, name):
     return pin
 
 
-def scoped_token(port, root, uses, policy=POLICY):
-    require(policy in (POLICY, CORE_POLICY), 'Unknown disposable policy')
+def scoped_token(port: int, root: str, uses: int, policy: str = POLICY) -> str:
+    require(policy in (POLICY, CORE_POLICY, FULL_POLICY), 'Unknown disposable policy')
     auth = request(port, '/v1/auth/token/create', root, {
         'policies': [policy], 'no_default_policy': True, 'ttl': '2m', 'explicit_max_ttl': '2m',
         'renewable': False, 'num_uses': uses, 'type': 'service',
@@ -308,7 +317,7 @@ def durable_java(classpath, mode, bao_port, pin, db_port, event, password, write
     return signing_report(mode, result.returncode, result.stdout, result.stderr)
 
 
-def durable_report(mode, code, stdout, stderr):
+def durable_report(mode: str, code: int, stdout: str, stderr: str) -> str | None:
     require(not stderr and code == HALTS.get(mode, 0), 'Durable issuer JVM failed: ' + mode)
     lines = stdout.splitlines()
     marker = ('DURABLE ISSUER JVM RACE: one winner; one SQLSTATE 23505; one KMS call' if mode == 'race'
@@ -320,30 +329,33 @@ def durable_report(mode, code, stdout, stderr):
         return None
     require(len(lines) == 1, 'Expected exactly one reservation fingerprint')
     match = re.fullmatch(r'DURABLE RESERVATION SHA256: ([0-9a-f]{64})', lines[0])
-    require(match is not None, 'Invalid reservation fingerprint')
+    if match is None:
+        raise RuntimeError('Invalid reservation fingerprint')
     return match[1]
 
 
-def expected_signing(mode):
+def expected_signing(mode: str) -> tuple[bool, str | None]:
     start = mode not in ('crash', 'ambiguous', 'replay')
     terminal = {'success': 'VERIFIED', 'race': 'VERIFIED', 'lost': 'UNKNOWN',
                 'denied': 'DENIED', 'finish-ambiguous': 'VERIFIED'}.get(mode)
     return start, terminal
 
 
-def signing_report(mode, code, stdout, stderr):
+def signing_report(mode: str, code: int, stdout: str, stderr: str
+                   ) -> tuple[str | None, str | None, tuple[str, str | None] | None]:
     lines = stdout.splitlines()
     start, terminal = expected_signing(mode)
     first = None
     last = None
     if start:
         match = re.fullmatch(r'SIGNING START SHA256: ([0-9a-f]{64})', lines.pop(0) if lines else '')
-        require(match is not None, 'Missing exact signing start fingerprint')
+        if match is None:
+            raise RuntimeError('Missing exact signing start fingerprint')
         first = match[1]
     if terminal:
         match = re.fullmatch(r'SIGNING TERMINAL: (VERIFIED|DENIED|UNKNOWN):([0-9a-f]{64}|-)', lines.pop(0) if lines else '')
-        require(match is not None and match[1] == terminal and (match[2] != '-') == (terminal == 'VERIFIED'),
-                'Missing or invalid signing terminal fingerprint')
+        if match is None or match[1] != terminal or (match[2] != '-') != (terminal == 'VERIFIED'):
+            raise RuntimeError('Missing or invalid signing terminal fingerprint')
         last = (match[1], None if match[2] == '-' else match[2])
     return durable_report(mode, code, '\n'.join(lines), stderr), first, last
 
@@ -357,9 +369,13 @@ def signing_delta(before, after, permit, mode, start_fingerprint, terminal):
         require(len(old) == len(before[key]) and len(actual) == len(after[key]) and
                 set(actual) == set(old) | ({permit} if expect else set()) and all(actual[k] == v for k, v in old.items()),
                 'Unexpected signing ledger delta: ' + key)
+    reservation = None
     if expect_start:
         row = starts[permit]
-        reservation = next(r for r in after['reservations'] if r['permit_id'] == permit)
+        reservations = [r for r in after['reservations'] if r['permit_id'] == permit]
+        if len(reservations) != 1:
+            raise RuntimeError('Expected exactly one reservation for signing start')
+        reservation = reservations[0]
         content = '\n'.join((permit, row['reservation_digest'], row['request_nonce'], row['request_digest']))
         require(row['reservation_digest'] == reservation['digest'] and row['request_nonce'] != permit
                 and any(r['ref'] == row['request_nonce'] and r['permit_id'] == permit for r in after['used_refs'])
@@ -370,6 +386,8 @@ def signing_delta(before, after, permit, mode, start_fingerprint, terminal):
     else:
         require(start_fingerprint is None, 'Unexpected start fingerprint')
     if expect_terminal:
+        if reservation is None or not expect_start:
+            raise RuntimeError('Terminal outcome requires a matched signing start and reservation')
         row = outcomes[permit]
         reason = {'VERIFIED': 'VERIFIED_TEST_ENVELOPE', 'DENIED': 'POST_SIGN_REJECTED', 'UNKNOWN': 'SIGNING_RESULT_UNKNOWN'}[expect_terminal]
         require(terminal == (row['outcome'], row['signature_digest']) and row['outcome'] == expect_terminal

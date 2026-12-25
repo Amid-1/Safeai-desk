@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location(
@@ -121,6 +122,32 @@ class GateTests(unittest.TestCase):
         self.path.write_text(json.dumps(data), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Invalid"):
             GATE.capture(self.path)
+
+    def test_group_ratio_with_zero_denominator_denied(self):
+        report = {"rows": [{"name": "usage", "line": 0.5, "line_count": 0,
+                            "branch": None, "branch_count": 0}]}
+        with patch.object(GATE, "load_report_module") as loader:
+            loader.return_value.frontend_stats.return_value = report
+            with self.assertRaisesRegex(ValueError, "Invalid line ratio"):
+                GATE.capture(self.path)
+
+    def test_invalid_group_numbers_denied(self):
+        for total, ratio in ((1.5, 0.5), (10, float("nan")), (10, 1.1), (10, True)):
+            with self.subTest(total=total, ratio=ratio):
+                report = {"rows": [{"name": "usage", "line": ratio, "line_count": total,
+                                    "branch": None, "branch_count": 0}]}
+                with patch.object(GATE, "load_report_module") as loader:
+                    loader.return_value.frontend_stats.return_value = report
+                    with self.assertRaisesRegex(ValueError, "Invalid line"):
+                        GATE.capture(self.path)
+
+    def test_missing_null_ratio_denied(self):
+        items = dict(self.items, empty=(0, 0, 0, 0))
+        self.write(items)
+        current = GATE.capture(self.path)
+        del current["modules"]["empty"]["line"]
+        with self.assertRaisesRegex(ValueError, "Missing baseline ratio"):
+            GATE.validate(current)
 
     def test_empty_group_stays_null(self):
         items = dict(self.items, empty=(0, 0, 0, 0))

@@ -7,9 +7,9 @@ import argparse
 import html
 import json
 import os
-import re
 from pathlib import Path
-from xml.etree import ElementTree as ET
+from typing import TypedDict
+from xml.etree import ElementTree
 
 MODULES = ("ai", "audit", "auth", "chat", "common", "erasure", "identity", "knowledge",
            "model", "organization", "ratelimit", "retention", "usage", "user")
@@ -30,6 +30,45 @@ KNOWLEDGE_CONTROLLER_PATHS = frozenset(
 )
 
 
+class CoverageMetrics(TypedDict):
+    line: float | None
+    branch: float | None
+
+
+class CoverageRowRequired(CoverageMetrics):
+    name: str
+    line_count: int
+    branch_count: int
+
+
+class CoverageRow(CoverageRowRequired, total=False):
+    baseline_line: float | None
+    baseline_branch: float | None
+
+
+class CoverageOverall(CoverageMetrics):
+    baseline_line: float | None
+    baseline_branch: float | None
+
+
+class JUnitCounts(TypedDict):
+    total: int
+    failed: int
+    skipped: int
+    integration: int
+
+
+class CoverageReportRequired(TypedDict):
+    title: str
+    rows: list[CoverageRow]
+    overall: CoverageOverall
+    footnote: str
+
+
+class CoverageReport(CoverageReportRequired, total=False):
+    tests: JUnitCounts
+
+
 def ratio(covered: int, missed: int) -> float | None:
     count = covered + missed
     if covered < 0 or missed < 0:
@@ -48,10 +87,10 @@ def pct(n: float | None) -> str:
     return f"{n:.1%}" if n is not None else "н/д"
 
 
-def backend_stats(xml_path: Path, baseline_path: Path, reports_dir: Path) -> dict:
+def backend_stats(xml_path: Path, baseline_path: Path, reports_dir: Path) -> CoverageReport:
     if not xml_path.is_file() or not baseline_path.is_file():
         raise ValueError("JaCoCo XML или baseline не найден. Требуется полный Maven verify")
-    root = ET.parse(xml_path).getroot()
+    root = ElementTree.parse(xml_path).getroot()
     stats: dict[str, dict[str, list[int]]] = {
         name: {k: [0, 0] for k in ("LINE", "BRANCH")} for name in MODULES}
     unknown: set[str] = set()
@@ -73,7 +112,7 @@ def backend_stats(xml_path: Path, baseline_path: Path, reports_dir: Path) -> dic
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     if baseline.get("_format") != 1 or not isinstance(baseline.get("modules"), dict):
         raise ValueError("Invalid JaCoCo baseline")
-    rows = []
+    rows: list[CoverageRow] = []
     for name in MODULES:
         b = baseline["modules"].get(name)
         if not isinstance(b, dict):
@@ -87,12 +126,12 @@ def backend_stats(xml_path: Path, baseline_path: Path, reports_dir: Path) -> dic
         raise ValueError("JaCoCo did not contain any backend packages")
     total_line = [sum(stats[m]["LINE"][i] for m in MODULES) for i in (0, 1)]
     total_branch = [sum(stats[m]["BRANCH"][i] for m in MODULES) for i in (0, 1)]
-    tests = {"total": 0, "failed": 0, "skipped": 0, "integration": 0}
+    tests: JUnitCounts = {"total": 0, "failed": 0, "skipped": 0, "integration": 0}
     reports = sorted(reports_dir.glob("TEST-*.xml"))
     if not reports:
         raise ValueError("No Surefire TEST-*.xml reports")
     for report in reports:
-        tree = ET.parse(report).getroot()
+        tree = ElementTree.parse(report).getroot()
         for case in tree.iter("testcase"):
             tests["total"] += 1
             if case.find("error") is not None or case.find("failure") is not None:
@@ -116,26 +155,29 @@ def backend_stats(xml_path: Path, baseline_path: Path, reports_dir: Path) -> dic
 
 def frontend_stats(
     summary_path: Path, baseline_path: Path | None = None
-) -> dict:
+) -> CoverageReport:
     if not summary_path.is_file():
         raise ValueError("Vitest coverage-summary.json отсутствует; npm run test:coverage не выполнен")
     data = json.loads(summary_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("total"), dict):
         raise ValueError("Неверный формат Vitest coverage-summary.json")
 
-    def metric(obj: dict, key: str) -> tuple[int, int]:
-        m = obj.get(key)
+    def metric(obj: dict, metric_name: str) -> tuple[int, int]:
+        m = obj.get(metric_name)
         if not isinstance(m, dict):
-            raise ValueError(f"Missing Vitest {key}")
-        covered, total = int(m["covered"]), int(m["total"])
-        if covered < 0 or total < covered:
-            raise ValueError(f"Invalid Vitest {key} counters")
-        return covered, total
+            raise ValueError(f"Missing Vitest {metric_name}")
+        metric_covered, metric_total = m.get("covered"), m.get("total")
+        if (type(metric_covered) is not int or type(metric_total) is not int
+                or metric_covered < 0 or metric_total < metric_covered):
+            raise ValueError(f"Invalid Vitest {metric_name} counters")
+        return metric_covered, metric_total
 
     grouped: dict[str, dict[str, list[int]]] = {}
     for filename, val in data.items():
         if filename == "total":
             continue
+        if not isinstance(val, dict):
+            raise ValueError("Invalid per-file Vitest coverage")
         path = filename.replace("\\", "/")
         if "/src/features/" in path:
             feature_path = path.split("/src/features/", 1)[1]
@@ -152,13 +194,13 @@ def frontend_stats(
             bucket[key][1] += total - covered
     if not grouped:
         raise ValueError("Vitest per-file coverage is unavailable")
-    rows = [{"name": name, "line": ratio(*c["lines"]),
+    rows: list[CoverageRow] = [{"name": name, "line": ratio(*c["lines"]),
              "branch": ratio(*c["branches"]),
              "line_count": sum(c["lines"]), "branch_count": sum(c["branches"])}
             for name, c in sorted(grouped.items())]
     total_line = metric(data["total"], "lines")
     total_branch = metric(data["total"], "branches")
-    baseline_total = {"line": None, "branch": None}
+    baseline_total: CoverageMetrics = {"line": None, "branch": None}
     if baseline_path is not None:
         baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
         modules = baseline.get("modules")
@@ -194,7 +236,7 @@ def frontend_stats(
     }
 
 
-def markdown(data: dict) -> str:
+def markdown(data: CoverageReport) -> str:
     overall = data["overall"]
     lines = [f"## 📊 {data['title']}", "",
              f"**Строки:** {pct(overall['line'])} · **Ветвления:** {pct(overall['branch'])}", ""]
@@ -224,7 +266,7 @@ def markdown(data: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def html_page(data: dict) -> str:
+def html_page(data: CoverageReport) -> str:
     def visual(n: float | None, cls: str) -> str:
         if n is None:
             return '<span class="muted">н/д</span>'
@@ -237,12 +279,14 @@ def html_page(data: dict) -> str:
     rows = []
     for r in data["rows"]:
         delta = ""
-        if r.get("baseline_line") is not None and r["line"] is not None:
-            value = (r["line"] - r["baseline_line"]) * 100
+        line, baseline_line = r["line"], r.get("baseline_line")
+        if line is not None and baseline_line is not None:
+            value = (line - baseline_line) * 100
             delta = f'{value:+.1f} п.п.'
         branch_delta = ""
-        if r.get("baseline_branch") is not None and r["branch"] is not None:
-            value = (r["branch"] - r["baseline_branch"]) * 100
+        branch, baseline_branch = r["branch"], r.get("baseline_branch")
+        if branch is not None and baseline_branch is not None:
+            value = (branch - baseline_branch) * 100
             branch_delta = f"{value:+.1f} п.п."
         rows.append("<tr><th scope=\"row\">" + html.escape(r["name"]) + "</th><td>" +
                     visual(r["line"], "blue") + "</td><td>" + visual(r["branch"], "purple") +

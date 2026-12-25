@@ -81,7 +81,7 @@ def assert_policy(repo: Path) -> None:
     policy_workflow = read('.github/workflows/ci-policy.yml')
     performance = read('.github/workflows/performance-ci.yml')
     for trigger in ('workflow_dispatch', 'schedule', 'workflow_call'):
-        must(re.search(r'(?m)^  ' + trigger + r':\s*$', performance),
+        must(re.search(r'(?m)^ {2}' + trigger + r':\s*$', performance) is not None,
              'Performance CI: отсутствует ' + trigger)
     for field in ('-Dsafeai.erasure.load-tests=true',
                   '-Dsafeai.usage.performance=true',
@@ -90,21 +90,24 @@ def assert_policy(repo: Path) -> None:
                   'check rules rules/safeai-usage.yml', 'test rules tests/usage.test.yml'):
         must(field in performance, 'Performance CI: отсутствует ' + field)
     must('continue-on-error:' not in performance, 'Performance CI: ошибки не блокируют релиз')
-    release_gate = re.search(r'(?ms)^  performance:\n(.*?)(?=^  \w[\w-]*:|\Z)', prod)
-    must(bool(release_gate), 'Production release: отсутствует performance gate')
+    release_gate = re.search(r'(?ms)^ {2}performance:\n(.*?)(?=^ {2}\w[\w-]*:|\Z)', prod)
+    if release_gate is None:
+        raise AssertionError('Production release: отсутствует performance gate')
     must('    needs: preflight\n' in release_gate[1]
          and '    uses: ./.github/workflows/performance-ci.yml\n' in release_gate[1]
          and 'continue-on-error:' not in release_gate[1],
          'Production release: изменён обязательный Performance CI')
-    assurance_gate = re.search(r'(?ms)^  provider-data-assurance:\n(.*?)(?=^  \w[\w-]*:|\Z)', prod)
-    must(bool(assurance_gate), 'Production release: отсутствует Provider Data Assurance')
+    assurance_gate = re.search(r'(?ms)^ {2}provider-data-assurance:\n(.*?)(?=^ {2}\w[\w-]*:|\Z)', prod)
+    if assurance_gate is None:
+        raise AssertionError('Production release: отсутствует Provider Data Assurance')
     must('    needs: preflight\n' in assurance_gate[1]
          and '    uses: ./.github/workflows/provider-data-assurance.yml\n' in assurance_gate[1]
          and 'continue-on-error:' not in assurance_gate[1],
          'Production release: изменён обязательный Provider Data Assurance')
-    publish = re.search(r'(?ms)^  publish:\n(.*?)(?=^  \w[\w-]*:|\Z)', prod)
-    must(bool(publish), 'Production release: отсутствует publish')
-    needs = re.findall(r'(?m)^    needs: \[([^\]\n]+)\][ \t]*$', publish[1])
+    publish = re.search(r'(?ms)^ {2}publish:\n(.*?)(?=^ {2}\w[\w-]*:|\Z)', prod)
+    if publish is None:
+        raise AssertionError('Production release: отсутствует publish')
+    needs = re.findall(r'(?m)^ {4}needs: \[([^]\n]+)][ \t]*$', publish[1])
     must(len(needs) == 1, 'Production release: неверный список publish.needs')
     dependencies = [item.strip() for item in needs[0].split(',')]
     must(len(dependencies) == len(set(dependencies))
@@ -112,8 +115,8 @@ def assert_policy(repo: Path) -> None:
          'Production release: неверные зависимости publish')
     must({'preflight', 'performance', 'provider-data-assurance'} <= set(dependencies),
          'Production release: publish не ждёт все обязательные шлюзы')
-    must(re.findall(r'(?m)^    if: (.*)$', publish[1]) == ["github.ref == 'refs/heads/main'"]
-         and not re.search(r'(?m)^    continue-on-error:', publish[1]),
+    must(re.findall(r'(?m)^ {4}if: (.*)$', publish[1]) == ["github.ref == 'refs/heads/main'"]
+         and not re.search(r'(?m)^ {4}continue-on-error:', publish[1]),
          'Production release: изменено обязательное условие publish')
     must('test_performance_reports.py' in policy_workflow,
          'CI policy: отсутствуют тесты Performance CI')

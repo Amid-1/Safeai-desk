@@ -14,7 +14,8 @@ HERE = Path(__file__).parent
 def load(name: str, filename: str):
     spec = importlib.util.spec_from_file_location(name, HERE / filename)
     module = importlib.util.module_from_spec(spec)
-    assert spec and spec.loader
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {filename}")
     spec.loader.exec_module(module)
     return module
 
@@ -106,11 +107,12 @@ class CoverageGuardTests(unittest.TestCase):
 
     def test_rejects_coverage_regression(self):
         current = coverage.coverage_report(self.xml)
-        baseline = {"_format": 1, "modules": {
+        modules: dict[str, dict[str, float | None]] = {
             name: {"line": value["line"], "branch": value["branch"]}
             for name, value in current.items()
-        }}
-        baseline["modules"]["knowledge"]["line"] = 0.75
+        }
+        modules["knowledge"]["line"] = 0.75
+        baseline = {"_format": 1, "modules": modules}
         self.assertTrue(coverage.enforce(current, baseline, 0.01))
 
     def test_accepts_unchanged_baseline(self):
@@ -120,6 +122,25 @@ class CoverageGuardTests(unittest.TestCase):
             for name, value in current.items()
         }}
         self.assertEqual(coverage.enforce(current, baseline, 0.01), [])
+
+
+class ModelMatrixTests(unittest.TestCase):
+    def test_matrix_requires_mapping_and_method_lists(self):
+        import json
+        from unittest.mock import patch
+        gate = load("safeai_model_matrix", "check-model-ai-security-acceptance.py")
+        cls = "ru.safeai.gateway.model.ExampleTest"
+        with tempfile.TemporaryDirectory() as directory:
+            matrix = Path(directory) / "matrix.json"
+            with patch.object(gate, "MATRIX", matrix):
+                for invalid in ([cls], {cls: None}, {cls: "method"}, {cls: [1]},
+                                {cls: [""]}, {cls: ["same", "same"]}, {"other.Test": []}):
+                    with self.subTest(invalid=invalid):
+                        matrix.write_text(json.dumps(invalid), encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, "invalid mandatory test matrix"):
+                            gate.read_matrix()
+                matrix.write_text(json.dumps({cls: []}), encoding="utf-8")
+                self.assertEqual(gate.read_matrix(), {cls: []})
 
 
 if __name__ == "__main__":

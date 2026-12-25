@@ -2,9 +2,8 @@
 # SafeAI-Desk/.github/scripts/check-maven-reports.py
 """Блокирующая сверка Surefire XML: нельзя тихо пропустить тесты или результаты."""
 import argparse
-import sys
 from pathlib import Path
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 BASELINE = {
     ("ru.safeai.gateway.usage.repository.UsagePhysicalExplainPerformanceIntegrationTest",
@@ -32,17 +31,22 @@ def main():
     parser.add_argument("mode", choices=["standard", "performance"])
     parser.add_argument("--reports", type=Path, default=Path("backend/target/surefire-reports"))
     args = parser.parse_args()
-    files = sorted(args.reports.glob("TEST-*.xml"))
+    reports_dir: Path = args.reports
+    files: list[Path] = sorted(reports_dir.glob("TEST-*.xml"))
     if not files:
         raise SystemExit("ОШИБКА: отсутствуют Surefire XML-отчёты")
-    cases = []
+    cases: list[tuple[tuple[str, str], ElementTree.Element | None,
+                      ElementTree.Element | None, ElementTree.Element | None]] = []
     for report in files:
         try:
-            root = ET.parse(report).getroot()
-        except ET.ParseError as error:
+            root = ElementTree.parse(report).getroot()
+        except ElementTree.ParseError as error:
             raise SystemExit(f"ОШИБКА: повреждён XML {report}: {error}") from error
         for c in root.iter("testcase"):
-            key = (c.attrib.get("classname"), c.attrib.get("name"))
+            classname, name = c.get("classname"), c.get("name")
+            if not classname or not name:
+                raise SystemExit(f"ОШИБКА: отсутствует идентификатор теста в {report}")
+            key = (classname, name)
             cases.append((key, c.find("skipped"), c.find("failure"), c.find("error")))
     if not cases:
         raise SystemExit("ОШИБКА: отчёты не содержат выполненных тестов")

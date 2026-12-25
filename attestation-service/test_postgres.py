@@ -84,6 +84,10 @@ def main() -> None:
     opts = parser.parse_args()
     if opts.jdbc_v3 and not opts.flyway:
         parser.error('--jdbc-v3 requires --flyway')
+    # Both JDBC suites use the same Maven output paths. Define them once,
+    # independent of the optional earlier suite's execution branch.
+    target = pathlib.Path(__file__).resolve().parent / 'target'
+    classpath = os.pathsep.join(str(p) for p in (target/'test-classes', target/'classes', target/'lib/*'))
     image = local_postgres_image_id(opts.image)
     container = 'safeai-idbind-it-' + uuid.uuid4().hex[:12]
     count = 0
@@ -449,14 +453,14 @@ def main() -> None:
             intent_bytes = (utf('SAFEAI_LAB_PREAUTH_INTENT_V1') + utf(hashlib.sha256(context_bytes).hexdigest())
                 + utf(ident(permit)) + utf(ident(1910)) + struct.pack('>q',1) + utf(ident(1911))
                 + struct.pack('>q',1) + utf('c'*64) + ts(created) + ts(expires) + ts(created+600))
-            return {'op':op,'permit':permit,'epoch':epoch,'created':created,'expires':expires,
-                    'context':context_bytes,'intent':intent_bytes,'digest':hashlib.sha256(intent_bytes).hexdigest(),
-                    'owner_binding':owner[0]}
+            return IntentFixture(op=op, permit=permit, epoch=epoch, created=created, expires=expires,
+                                 context=context_bytes, intent=intent_bytes,
+                                 digest=hashlib.sha256(intent_bytes).hexdigest(), owner_binding=owner[0])
 
         def register(f: IntentFixture, *, op: int | None = None, permit: int | None = None,
                      digest: str | None = None, context: bytes | None = None, intent: bytes | None = None,
                      epoch: int | None = None, expires: int | None = None) -> str:
-            x = f.copy()
+            x: IntentFixture = f.copy()
             if op is not None:
                 x['op'] = op
             if permit is not None:
@@ -482,7 +486,7 @@ def main() -> None:
 
         def consume_intent(f: IntentFixture, owner_event: int, approver_event: int, *,
                            permit: int | None = None, digest: str | None = None) -> str:
-            x = f.copy()
+            x: IntentFixture = f.copy()
             if permit is not None:
                 x['permit'] = permit
             if digest is not None:
@@ -497,7 +501,7 @@ def main() -> None:
             rewritten = f['intent'].replace(previous, replacement, 1)
             if rewritten == f['intent']:
                 raise AssertionError('fixture context digest was not changed')
-            updated = f.copy()
+            updated: IntentFixture = f.copy()
             updated['context'] = altered
             updated['intent'] = rewritten
             updated['digest'] = hashlib.sha256(rewritten).hexdigest()
@@ -597,13 +601,10 @@ def main() -> None:
         if opts.jdbc_v3:
             # Real pgJDBC and real registry. Only this disposable runner creates the
             # synthetic authority/manifest fixture. The privileged observer is test-only.
-            here = pathlib.Path(__file__).resolve().parent
-            target = here / 'target'
             driver = target / 'lib/postgresql-42.7.15.jar'
             harness = target / 'test-classes/ru/safeai/attestation/LabSourceEvidenceV3JdbcIT.class'
             if not driver.is_file() or not harness.is_file():
                 raise RuntimeError('Missing reviewed JDBC driver or V3 test classes')
-            classpath = os.pathsep.join(str(p) for p in (target/'test-classes', target/'classes', target/'lib/*'))
             passwords = {role: secrets.token_urlsafe(32) for role in (R, intent_role, stepup_role)}
             env = dict(os.environ, SAFEAI_V3_IT_URL=f'jdbc:postgresql://127.0.0.1:{loopback_port(container)}/{DB}',
                        SAFEAI_V3_IT_READER=passwords[R], SAFEAI_V3_IT_AUTHOR=passwords[intent_role],
@@ -786,7 +787,7 @@ def main() -> None:
         receipt_base = count
         def receipt_read(f: IntentFixture, oe: int, ae: int, *, op: int | None = None,
                          permit: int | None = None, digest: str | None = None) -> str:
-            x = f.copy()
+            x: IntentFixture = f.copy()
             if op is not None:
                 x['op'] = op
             if permit is not None:

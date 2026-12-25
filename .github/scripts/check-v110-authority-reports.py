@@ -2,7 +2,7 @@
 """Require the real V110 authority tests in Backend CI, with no skipped cases."""
 from pathlib import Path
 import sys
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 CLASS = 'ru.safeai.gateway.erasure.ChatExecutionAssessmentIT'
 CASES = frozenset({
@@ -24,16 +24,17 @@ def need(ok: bool, message: str) -> None:
 
 
 def verify(directory: Path) -> None:
-    root = ET.parse(directory / f'TEST-{CLASS}.xml').getroot()
+    root = ElementTree.parse(directory / f'TEST-{CLASS}.xml').getroot()
     need(root.tag == 'testsuite' and root.get('name') == CLASS, 'Invalid V110 suite')
     cases = root.findall('testcase')
     need(int(root.attrib['tests']) == len(cases), 'V110 test count mismatch')
     for field in ('failures', 'errors', 'skipped'):
         need(int(root.attrib[field]) == 0, f'V110 suite {field} not zero')
-    seen = set()
+    seen: set[str] = set()
     for case in cases:
         name = case.get('name')
-        need(case.get('classname') == CLASS and name not in seen, 'Invalid or duplicate V110 case')
+        if not name or case.get('classname') != CLASS or name in seen:
+            raise ValueError('Invalid or duplicate V110 case')
         need(not any(case.find(t) is not None for t in ('failure', 'error', 'skipped', 'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError')), f'Failed, skipped or flaky case: {name}')
         seen.add(name)
     need(CASES <= seen, f'Missing real V110 cases: {sorted(CASES - seen)}')
@@ -44,7 +45,7 @@ if __name__ == '__main__':
         if len(sys.argv) != 2:
             raise ValueError('Expected one Surefire report directory')
         verify(Path(sys.argv[1]))
-    except (OSError, ValueError, KeyError, ET.ParseError) as exc:
+    except (OSError, ValueError, KeyError, ElementTree.ParseError) as exc:
         print(f'V110 AUTHORITY REPORTS BLOCKED: {exc}', file=sys.stderr)
         raise SystemExit(1)
     print(f'V110 AUTHORITY BACKEND PASS: {len(CASES)} real PostgreSQL cases')

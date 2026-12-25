@@ -78,7 +78,8 @@ final class LabInventoryV111JdbcIT {
         }
     }
     public static void main(String[] args) throws Exception {
-        require(args.length==2 && List.of("normal", "crash", "recover", "hold").contains(args[1]),
+        require(args.length==2 && List.of("normal", "crash", "recover", "hold", "full-success",
+            "full-pre-sign-denied", "full-post-sign-denied").contains(args[1]),
             "Disposable fixture and phase required");
         String phase=args[1];
         Path fixture=Path.of(args[0]);
@@ -125,6 +126,9 @@ final class LabInventoryV111JdbcIT {
             case "normal" -> List.of(0,1,2,4,5,6,7,9);
             case "crash", "recover" -> List.of(8);
             case "hold" -> List.of(3);
+            case "full-success" -> List.of(10);
+            case "full-pre-sign-denied" -> List.of(11);
+            case "full-post-sign-denied" -> List.of(12);
             default -> throw new AssertionError("Unexpected phase");
         }) {
             String mode = switch (index) {
@@ -138,6 +142,7 @@ final class LabInventoryV111JdbcIT {
                 case 7 -> "trust-post-consumption-rotation";
                 case 8 -> "crash-recovery";
                 case 9 -> "concurrent-replay";
+                case 10,11,12 -> phase;
                 default -> throw new AssertionError("Unexpected fixture case");
             };
             // Reset only the disposable test files between independent operations.
@@ -147,11 +152,21 @@ final class LabInventoryV111JdbcIT {
             require(initial.revision() == number(trustConfig,"revision")
                 && initial.snapshotSha256().equals(trustConfig.getProperty("digest")), "Initial public pin mismatch");
             long base=50000+100L*index;
+            boolean full = index >= 10;
+            UUID manifestRef = full ? id(base+6) : uuid(p,"manifestRef");
+            String manifestDigest = p.getProperty("manifestDigest");
+            if (full) {
+                var actual = inventory.observe(uuid(p,"request"),org).orElseThrow();
+                require(actual.manifest(uuid(p,"manifestRef")).digest().equals(manifestDigest),
+                    "Original Backend inventory fixture changed");
+                // Fresh correlation ID; recompute the full manifest from real inventory.
+                manifestDigest = actual.manifest(manifestRef).digest();
+            }
             var b=new Binding(uuid(p,"request"),org,owner,uuid(p,"chat"),uuid(p,"reviewer"),approver,
                 number(p,"caseVersion"),number(p,"resourceVersion"),number(p,"reviewVersion"),number(p,"ownerTokenVersion"),
                 number(p,"reviewerTokenVersion"),number(p,"approverTokenVersion"),number(p,"orgVersion"),number(p,"policyVersion"),
                 number(p,"authorityEpoch"),number(p,"allHoldsEpoch"),p.getProperty("intakeDigest"),
-                mode.equals("wrong-manifest")?hash(base):p.getProperty("manifestDigest"),id(base+4),uuid(p,"manifestRef"),id(base+5));
+                mode.equals("wrong-manifest")?hash(base):manifestDigest,id(base+4),manifestRef,id(base+5));
             var state=new LabCandidateHandoff.State(b,pair,number(p,"holdRevision"),uuid(p,"grant"),number(p,"grantRevision"),
                 Instant.parse(p.getProperty("grantExpires")),initial.deploymentId(),initial.revision(),initial.snapshotSha256());
             var crashRecord=directory.resolve("crash-intent.txt");
@@ -259,7 +274,27 @@ final class LabInventoryV111JdbcIT {
             var result=LabSourceEvidenceV3.prepareTrusted(intent,oe,ae,registry,authority::observe,
                 trust,observed,jdbc,CLOCK);
             require(!phase.equals("crash"), "Crash injection did not reach committed receipt");
-            require(result.isPresent()==mode.equals("valid"),"Unexpected diagnostic result: "+mode);
+            require(result.isPresent()==(mode.equals("valid") || full),"Unexpected diagnostic result: "+mode);
+            if (full) {
+                var prepared = result.orElseThrow();
+                require(reads.get()==4, "Expected four real inventory observations");
+                var signed = LabCryptographicEvidenceV3.collect(prepared,trust,CLOCK,
+                    LabEvidenceSignerFixture.remote(directory,Purpose.IDENTITY),
+                    LabEvidenceSignerFixture.remote(directory,Purpose.MANIFEST),
+                    LabEvidenceSignerFixture.remote(directory,Purpose.INDEPENDENT_DECISION)).orElseThrow();
+                var semantic = LabTrustedSemanticEvidence.local(attestation,
+                    System.getenv("SAFEAI_V111_RECEIPT_PASSWORD").toCharArray(),backend,
+                    System.getenv("SAFEAI_V111_AUTHORITY_PASSWORD").toCharArray(),
+                    System.getenv("SAFEAI_V111_INVENTORY_PASSWORD").toCharArray(),
+                    uuid(trustConfig,"deployment"),trustConfig.getProperty("root"),
+                    trustConfig.getProperty("fingerprint"),snapshot,pin,CLOCK);
+                LabFullLiveSigningIT.run(mode,attestation,prepared,signed,semantic,CLOCK,()-> {
+                    Files.copy(snapshots.resolve("rotated.bin"),snapshot,StandardCopyOption.REPLACE_EXISTING);
+                    Files.copy(pins.resolve("rotated.txt"),pin,StandardCopyOption.REPLACE_EXISTING);
+                    require(trust.read().orElseThrow().pin().revision()==2,"Invalid authentic trust rotation");
+                });
+                continue;
+            }
             if (mode.equals("valid")) {
                 require(reads.get()==4,"Expected four real inventory observations");
                 require(result.orElseThrow().bytes().length>0,"Missing diagnostic bytes");

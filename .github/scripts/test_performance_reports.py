@@ -3,10 +3,12 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
+from xml.etree import ElementTree
 
 spec = importlib.util.spec_from_file_location(
     'performance_reports', Path(__file__).with_name('check-performance-reports.py'))
+if spec is None or spec.loader is None:
+    raise ImportError("Cannot load regression test target")
 reports = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reports)
 
@@ -16,14 +18,18 @@ class PerformanceReportsTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
-        for suite, methods in reports.REQUIRED.items():
-            root = ET.Element('testsuite', name=suite, tests=str(sum(methods.values())),
+        required: dict[str, dict[str, int]] = reports.REQUIRED
+        for suite, methods in required.items():
+            test_count = 0
+            for count in methods.values():
+                test_count += count
+            root = ElementTree.Element('testsuite', name=suite, tests=str(test_count),
                               failures='0', errors='0', skipped='0')
             for method, count in methods.items():
                 for i in range(1, count + 1):
                     name = f'{method}(int)[{i}]' if count > 1 else method
-                    ET.SubElement(root, 'testcase', name=name, classname=suite)
-            ET.ElementTree(root).write(self.path(suite), encoding='utf-8')
+                    ElementTree.SubElement(root, 'testcase', name=name, classname=suite)
+            ElementTree.ElementTree(root).write(self.path(suite), encoding='utf-8')
         self.suite = next(iter(reports.REQUIRED))
 
     def path(self, suite):
@@ -31,7 +37,7 @@ class PerformanceReportsTests(unittest.TestCase):
 
     def change(self, edit):
         path = self.path(self.suite)
-        tree = ET.parse(path)
+        tree = ElementTree.parse(path)
         edit(tree.getroot())
         tree.write(path, encoding='utf-8')
 
@@ -54,7 +60,7 @@ class PerformanceReportsTests(unittest.TestCase):
             reports.verify(self.directory)
 
     def test_hidden_skip(self):
-        self.change(lambda root: ET.SubElement(root.find('testcase'), 'skipped'))
+        self.change(lambda root: ElementTree.SubElement(root.find('testcase'), 'skipped'))
         with self.assertRaises(ValueError):
             reports.verify(self.directory)
 

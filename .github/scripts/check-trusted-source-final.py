@@ -109,7 +109,8 @@ def commands(scope: str, java_log: Path | None, psql_log: Path | None,
             ['.github/scripts/check-backend-coverage.py', '--check'],
         ])
     if scope in ('attestation', 'full'):
-        require(all(p is not None for p in (java_log, psql_log, maven_log)), 'All three Attestation logs are required')
+        if java_log is None or psql_log is None or maven_log is None:
+            raise ValueError('All three Attestation logs are required')
         result.extend([
             ['.github/scripts/check-attestation-reports.py', '--java-log', str(java_log.resolve()),
              '--psql-log', str(psql_log.resolve()), '--maven-log', str(maven_log.resolve())],
@@ -155,7 +156,8 @@ PERMIT_MARKERS = (
 
 
 def verify_permit_log(path: Path | None) -> None:
-    require(path is not None, 'OpenBao boundary acceptance log is required')
+    if path is None:
+        raise ValueError('OpenBao boundary acceptance log is required')
     require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 65536,
             'Missing or invalid OpenBao boundary acceptance log')
     lines = path.read_text(encoding='utf-8').splitlines()

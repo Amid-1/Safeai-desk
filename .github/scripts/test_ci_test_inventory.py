@@ -5,12 +5,14 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 HERE=Path(__file__).parent
 
 def load(name,filename):
     spec=importlib.util.spec_from_file_location(name,HERE/filename)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {filename}")
     module=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -32,10 +34,10 @@ class InventoryTests(unittest.TestCase):
         f=self.src/rel;f.parent.mkdir(parents=True,exist_ok=True)
         f.write_text(f'package ru.safeai.gateway.{pkg}; class {name} {{}}')
     def report(self,cls,skipped=False):
-        suite=ET.Element('testsuite')
-        case=ET.SubElement(suite,'testcase',classname=cls,name='testX')
-        if skipped:ET.SubElement(case,'skipped')
-        ET.ElementTree(suite).write(self.reports/'TEST-result.xml',encoding='utf-8')
+        suite=ElementTree.Element('testsuite')
+        case=ElementTree.SubElement(suite,'testcase',classname=cls,name='testX')
+        if skipped:ElementTree.SubElement(case,'skipped')
+        ElementTree.ElementTree(suite).write(self.reports/'TEST-result.xml',encoding='utf-8')
     def test_local_it_executed(self):
         self.report('ru.safeai.gateway.auth.integration.AuthPostgresConcurrencyIT')
         result=inventory.verify(self.root)

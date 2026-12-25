@@ -28,7 +28,8 @@ STANDARD = BASE + [
 ]
 
 class MavenReportGateTest(unittest.TestCase):
-    def call(self, mode, skipped, total):
+    @staticmethod
+    def call(mode: str, skipped: set[tuple[str, str]], total: int):
         with tempfile.TemporaryDirectory() as t:
             path = Path(t) / "TEST-case.xml"
             root = Element("testsuite")
@@ -44,6 +45,20 @@ class MavenReportGateTest(unittest.TestCase):
             ElementTree(root).write(path, encoding="unicode")
             return subprocess.run([sys.executable, str(CHECKER), mode, "--reports", t],
                                   capture_output=True, text=True)
+
+    def test_missing_test_identity_blocks(self):
+        for attrs in ({"classname": "test.Clazz"}, {"name": "without_class"},
+                      {"classname": "test.Clazz", "name": ""}):
+            with self.subTest(attrs=attrs), tempfile.TemporaryDirectory() as t:
+                root = Element("testsuite")
+                for clazz, name in BASE:
+                    SubElement(root, "testcase", classname=clazz, name=name)
+                SubElement(root, "testcase", **attrs)
+                ElementTree(root).write(Path(t) / "TEST-case.xml", encoding="unicode")
+                result = subprocess.run([sys.executable, str(CHECKER), "performance", "--reports", t],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("отсутствует идентификатор теста", result.stderr)
 
     def test_standard_exact_baseline(self):
         self.assertEqual(self.call("standard", set(STANDARD), 2000).returncode, 0)

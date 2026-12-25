@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import runpy
 import sys
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 CLASS = 'ru.safeai.gateway.common.db.ChatExecutionV106MigrationIT'
 MAIN_CASE = 'v111ProvisioningUpgradeAndInventoryIsolation'
@@ -69,11 +69,16 @@ MARKERS = (
     'V111 TWO DB SEMANTIC EVIDENCE PASS: exact signed commitments; independent V6 V110 V111 and pinned trust; tamper and wrong credential denied; unchanged ledgers; no PERMIT',
     'V111 TWO DB REVALIDATION PASS: four fresh checkpoints; lab diagnostic signature; unchanged ledgers; no PERMIT',
     'V111 TWO DB CRASH RECOVERY PASS: JVM halt 73 after commit; separate restart; SQLSTATE 23505; exact ledger unchanged',
+    'V111 TWO DB FULL LIVE CASE PASS: full-success; VERIFIED; 1 KMS calls; no PERMIT',
+    'V111 TWO DB FULL LIVE CASE PASS: full-pre-sign-denied; UNKNOWN; 0 KMS calls; no PERMIT',
+    'V111 TWO DB FULL LIVE CASE PASS: full-post-sign-denied; DENIED; 1 KMS calls; no PERMIT',
+    'V111 TWO DB FULL LIVE PASS: 3 exact receipts; 3 reservations; 33 refs; 3 starts; 1 verified; 1 unknown; 1 denied; 2 KMS calls; no PERMIT',
     'V111 TWO DB ACCEPTANCE PASS: 10 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT',
     'V111 RESTORE BACKEND PASS: old and latest dumps; exact history and evidence; source ACL; revoked grant and hold',
     'V111 RESTORE CORRUPTION PASS: truncated Backend archive rejected; no restored history',
     'V111 RESTORE PAIR PASS: latest pair matches external lab checkpoint; three stale combinations and missing evidence blocked',
     'V111 RESTORE ATTESTATION PASS: pre-consumption intent and events; latest receipt and consumption preserved; role isolation; no PERMIT',
+    'V111 RESTORE FULL LIVE JOURNAL PASS: old empty; latest exact reservations, refs, starts and outcomes; no PERMIT',
     'V111 RESTORE ATTESTATION CORRUPTION PASS: truncated archive rejected; no restored history',
     'V111 RESTORE ACL NORMALIZATION PASS: null and empty ACL; explicit grant option; rollback mutation',
     'V111 RESTORE ATTESTATION V7 HISTORY PASS: source, old and latest; exact reviewed versions V1-V7',
@@ -91,16 +96,17 @@ MARKER_OWNERS = {marker: name for name, markers in CASE_MARKERS.items() for mark
 
 
 def verify(directory: Path, *, complete: bool = False) -> None:
-    root = ET.parse(directory / f'TEST-{CLASS}.xml').getroot()
+    root = ElementTree.parse(directory / f'TEST-{CLASS}.xml').getroot()
     need(root.tag == 'testsuite' and root.get('name') == CLASS, 'Invalid V111 suite')
     cases = root.findall('testcase')
     need(int(root.attrib['tests']) == len(cases), 'V111 test count mismatch')
     for field in ('failures', 'errors', 'skipped'):
         need(int(root.attrib[field]) == 0, f'V111 suite {field} not zero')
-    seen = set()
+    seen: set[str] = set()
     for case in cases:
         name = case.get('name')
-        need(case.get('classname') == CLASS and name not in seen, 'Invalid or duplicate V111 case')
+        if not name or case.get('classname') != CLASS or name in seen:
+            raise ValueError('Invalid or duplicate V111 case')
         need(not any(case.find(t) is not None for t in ('failure', 'error', 'skipped', 'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError')), f'Failed, skipped or flaky case: {name}')
         outputs = case.findall('system-out')
         need(len(outputs) <= 1, f'Duplicate V111 system-out: {name}')
@@ -121,7 +127,8 @@ def verify(directory: Path, *, complete: bool = False) -> None:
                 checkpoints = [line for line in output if line.startswith('V111 RESTORE ATTESTATION CHECKPOINT:')]
                 need(len(checkpoints) == 1, 'Missing or duplicate restore checkpoint')
                 checkpoint = re.fullmatch(r'V111 RESTORE ATTESTATION CHECKPOINT: expected=([0-9a-f]{64}) old=([0-9a-f]{64}) latest=([0-9a-f]{64})', checkpoints[0])
-                need(checkpoint is not None, 'Malformed restore checkpoint')
+                if checkpoint is None:
+                    raise ValueError('Malformed restore checkpoint')
                 expected, old, latest = checkpoint.groups()
                 need(expected == latest and old != latest, 'Restore checkpoint mismatch')
         seen.add(name)
@@ -151,7 +158,7 @@ def verify_full(directory: Path) -> int:
     total = 0
     skips = []
     for report in sorted(directory.glob('TEST-*.xml')):
-        root = ET.parse(report).getroot()
+        root = ElementTree.parse(report).getroot()
         cases = root.findall('testcase')
         need(root.tag == 'testsuite' and int(root.attrib['tests']) == len(cases),
              f'Full Backend suite count mismatch: {report.name}')
@@ -178,13 +185,13 @@ if __name__ == '__main__':
     try:
         if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != '--full'):
             raise ValueError('Expected one Surefire report directory and optional --full')
-        directory = Path(sys.argv[1])
+        reports_dir = Path(sys.argv[1])
         if len(sys.argv) == 3:
-            total = verify_full(directory)
-            print(f'V111 FULL BACKEND REPORTS PASS: {total} tests; six reviewed skips; V110 and V111 complete')
+            passed = verify_full(reports_dir)
+            print(f'V111 FULL BACKEND REPORTS PASS: {passed} tests; six reviewed skips; V110 and V111 complete')
         else:
-            verify(directory)
-    except (OSError, ValueError, KeyError, ET.ParseError) as exc:
+            verify(reports_dir)
+    except (OSError, ValueError, KeyError, ElementTree.ParseError) as exc:
         print(f'V111 INVENTORY REPORTS BLOCKED: {exc}', file=sys.stderr)
         raise SystemExit(1)
     print(f'V111 INVENTORY BACKEND PASS: {len(CASES)} real PostgreSQL cases')

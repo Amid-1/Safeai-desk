@@ -4,9 +4,9 @@
 from collections import Counter
 from pathlib import Path
 import sys
-import xml.etree.ElementTree as ET
+from xml.etree import ElementTree
 
-REQUIRED = {
+REQUIRED: dict[str, dict[str, int]] = {
     'ru.safeai.gateway.chat.integration.ChatErasureBatchBoundaryV86IntegrationTest': {
         'smallBoundariesFullyErase': 5,
         'exactlyTenThousandCompletesWithoutOffByOne': 1,
@@ -29,7 +29,7 @@ def verify(directory: Path) -> int:
     total = 0
     for suite, needed in REQUIRED.items():
         path = directory / f'TEST-{suite}.xml'
-        root = ET.parse(path).getroot()
+        root = ElementTree.parse(path).getroot()
         if root.tag != 'testsuite' or root.get('name') != suite:
             raise ValueError(f'{path.name}: unexpected suite')
         for field in ('failures', 'errors', 'skipped'):
@@ -61,7 +61,7 @@ if __name__ == '__main__':
     try:
         if len(sys.argv) != 2:
             raise ValueError('Usage: check-performance-reports.py SUREFIRE_DIRECTORY')
-        total = verify(Path(sys.argv[1]))
-    except (OSError, ValueError, ET.ParseError) as exc:
+        passed = verify(Path(sys.argv[1]))
+    except (OSError, ValueError, ElementTree.ParseError) as exc:
         raise SystemExit(f'PERFORMANCE GATE BLOCKED: {exc}') from exc
-    print(f'PERFORMANCE GATE OK: {total} tests, no failures, errors or skips')
+    print(f'PERFORMANCE GATE OK: {passed} tests, no failures, errors or skips')

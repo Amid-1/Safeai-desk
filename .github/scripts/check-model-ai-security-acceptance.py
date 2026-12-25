@@ -5,23 +5,29 @@ import argparse
 import json
 from pathlib import Path
 import sys
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 
 MATRIX = Path(__file__).with_name("model-ai-security-acceptance.json")
 
 
-def read_matrix():
+def read_matrix() -> dict[str, list[str]]:
     result = json.loads(MATRIX.read_text(encoding="utf-8"))
-    if not result or any(not cls.startswith("ru.safeai.gateway.") for cls in result):
+    if not isinstance(result, dict) or not result:
         raise ValueError("invalid mandatory test matrix")
+    for cls, methods in result.items():
+        if (not isinstance(cls, str) or not cls.startswith("ru.safeai.gateway.")
+                or not isinstance(methods, list)
+                or any(not isinstance(method, str) or not method for method in methods)
+                or len(methods) != len(set(methods))):
+            raise ValueError("invalid mandatory test matrix")
     return result
 
 
-def validate_report(path, cls, required):
+def validate_report(path: Path, cls: str, required: list[str]) -> int:
     if not path.is_file() or path.is_symlink():
         raise ValueError(f"missing regular report: {cls}")
-    root = ET.parse(path).getroot()
+    root = ElementTree.parse(path).getroot()
     cases = root.findall("testcase")
     if (root.tag != "testsuite" or root.get("name") != cls or not cases
             or int(root.get("tests", "-1")) != len(cases)
@@ -42,7 +48,7 @@ def validate_report(path, cls, required):
     return len(cases)
 
 
-def check(backend, matrix):
+def check(backend: Path, matrix: dict[str, list[str]]) -> None:
     reports = backend / "target/surefire-reports"
     if not reports.is_dir() or reports.is_symlink():
         raise ValueError("missing regular Surefire report directory")
@@ -71,6 +77,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, ET.ParseError) as exc:
+    except (OSError, ValueError, ElementTree.ParseError) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         sys.exit(1)

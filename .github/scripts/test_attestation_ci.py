@@ -8,11 +8,13 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree
 
 
 def load(name, filename):
     spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {filename}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -32,61 +34,61 @@ class ReportTests(unittest.TestCase):
         self.surefire = self.root / 'TEST-suite.xml'
         self.sources = self.root / 'sources'
         self.sources.mkdir()
-        self.junit = ET.Element('testsuite', tests=str(len(reports.JAVA)), failures='0', errors='0', skipped='0')
+        self.junit = ElementTree.Element('testsuite', tests=str(len(reports.JAVA)), failures='0', errors='0', skipped='0')
         for name, (message, _) in reports.JAVA.items():
-            case = ET.SubElement(self.junit, 'testcase', name=name, classname=reports.CLASS)
-            ET.SubElement(case, 'system-out').text = message + ('\n' + reports.AUTHORITY_MARKER if name == 'sourceEvidenceV3' else '')
-        self.jacoco = ET.Element('report')
-        self.pkg = ET.SubElement(self.jacoco, 'package', name=reports.PACKAGE)
-        contract = ET.SubElement(self.jacoco, 'package', name=reports.CONTRACTS)
+            case = ElementTree.SubElement(self.junit, 'testcase', name=name, classname=reports.CLASS)
+            ElementTree.SubElement(case, 'system-out').text = message + ('\n' + reports.AUTHORITY_MARKER if name == 'sourceEvidenceV3' else '')
+        self.jacoco = ElementTree.Element('report')
+        self.pkg = ElementTree.SubElement(self.jacoco, 'package', name=reports.PACKAGE)
+        contract = ElementTree.SubElement(self.jacoco, 'package', name=reports.CONTRACTS)
         for name in reports.CONTRACT_SOURCES:
-            src = ET.SubElement(contract, 'sourcefile', name=name)
+            src = ElementTree.SubElement(contract, 'sourcefile', name=name)
             if name == 'ChatExecutionAuthorityReader.java':
                 for kind, (covered, total) in reports.AUTHORITY_BASELINE.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(covered), missed=str(total-covered))
             elif name == 'ChatExecutionTrustStore.java':
                 for kind in reports.TRUST_MIN:
-                    ET.SubElement(src, 'counter', type=kind, covered='60', missed='40')
+                    ElementTree.SubElement(src, 'counter', type=kind, covered='60', missed='40')
             elif name == 'ChatExecutionFrozenManifest.java':
                 for kind, percent in reports.MANIFEST_MIN.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
-        limits = ET.SubElement(self.jacoco, 'package', name=reports.LIMITS_PACKAGE)
-        ET.SubElement(limits, 'sourcefile', name='ChatErasureLimits.java')
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+        limits = ElementTree.SubElement(self.jacoco, 'package', name=reports.LIMITS_PACKAGE)
+        ElementTree.SubElement(limits, 'sourcefile', name='ChatErasureLimits.java')
         for i in range(25):
             name = {16:'LabSourceEvidenceV3.java', 17:'JdbcInventorySource.java', 18:'IndependentTrustReader.java', 19:'LabCryptographicEvidenceV3.java', 20:'LabSourceAdmissionContract.java', 21:'JdbcCommittedReceiptReader.java', 22:'LabIndependentAdmission.java', 23:'LabTrustedSemanticEvidence.java', 24:'LabSigningRevalidation.java'}.get(i, f'Class{i}.java')
             (self.sources / name).write_text('// fixture')
-            src = ET.SubElement(self.pkg, 'sourcefile', name=name)
+            src = ElementTree.SubElement(self.pkg, 'sourcefile', name=name)
             if i == 0:
                 for kind, (covered, total) in reports.BASELINE.items():
                     percent = reports.INVENTORY_MIN[kind]
-                    ET.SubElement(src, 'counter', type=kind, covered=str(covered-percent), missed=str(total-covered-(100-percent)))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(covered-percent), missed=str(total-covered-(100-percent)))
             if i == 17:
                 for kind, percent in reports.INVENTORY_MIN.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
             if i == 18:
                 for kind, percent in reports.TRUST_MIN.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
             if i == 19:
                 for kind, percent in reports.CRYPTO_MIN.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
             if i == 20:
                 for kind, percent in reports.ADMISSION_MIN.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
             if i == 21:
                 for kind, percent in reports.RECEIPT_MIN.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
             if i == 22:
                 for kind, percent in reports.INDEPENDENT_ADMISSION_MIN.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
             if i == 23:
                 for kind, percent in reports.SEMANTIC_MIN.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
             if i == 24:
                 for kind, percent in reports.REVALIDATION_MIN.items():
-                    ET.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
+                    ElementTree.SubElement(src, 'counter', type=kind, covered=str(percent), missed=str(100-percent))
         for kind, (covered, total) in reports.BASELINE.items():
             percent = reports.TRUST_MIN[kind] + reports.CRYPTO_MIN[kind] + reports.ADMISSION_MIN[kind] + reports.RECEIPT_MIN[kind] + reports.INDEPENDENT_ADMISSION_MIN[kind] + reports.SEMANTIC_MIN[kind] + reports.REVALIDATION_MIN[kind]
-            ET.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+700-percent))
+            ElementTree.SubElement(self.pkg, 'counter', type=kind, covered=str(covered+percent), missed=str(total-covered+700-percent))
         self.java = '\n'.join(m for m, _ in reports.JAVA.values()) + '\n' + reports.AUTHORITY_MARKER
         sql = '\n'.join(f'{name}: {count} checks; disposable DB only' for name, count in reports.SQL.items())
         self.psql = sql + '\nATTESTATION MIGRATION PASS: 15 checks; transactional psql, no network'
@@ -96,11 +98,11 @@ class ReportTests(unittest.TestCase):
             'ATTESTATION PACKAGE PASS: contract bytes, runtime boundary, help and fail-closed CLI\n[INFO] BUILD SUCCESS'
 
     def junit_check(self):
-        ET.ElementTree(self.junit).write(self.surefire)
+        ElementTree.ElementTree(self.junit).write(self.surefire)
         reports.check_junit(self.root)
 
     def cov_check(self):
-        ET.ElementTree(self.jacoco).write(self.xml)
+        ElementTree.ElementTree(self.jacoco).write(self.xml)
         return reports.coverage(self.xml, self.sources)
 
     def test_valid_reports(self):
@@ -110,7 +112,7 @@ class ReportTests(unittest.TestCase):
         reports.check_logs(self.java, self.psql, self.maven)
 
     def test_duplicate_attestation_system_out_denied(self):
-        ET.SubElement(self.junit.find('testcase'), 'system-out').text = 'extra'
+        ElementTree.SubElement(self.junit.find('testcase'), 'system-out').text = 'extra'
         with self.assertRaises(ValueError):
             self.junit_check()
 
@@ -125,12 +127,12 @@ class ReportTests(unittest.TestCase):
             reports.check_junit(self.root)
 
     def test_skipped_case(self):
-        ET.SubElement(self.junit.find('testcase'), 'skipped')
+        ElementTree.SubElement(self.junit.find('testcase'), 'skipped')
         with self.assertRaises(ValueError):
             self.junit_check()
 
     def test_flaky_case(self):
-        ET.SubElement(self.junit.find('testcase'), 'flakyFailure')
+        ElementTree.SubElement(self.junit.find('testcase'), 'flakyFailure')
         with self.assertRaises(ValueError):
             self.junit_check()
 
@@ -607,16 +609,29 @@ class V110AuthorityReportTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.xml = self.root / f'TEST-{self.gate.CLASS}.xml'
-        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests=str(len(self.gate.CASES)), failures='0', errors='0', skipped='0')
-        for name in sorted(self.gate.CASES):
-            ET.SubElement(self.suite,'testcase',name=name,classname=self.gate.CLASS)
+        self.suite = ElementTree.Element('testsuite', name=self.gate.CLASS, tests=str(len(self.gate.CASES)), failures='0', errors='0', skipped='0')
+        names: frozenset[str] = self.gate.CASES
+        for name in sorted(names):
+            ElementTree.SubElement(self.suite,'testcase',name=name,classname=self.gate.CLASS)
 
     def verify(self):
-        ET.ElementTree(self.suite).write(self.xml)
+        ElementTree.ElementTree(self.suite).write(self.xml)
         self.gate.verify(self.root)
 
     def test_real_suite_accepted(self):
         self.verify()
+
+    def test_unnamed_extra_case_denied(self):
+        for attrs in ({}, {'name': ''}):
+            with self.subTest(attrs=attrs):
+                extra = ElementTree.SubElement(self.suite, 'testcase', classname=self.gate.CLASS, **attrs)
+                self.suite.set('tests', str(len(self.suite)))
+                try:
+                    with self.assertRaisesRegex(ValueError, 'Invalid or duplicate V110 case'):
+                        self.verify()
+                finally:
+                    self.suite.remove(extra)
+                    self.suite.set('tests', str(len(self.suite)))
 
     def test_missing_real_case_denied(self):
         self.suite.remove(self.suite.find('testcase'))
@@ -625,7 +640,7 @@ class V110AuthorityReportTests(unittest.TestCase):
             self.verify()
 
     def test_skipped_real_case_denied(self):
-        ET.SubElement(self.suite.find('testcase'),'skipped')
+        ElementTree.SubElement(self.suite.find('testcase'),'skipped')
         with self.assertRaises(ValueError):
             self.verify()
 
@@ -636,7 +651,7 @@ class V110AuthorityReportTests(unittest.TestCase):
             self.verify()
 
     def test_flaky_real_case_denied(self):
-        ET.SubElement(self.suite.find('testcase'),'flakyFailure')
+        ElementTree.SubElement(self.suite.find('testcase'),'flakyFailure')
         with self.assertRaises(ValueError):
             self.verify()
 
@@ -648,31 +663,43 @@ class V111InventoryReportTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.xml = self.root / f'TEST-{self.gate.CLASS}.xml'
-        self.suite = ET.Element('testsuite', name=self.gate.CLASS, tests='5', failures='0', errors='0', skipped='0')
-        self.case = ET.SubElement(self.suite,'testcase',name=self.gate.MAIN_CASE,classname=self.gate.CLASS)
-        self.output = ET.SubElement(self.case,'system-out')
+        self.suite = ElementTree.Element('testsuite', name=self.gate.CLASS, tests='5', failures='0', errors='0', skipped='0')
+        self.case = ElementTree.SubElement(self.suite,'testcase',name=self.gate.MAIN_CASE,classname=self.gate.CLASS)
+        self.output = ElementTree.SubElement(self.case,'system-out')
         self.checkpoint = 'V111 RESTORE ATTESTATION CHECKPOINT: expected=' + 'a'*64 + ' old=' + 'b'*64 + ' latest=' + 'a'*64
         self.output.text = '\n'.join((*self.gate.MARKERS, self.checkpoint))
-        self.boundary = ET.SubElement(self.suite, 'testcase', name=self.gate.BOUNDARY_CASE, classname=self.gate.CLASS)
-        self.boundary_output = ET.SubElement(self.boundary, 'system-out')
+        self.boundary = ElementTree.SubElement(self.suite, 'testcase', name=self.gate.BOUNDARY_CASE, classname=self.gate.CLASS)
+        self.boundary_output = ElementTree.SubElement(self.boundary, 'system-out')
         self.boundary_output.text = self.gate.BOUNDARY_MARKER
-        self.retrieval = ET.SubElement(self.suite, 'testcase', name=self.gate.RETRIEVAL_CASE, classname=self.gate.CLASS)
-        self.retrieval_output = ET.SubElement(self.retrieval, 'system-out')
+        self.retrieval = ElementTree.SubElement(self.suite, 'testcase', name=self.gate.RETRIEVAL_CASE, classname=self.gate.CLASS)
+        self.retrieval_output = ElementTree.SubElement(self.retrieval, 'system-out')
         self.retrieval_output.text = self.gate.RETRIEVAL_MARKER + '\n' + self.gate.RETRIEVAL_PERFORMANCE_MARKER
-        self.concurrency = ET.SubElement(self.suite, 'testcase', name=self.gate.CONCURRENCY_CASE, classname=self.gate.CLASS)
-        self.concurrency_output = ET.SubElement(self.concurrency, 'system-out')
+        self.concurrency = ElementTree.SubElement(self.suite, 'testcase', name=self.gate.CONCURRENCY_CASE, classname=self.gate.CLASS)
+        self.concurrency_output = ElementTree.SubElement(self.concurrency, 'system-out')
         self.concurrency_output.text = '\n'.join(self.gate.CONCURRENCY_MARKERS)
-        self.performance = ET.SubElement(self.suite, 'testcase', name=self.gate.PERFORMANCE_CASE, classname=self.gate.CLASS)
-        self.performance_output = ET.SubElement(self.performance, 'system-out')
+        self.performance = ElementTree.SubElement(self.suite, 'testcase', name=self.gate.PERFORMANCE_CASE, classname=self.gate.CLASS)
+        self.performance_output = ElementTree.SubElement(self.performance, 'system-out')
         self.metrics = 'V111 COMBINED LOAD METRICS: samples=12; valid_max_ms=123; wrong_request_max_ms=2; wrong_org_max_ms=3'
         self.performance_output.text = '\n'.join((*self.gate.PERFORMANCE_MARKERS, self.metrics))
 
     def verify(self):
-        ET.ElementTree(self.suite).write(self.xml)
+        ElementTree.ElementTree(self.suite).write(self.xml)
         self.gate.verify(self.root)
 
     def test_complete_suite(self):
         self.verify()
+
+    def test_unnamed_extra_case_denied(self):
+        for attrs in ({}, {'name': ''}):
+            with self.subTest(attrs=attrs):
+                extra = ElementTree.SubElement(self.suite, 'testcase', classname=self.gate.CLASS, **attrs)
+                self.suite.set('tests', str(len(self.suite)))
+                try:
+                    with self.assertRaisesRegex(ValueError, 'Invalid or duplicate V111 case'):
+                        self.verify()
+                finally:
+                    self.suite.remove(extra)
+                    self.suite.set('tests', str(len(self.suite)))
 
     def test_pre_v7_restore_report_denied(self):
         marker = 'V111 RESTORE ATTESTATION V7 HISTORY PASS: source, old and latest; exact reviewed versions V1-V7'
@@ -762,7 +789,7 @@ class V111InventoryReportTests(unittest.TestCase):
             self.verify()
 
     def test_concurrency_skipped_even_with_markers(self):
-        ET.SubElement(self.concurrency, 'skipped')
+        ElementTree.SubElement(self.concurrency, 'skipped')
         with self.assertRaisesRegex(ValueError, 'Failed, skipped or flaky case'):
             self.verify()
 
@@ -825,6 +852,23 @@ class V111InventoryReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.verify()
 
+    def test_full_live_journal_required_once(self):
+        markers = [m for m in self.gate.MARKERS if m.startswith(
+            ('V111 TWO DB FULL LIVE ', 'V111 RESTORE FULL LIVE JOURNAL PASS:'))]
+        self.assertEqual(len(markers), 5)
+        baseline = self.output.text
+        for marker in markers:
+            for replacement in ('', marker + '\n' + marker, marker + ' forged'):
+                with self.subTest(marker=marker, replacement=replacement):
+                    self.output.text = baseline.replace(marker, replacement)
+                    with self.assertRaises(ValueError):
+                        self.verify()
+
+    def test_full_live_kms_counts_cannot_be_forged(self):
+        self.output.text = self.output.text.replace('UNKNOWN; 0 KMS calls', 'UNKNOWN; 1 KMS calls')
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_old_eight_case_report_denied(self):
         self.output.text = self.output.text.replace('10 cases; signed Trust','8 cases; signed Trust')
         with self.assertRaises(ValueError):
@@ -850,7 +894,7 @@ class V111InventoryReportTests(unittest.TestCase):
 
     def test_every_restore_marker_is_mandatory(self):
         markers = [m for m in self.gate.MARKERS if m.startswith('V111 RESTORE ')]
-        self.assertEqual(7, len(markers))
+        self.assertEqual(8, len(markers))
         for marker in markers:
             with self.subTest(marker=marker):
                 self.output.text = '\n'.join(m for m in self.gate.MARKERS if m != marker)
@@ -925,14 +969,14 @@ class V111InventoryReportTests(unittest.TestCase):
             self.verify()
 
     def test_combined_case_skipped_even_with_markers(self):
-        ET.SubElement(self.performance, 'skipped')
+        ElementTree.SubElement(self.performance, 'skipped')
         with self.assertRaisesRegex(ValueError, 'Failed, skipped or flaky case'):
             self.verify()
 
     def test_failed_or_skipped_case(self):
         for tag in ('failure','error','skipped','flakyFailure','rerunError'):
             with self.subTest(tag=tag):
-                child=ET.SubElement(self.case,tag)
+                child=ElementTree.SubElement(self.case,tag)
                 with self.assertRaises(ValueError):
                     self.verify()
                 self.case.remove(child)
@@ -944,7 +988,7 @@ class V111InventoryReportTests(unittest.TestCase):
             self.verify()
 
     def test_duplicate_system_out(self):
-        ET.SubElement(self.case, 'system-out').text = 'extra output'
+        ElementTree.SubElement(self.case, 'system-out').text = 'extra output'
         with self.assertRaisesRegex(ValueError, 'Duplicate V111 system-out'):
             self.verify()
 
@@ -954,27 +998,30 @@ class V111InventoryReportTests(unittest.TestCase):
             self.gate.verify_full(self.root)
 
     def prepare_full(self):
-        for name in sorted(self.gate.LEGACY_CASES):
-            ET.SubElement(self.suite, 'testcase', name=name, classname=self.gate.CLASS)
+        legacy_names: frozenset[str] = self.gate.LEGACY_CASES
+        for name in sorted(legacy_names):
+            ElementTree.SubElement(self.suite, 'testcase', name=name, classname=self.gate.CLASS)
         self.suite.set('tests', str(len(self.suite.findall('testcase'))))
         self.verify()
         authority = load('authority_full_fixture', 'check-v110-authority-reports.py')
-        suite = ET.Element('testsuite', name=authority.CLASS, tests=str(len(authority.CASES)),
+        suite = ElementTree.Element('testsuite', name=authority.CLASS, tests=str(len(authority.CASES)),
                            failures='0', errors='0', skipped='0')
-        for name in sorted(authority.CASES):
-            ET.SubElement(suite, 'testcase', name=name, classname=authority.CLASS)
+        authority_names: frozenset[str] = authority.CASES
+        for name in sorted(authority_names):
+            ElementTree.SubElement(suite, 'testcase', name=name, classname=authority.CLASS)
         self.authority_xml = self.root / f'TEST-{authority.CLASS}.xml'
-        ET.ElementTree(suite).write(self.authority_xml)
+        ElementTree.ElementTree(suite).write(self.authority_xml)
         standard = load('standard_full_fixture', 'check-maven-reports.py')
         remaining = self.gate.MIN_FULL_TESTS - len(self.suite.findall('testcase')) - len(authority.CASES)
-        self.other = ET.Element('testsuite', name='SyntheticFixture', tests=str(remaining),
+        self.other = ElementTree.Element('testsuite', name='SyntheticFixture', tests=str(remaining),
                                 failures='0', errors='0', skipped=str(len(standard.STANDARD_SKIPS)))
-        for cls, name in sorted(standard.STANDARD_SKIPS):
-            ET.SubElement(ET.SubElement(self.other, 'testcase', name=name, classname=cls), 'skipped')
+        standard_skips: set[tuple[str, str]] = standard.STANDARD_SKIPS
+        for cls, name in sorted(standard_skips):
+            ElementTree.SubElement(ElementTree.SubElement(self.other, 'testcase', name=name, classname=cls), 'skipped')
         for i in range(remaining - len(standard.STANDARD_SKIPS)):
-            ET.SubElement(self.other, 'testcase', name=f'fixture{i}', classname='SyntheticFixture')
+            ElementTree.SubElement(self.other, 'testcase', name=f'fixture{i}', classname='SyntheticFixture')
         self.other_xml = self.root / 'TEST-SyntheticFixture.xml'
-        ET.ElementTree(self.other).write(self.other_xml)
+        ElementTree.ElementTree(self.other).write(self.other_xml)
 
     def test_full_complete_fixture(self):
         self.prepare_full()
@@ -990,21 +1037,21 @@ class V111InventoryReportTests(unittest.TestCase):
         self.prepare_full()
         self.other.remove(self.other[-1])
         self.other.set('tests', str(len(self.other)))
-        ET.ElementTree(self.other).write(self.other_xml)
+        ElementTree.ElementTree(self.other).write(self.other_xml)
         with self.assertRaisesRegex(ValueError, 'below'):
             self.gate.verify_full(self.root)
 
     def test_full_rejects_wrong_skips(self):
         self.prepare_full()
         self.other[0].set('name', 'wrongSkip')
-        ET.ElementTree(self.other).write(self.other_xml)
+        ElementTree.ElementTree(self.other).write(self.other_xml)
         with self.assertRaisesRegex(ValueError, 'skip inventory mismatch'):
             self.gate.verify_full(self.root)
 
     def test_full_rejects_flaky_outside_v111(self):
         self.prepare_full()
-        ET.SubElement(self.other[-1], 'flakyFailure')
-        ET.ElementTree(self.other).write(self.other_xml)
+        ElementTree.SubElement(self.other[-1], 'flakyFailure')
+        ElementTree.ElementTree(self.other).write(self.other_xml)
         with self.assertRaisesRegex(ValueError, 'Failed or flaky Backend test'):
             self.gate.verify_full(self.root)
 
@@ -1014,7 +1061,7 @@ class V111InventoryReportTests(unittest.TestCase):
             with self.subTest(field=field):
                 previous = self.other.get(field)
                 self.other.set(field, value)
-                ET.ElementTree(self.other).write(self.other_xml)
+                ElementTree.ElementTree(self.other).write(self.other_xml)
                 with self.assertRaisesRegex(ValueError, 'count mismatch'):
                     self.gate.verify_full(self.root)
                 self.other.set(field, previous)
@@ -1035,7 +1082,8 @@ class CodeqlWrapperStartupTests(unittest.TestCase):
             self.blocks.append('\n'.join(line[10:] for line in match[1].splitlines()))
             self.assertLess(match.start(), self.workflow.index('      - name: ' + init + '\n'))
 
-    def run_startup(self, script, success_on):
+    @staticmethod
+    def run_startup(script: str, success_on: int):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             wrapper = root / 'mvnw'
@@ -1119,6 +1167,8 @@ class RestoreFlywayTargetTests(unittest.TestCase):
         from unittest.mock import patch
         path = Path(__file__).resolve().parents[2] / 'attestation-service/lab_migrations.py'
         spec = importlib.util.spec_from_file_location('restore_lab_migrations', path)
+        if spec is None or spec.loader is None:
+            raise ImportError('Cannot load lab migrations')
         self.lab = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.lab)
         self.container = 'safeai-idbind-it-' + 'a'*12
@@ -1255,6 +1305,8 @@ class DurableIssuerHarnessTests(unittest.TestCase):
         import sys
         path = Path(__file__).resolve().parents[2] / 'attestation-service/test_permit_openbao.py'
         spec = importlib.util.spec_from_file_location('durable_permit_harness', path)
+        if spec is None or spec.loader is None:
+            raise ImportError('Cannot load permit harness')
         cls.harness = importlib.util.module_from_spec(spec)
         sys.path.insert(0, str(path.parent))
         try:
@@ -1262,7 +1314,8 @@ class DurableIssuerHarnessTests(unittest.TestCase):
         finally:
             sys.path.pop(0)
 
-    def fixture(self):
+    @staticmethod
+    def fixture():
         import hashlib
         import uuid
         refs = sorted(str(uuid.UUID(int=i)) for i in range(1, 12))
@@ -1272,6 +1325,35 @@ class DurableIssuerHarnessTests(unittest.TestCase):
         after = {'reservations': [row], 'used_refs': [{'ref': r, 'permit_id': permit} for r in refs]}
         fingerprint = hashlib.sha256('\n'.join((permit, row['digest'], *refs)).encode('ascii')).hexdigest()
         return before, after, event, fingerprint
+
+    def test_request_expected_statuses_and_object(self):
+        from unittest.mock import patch
+        h = self.harness
+        with patch.object(h.OPENER, 'open') as opener:
+            response = opener.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'{"data":{}}'
+            self.assertEqual(h.request(18200, '/v1/sys/health', expected=(200, 204)), {"data": {}})
+            response.status = 204
+            response.read.return_value = b''
+            self.assertEqual(h.request(18200, '/v1/sys/health', expected=(200, 204)), {})
+            with self.assertRaisesRegex(RuntimeError, 'Unexpected HTTP status'):
+                h.request(18200, '/v1/sys/health', expected=200)
+
+    def test_request_non_object_json_denied(self):
+        from unittest.mock import patch
+        h = self.harness
+        with patch.object(h.OPENER, 'open') as opener:
+            response = opener.return_value.__enter__.return_value
+            response.status = 200
+            for body in (b'[1]', b'null', b'"text"', b'12'):
+                with self.subTest(body=body):
+                    response.read.return_value = body
+                    with self.assertRaisesRegex(RuntimeError, 'Expected JSON object'):
+                        h.request(18200, '/v1/sys/health')
+            response.read.return_value = b'{"data":1,"data":2}'
+            with self.assertRaisesRegex(RuntimeError, 'Duplicate JSON field'):
+                h.request(18200, '/v1/sys/health')
 
     def test_exact_reservation_fingerprint(self):
         before, after, event, fingerprint = self.fixture()
@@ -1348,6 +1430,11 @@ class DurableIssuerHarnessTests(unittest.TestCase):
             'recorded_by': self.harness.VERIFIER, 'request_digest': 'c' * 64, 'signature_digest': 'd' * 64, 'observed_at': '2026-01-01T00:00:02+00:00'}]
         fingerprint = hashlib.sha256('\n'.join((permit, start['reservation_digest'], event, start['request_digest'])).encode('ascii')).hexdigest()
         self.harness.signing_delta(before, after, permit, 'success', fingerprint, ('VERIFIED', 'd' * 64))
+        for reservations in ([], [after['reservations'][0]] * 2):
+            changed = copy.deepcopy(after)
+            changed['reservations'] = reservations
+            with self.assertRaisesRegex(RuntimeError, 'Expected exactly one reservation'):
+                self.harness.signing_delta(before, changed, permit, 'success', fingerprint, ('VERIFIED', 'd' * 64))
         for field, value in [('request_digest', 'e' * 64), ('request_nonce', permit), ('reservation_digest', 'e' * 64)]:
             changed = copy.deepcopy(after)
             changed['signing_starts'][0][field] = value
@@ -1482,6 +1569,16 @@ class TrustedSourceFinalTests(unittest.TestCase):
     def test_full_requires_all_logs(self):
         for scope in ('attestation', 'full'):
             with self.assertRaises(ValueError): final.commands(scope, None, None, None)
+
+    def test_each_attestation_log_required(self):
+        for scope in ('attestation', 'full'):
+            for index in range(3):
+                logs: list[Path | None] = [Path('java.log'), Path('psql.log'), Path('maven.log')]
+                logs[index] = None
+                with self.subTest(scope=scope, index=index), self.assertRaisesRegex(ValueError, 'All three'):
+                    final.commands(scope, *logs)
+        with self.assertRaisesRegex(ValueError, 'OpenBao boundary acceptance log is required'):
+            final.verify_permit_log(None)
 
     def test_full_includes_both_gates(self):
         logs = (Path('java.log'), Path('psql.log'), Path('maven.log'))

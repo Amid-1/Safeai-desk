@@ -21,7 +21,7 @@ def coverage_report(path: Path) -> dict:
     if not path.is_file():
         raise ValueError(f"Отсутствует JaCoCo XML: {path}")
     root = ElementTree.parse(path).getroot()
-    totals = {module: {kind: [0, 0] for kind in KINDS} for module in MODULES}
+    totals: dict[str, dict[str, list[int]]] = {module: {kind: [0, 0] for kind in KINDS} for module in MODULES}
     unknown = set()
 
     for package in root.findall("package"):
@@ -34,7 +34,7 @@ def coverage_report(path: Path) -> dict:
             continue
         for counter in package.findall("counter"):
             kind = counter.get("type")
-            if kind in KINDS:
+            if kind is not None and kind in KINDS:
                 totals[module][kind][0] += int(counter.get("covered", "0"))
                 totals[module][kind][1] += int(counter.get("missed", "0"))
 
