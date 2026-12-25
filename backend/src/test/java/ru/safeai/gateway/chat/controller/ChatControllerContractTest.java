@@ -15,7 +15,6 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -46,6 +45,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.security.test.web.servlet.request
+        .SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -102,7 +103,6 @@ class ChatControllerContractTest {
                 HttpSecurity http
         ) {
             return http
-                    .csrf(AbstractHttpConfigurer::disable)
                     .authorizeHttpRequests(authorize ->
                             authorize
                                     .anyRequest()
@@ -131,6 +131,7 @@ class ChatControllerContractTest {
                                 "/api/chats/{chatId}/messages",
                                 ChatTestFixtures.CHAT_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(authentication(
                                         userAuthentication()
                                 ))
@@ -163,6 +164,7 @@ class ChatControllerContractTest {
                                 "/api/chats/{chatId}/messages",
                                 ChatTestFixtures.CHAT_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(authentication(
                                         userAuthentication()
                                 ))
@@ -314,6 +316,7 @@ class ChatControllerContractTest {
                                 "/api/chats/{chatId}/messages",
                                 ChatTestFixtures.CHAT_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(authentication(
                                         userAuthentication()
                                 ))
@@ -404,6 +407,7 @@ class ChatControllerContractTest {
                                 "/api/chats/{chatId}/messages",
                                 ChatTestFixtures.CHAT_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(authentication(
                                         userAuthentication()
                                 ))

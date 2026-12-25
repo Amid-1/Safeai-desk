@@ -20,8 +20,6 @@ import org.springframework.security.config.annotation.web.builders
         .HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration
         .EnableWebSecurity;
-import org.springframework.security.config.annotation.web.configurers
-        .AbstractHttpConfigurer;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority
         .SimpleGrantedAuthority;
@@ -192,10 +190,6 @@ class AuditControllerSecurityTest {
                 HttpSecurity http
         ) {
             return http
-                    .csrf(
-                            AbstractHttpConfigurer
-                                    ::disable
-                    )
                     .exceptionHandling(exceptions ->
                             exceptions
                                     .authenticationEntryPoint(

@@ -9,6 +9,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 
 /**
  * Security chain for the dedicated Actuator management server.
@@ -49,8 +50,10 @@ public class ManagementSecurityConfig {
                                 .anyRequest()
                                 .denyAll()
                 )
-                .csrf(
-                        AbstractHttpConfigurer::disable
+                .csrf(csrf ->
+                        csrf.csrfTokenRepository(
+                                managementCsrfTokenRepository()
+                        )
                 )
                 .requestCache(
                         AbstractHttpConfigurer::disable
@@ -71,5 +74,15 @@ public class ManagementSecurityConfig {
                 );
 
         return http.build();
+    }
+
+    private static CookieCsrfTokenRepository managementCsrfTokenRepository() {
+        // Cookies are not isolated by TCP port. Do not reuse the API's
+        // XSRF-TOKEN cookie or X-XSRF-TOKEN header on the management server.
+        CookieCsrfTokenRepository repository =
+                new CookieCsrfTokenRepository();
+        repository.setCookieName("SAFEAI-MANAGEMENT-XSRF-TOKEN");
+        repository.setHeaderName("X-SafeAI-Management-CSRF");
+        return repository;
     }
 }

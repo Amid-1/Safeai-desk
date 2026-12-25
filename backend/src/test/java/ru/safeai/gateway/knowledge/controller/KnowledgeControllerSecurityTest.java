@@ -14,7 +14,6 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -66,6 +65,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -198,9 +198,6 @@ class KnowledgeControllerSecurityTest {
                 HttpSecurity http
         ) {
             return http
-                    .csrf(
-                            AbstractHttpConfigurer::disable
-                    )
                     .authorizeHttpRequests(
                             authorize ->
                                     authorize
@@ -367,6 +364,7 @@ class KnowledgeControllerSecurityTest {
                         post(
                                 "/api/knowledge-bases"
                         )
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(
@@ -421,6 +419,7 @@ class KnowledgeControllerSecurityTest {
                         post(
                                 "/api/knowledge-bases"
                         )
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(
@@ -574,6 +573,7 @@ class KnowledgeControllerSecurityTest {
                                         "name",
                                         "Runbook"
                                 )
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(
@@ -712,6 +712,7 @@ class KnowledgeControllerSecurityTest {
                                 "/api/knowledge-bases/{knowledgeBaseId}/retrieval",
                                 KB_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(
@@ -772,6 +773,7 @@ class KnowledgeControllerSecurityTest {
                                 "/api/knowledge-bases/{knowledgeBaseId}/retrieval",
                                 KB_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(
@@ -813,6 +815,7 @@ class KnowledgeControllerSecurityTest {
                                 "/api/knowledge-bases/{knowledgeBaseId}/evaluations",
                                 KB_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(
@@ -859,6 +862,7 @@ class KnowledgeControllerSecurityTest {
                                 "/api/knowledge-bases/{knowledgeBaseId}/evaluations",
                                 KB_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(

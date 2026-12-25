@@ -15,7 +15,6 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -51,6 +50,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -131,9 +131,6 @@ class OrganizationControllerSecurityTest {
                 HttpSecurity http
         ) {
             return http
-                    .csrf(
-                            AbstractHttpConfigurer::disable
-                    )
                     .authorizeHttpRequests(authorize ->
                             authorize
                                     .anyRequest()
@@ -411,6 +408,7 @@ class OrganizationControllerSecurityTest {
             throws Exception {
         mockMvc.perform(
                 post("/api/organizations")
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(
                                         adminPrincipal()
@@ -449,6 +447,7 @@ class OrganizationControllerSecurityTest {
 
         mockMvc.perform(
                 post("/api/organizations")
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(
                                         superAdminPrincipal()
@@ -485,6 +484,7 @@ class OrganizationControllerSecurityTest {
                         "/api/organizations/{id}",
                         ORGANIZATION_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(
                                         superAdminPrincipal()
@@ -536,6 +536,7 @@ class OrganizationControllerSecurityTest {
                         "/api/organizations/{id}",
                         ORGANIZATION_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(
                                         superAdminPrincipal()
@@ -568,6 +569,7 @@ class OrganizationControllerSecurityTest {
                         "/api/organizations/{id}",
                         ORGANIZATION_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(
                                         adminPrincipal()
@@ -611,6 +613,7 @@ class OrganizationControllerSecurityTest {
                         "/api/organizations/{id}/enabled",
                         ORGANIZATION_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(
                                         superAdminPrincipal()
@@ -702,6 +705,7 @@ class OrganizationControllerSecurityTest {
                         "/api/organizations/{id}/disable",
                         ORGANIZATION_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(
                                         superAdminPrincipal()
@@ -737,6 +741,7 @@ class OrganizationControllerSecurityTest {
                         "/api/organizations/{id}/disable",
                         ORGANIZATION_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(adminPrincipal())
                         ))
@@ -784,6 +789,7 @@ class OrganizationControllerSecurityTest {
                         "/api/organizations/{id}/disable",
                         ORGANIZATION_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(
                                         superAdminPrincipal()
@@ -818,6 +824,7 @@ class OrganizationControllerSecurityTest {
                         "/api/organizations/{id}/enable",
                         ORGANIZATION_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(adminPrincipal())
                         ))
@@ -864,6 +871,7 @@ class OrganizationControllerSecurityTest {
                         "/api/organizations/{id}/enable",
                         ORGANIZATION_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(
                                         superAdminPrincipal()

@@ -232,9 +232,6 @@ class JwtBearerSecurityIntegrationTest {
         ) {
 
             http
-                    .csrf(
-                            AbstractHttpConfigurer::disable
-                    )
                     .requestCache(
                             AbstractHttpConfigurer::disable
                     )
