@@ -199,7 +199,7 @@ public class KnowledgeRagExecutionPermitService implements AiExecutionAttemptAut
                          FOR UPDATE
                         """, String.class, permitId, organizationId, request.chatTurnId());
                 if (active.size() != 1) throw new KnowledgeRagContextRevokedException();
-    
+
                 int inserted = jdbc.update("""
                         INSERT INTO public.knowledge_rag_execution_attempt_leases_v85
                             (id, permit_id, provider_attempt_id, attempt_number, lease_token, lease_until)

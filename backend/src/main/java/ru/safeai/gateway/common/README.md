@@ -922,7 +922,7 @@ common/
 ├── persistence/
 │   ├── DatabaseConstraintClassifierTest.java
 │   ├── PostgresAdvisoryLockExecutorIT.java
-│   └── 
+│   └──
 ├── security/
 │   ├── AccessJwtPolicyTest.java
 │   ├── AccessTokenSubjectTest.java

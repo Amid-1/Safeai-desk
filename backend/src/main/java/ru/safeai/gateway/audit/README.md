@@ -3,11 +3,11 @@
 Техническая документация модуля аудита: регистрация действий, надёжная доставка,
 расследование инцидентов, криптографическая целостность и эксплуатационный мониторинг.
 
-> **Пакет:** `ru.safeai.gateway.audit`  
-> **Актуальность:** 21.11.2026, этап 7.5B.4.3, Flyway V1–V94.  
-> **Стек:** Java 21, Spring Boot 4.1.1, Spring Security, JPA/JDBC, PostgreSQL 16, Flyway,  
-> React/TypeScript, Micrometer, Prometheus, Python 3, OpenSSL 3, AWS S3 Object Lock.  
-> **Состав:** 61 Java-файл основного кода, 34 Java-файла тестового пакета, включая support.  
+> **Пакет:** `ru.safeai.gateway.audit`\
+> **Актуальность:** 21.11.2026, этап 7.5B.4.3, Flyway V1–V94.\
+> **Стек:** Java 21, Spring Boot 4.1.1, Spring Security, JPA/JDBC, PostgreSQL 16, Flyway,\
+> React/TypeScript, Micrometer, Prometheus, Python 3, OpenSSL 3, AWS S3 Object Lock.\
+> **Состав:** 61 Java-файл основного кода, 34 Java-файла тестового пакета, включая support.\
 > Реализация соответствует текущему этапу разработки. Это не сертификат готовности production.
 
 ## Содержание

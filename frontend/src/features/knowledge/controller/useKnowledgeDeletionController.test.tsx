@@ -672,4 +672,3 @@ describe('useKnowledgeDeletionController: canceled intent retention', () => {
         expect(accept).not.toHaveBeenCalled()
     })
 })
-

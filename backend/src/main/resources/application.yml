@@ -350,4 +350,3 @@ safeai:
     storage-reconciliation:
       enabled: ${SAFEAI_KNOWLEDGE_STORAGE_RECONCILIATION_ENABLED:false}
       poll-delay: ${SAFEAI_KNOWLEDGE_STORAGE_RECONCILIATION_POLL_DELAY:5m}
-

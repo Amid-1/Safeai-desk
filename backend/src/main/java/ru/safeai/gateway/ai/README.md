@@ -3,8 +3,8 @@
 Контролируемое выполнение AI-запросов, интеграция с провайдерами,
 доказательства исполнения и расчёт стоимости.
 
-> **Пакет:** `ru.safeai.gateway.ai`  
-> **Проект:** SafeAI-Desk / backend  
+> **Пакет:** `ru.safeai.gateway.ai`\
+> **Проект:** SafeAI-Desk / backend\
 > **Актуальность:** 22.11.2026, схема Flyway V1–V101\
 > **Стек:** Java 21, Spring Boot, Spring MVC, RestClient, Reactor Netty,
 > Spring Data JPA, PostgreSQL, Micrometer, Prometheus\
@@ -615,7 +615,7 @@ operation, approved route, provider и model. AI не должен получа�
 
 ### RAG permit и lease (V85)
 
-Для Knowledge-режима AI требует действующий permit.  
+Для Knowledge-режима AI требует действующий permit.\
 `KnowledgeRagExecutionPermitService` реализует:
 
 - получение durable lease до физической попытки;

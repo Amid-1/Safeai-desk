@@ -3,10 +3,10 @@
 Управление каталогом моделей, политиками организаций, маршрутизацией,
 стоимостью, бюджетами и авторизацией физического AI-исполнения.
 
-> **Пакет:** `ru.safeai.gateway.model`  
-> **Проект:** SafeAI-Desk / backend  
+> **Пакет:** `ru.safeai.gateway.model`\
+> **Проект:** SafeAI-Desk / backend\
 > **Актуальность:** 22.11.2026, Flyway V1–V101\
-> **Стек:** Java 21, Spring Boot 4.1.1, Spring MVC, JDBC, PostgreSQL  
+> **Стек:** Java 21, Spring Boot 4.1.1, Spring MVC, JDBC, PostgreSQL\
 > **Production-код:** 96 Java-файлов\
 > **Тестовый пакет:** 68 Java-файлов (63 Test; остальные — support/fixtures)\
 > Документ отражает исходники модуля, а не подтверждает развёртывание
