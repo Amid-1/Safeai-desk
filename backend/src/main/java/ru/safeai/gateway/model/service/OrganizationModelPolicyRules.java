@@ -35,7 +35,9 @@ final class OrganizationModelPolicyRules {
             UUID id, UUID organizationId, int version, CreateOrganizationModelPolicyVersionRequest request,
             UUID createdByUserId, Instant createdAt, RubBudgetSnapshot rubBudget
     ) {
-        if ((request.rubBudget() != null) != (rubBudget != null)) {
+        boolean requestedRubBudget = request.rubBudget() != null;
+        boolean confirmedRubBudget = rubBudget != null;
+        if (requestedRubBudget != confirmedRubBudget) {
             throw new BadRequestException("Рублёвый бюджет требует подтверждённой котировки.");
         }
         Set<String> allow = normalizeModelKeys(request.allowModelKeys());

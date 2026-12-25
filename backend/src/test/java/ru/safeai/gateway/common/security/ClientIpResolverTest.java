@@ -4,12 +4,15 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ClientIpResolverTest {
@@ -481,6 +484,18 @@ class ClientIpResolverTest {
         request.addHeader("X-Real-IP", "198.51.100.1");
         request.addHeader("X-Real-IP", "198.51.100.2");
         assertThat(resolver.resolve(request)).isEqualTo("127.0.0.1");
+    }
+
+    @Test
+    void unexpectedNullForwardedHeaderFromRequestWrapperIsInvalidNotAbsent() {
+        ClientIpResolver resolver = resolver("127.0.0.0/8");
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getRemoteAddr()).thenReturn("127.0.0.1");
+        when(request.getHeaders("X-Forwarded-For"))
+                .thenReturn(Collections.enumeration(Collections.<String>singletonList(null)));
+
+        assertThat(resolver.resolve(request)).isEqualTo("127.0.0.1");
+        verify(request, never()).getHeaders("X-Real-IP");
     }
 
     @Test

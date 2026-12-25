@@ -45,7 +45,8 @@ public record AiExecutionRequest(
                 || !chatTurnId.equals(executionIdentity.chatTurnId())) {
             throw new IllegalStateException("Execution request has a different route identity");
         }
-        if (executionIdentity.usesKnowledge() != (knowledgeExecutionPermitId != null)) {
+        boolean hasKnowledgePermit = knowledgeExecutionPermitId != null;
+        if (executionIdentity.usesKnowledge() != hasKnowledgePermit) {
             throw new IllegalStateException(
                     "Knowledge execution must carry exactly one durable execution permit");
         }

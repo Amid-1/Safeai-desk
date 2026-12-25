@@ -139,6 +139,7 @@ public final class ClientIpResolver {
             return null;
         }
         String value = values.nextElement();
+        // An unexpected null from a request wrapper is invalid, not an absent header.
         if (values.hasMoreElements() || value == null || value.length() > MAX_FORWARDED_HEADER_LENGTH) {
             return ""; // present but invalid
         }

@@ -308,9 +308,9 @@ public class S3ObjectStorage implements ObjectStorage {
             deleteError.addSuppressed(metadataError);
         }
         try {
-            return Boolean.TRUE.equals(client.isObjectLegalHoldEnabled(
+            return client.isObjectLegalHoldEnabled(
                     IsObjectLegalHoldEnabledArgs.builder()
-                            .bucket(bucket).object(key).versionId(versionId).build()));
+                            .bucket(bucket).object(key).versionId(versionId).build());
         } catch (Exception metadataError) {
             // Inability to verify is not evidence of a hold or of its absence.
             deleteError.addSuppressed(metadataError);
