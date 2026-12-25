@@ -67,6 +67,7 @@ MARKERS = (
     'V111 TWO DB ADMISSION PASS: committed V6 receipt; V110 authority; V111 manifest; wrong credentials denied; unchanged ledgers; no PERMIT',
     'V111 TWO DB CRYPTO EVIDENCE PASS: 3 isolated signer JVMs; strict receipt binding; tamper denied; no PERMIT',
     'V111 TWO DB SEMANTIC EVIDENCE PASS: exact signed commitments; independent V6 V110 V111 and pinned trust; tamper and wrong credential denied; unchanged ledgers; no PERMIT',
+    'V111 TWO DB REVALIDATION PASS: four fresh checkpoints; lab diagnostic signature; unchanged ledgers; no PERMIT',
     'V111 TWO DB CRASH RECOVERY PASS: JVM halt 73 after commit; separate restart; SQLSTATE 23505; exact ledger unchanged',
     'V111 TWO DB ACCEPTANCE PASS: 10 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT',
     'V111 RESTORE BACKEND PASS: old and latest dumps; exact history and evidence; source ACL; revoked grant and hold',

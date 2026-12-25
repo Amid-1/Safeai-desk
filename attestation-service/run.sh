@@ -7,7 +7,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 sources=("$here"/src/main/java/ru/safeai/attestation/*.java)
 if [[ "${1:-}" == test ]]; then
-  for suite in IdentityBindingServiceTest StepUpLabTest LabCandidateHandoffTest LabPersistentIntentTest LabSourceEvidenceV3Test LabIndependentInventoryTest IndependentTrustReaderTest LabTrustFixture LabEvidenceSignerFixture LabTrustedContextTest LabCryptographicEvidenceV3Test AttestationHardeningChecks LabSourceAdmissionContractTest JdbcCommittedReceiptReaderTest LabIndependentAdmissionTest LabTrustedSemanticEvidenceTest; do
+  for suite in IdentityBindingServiceTest StepUpLabTest LabCandidateHandoffTest LabPersistentIntentTest LabSourceEvidenceV3Test LabIndependentInventoryTest IndependentTrustReaderTest LabTrustFixture LabEvidenceSignerFixture LabTrustedContextTest LabCryptographicEvidenceV3Test AttestationHardeningChecks LabSourceAdmissionContractTest JdbcCommittedReceiptReaderTest LabIndependentAdmissionTest LabTrustedSemanticEvidenceTest LabSigningRevalidationTest; do
     sources+=("$here/src/test/java/ru/safeai/attestation/$suite.java")
   done
 fi
@@ -31,6 +31,7 @@ if [[ "${1:-}" == test ]]; then
   java -cp "$work" ru.safeai.attestation.JdbcCommittedReceiptReaderTest
   java -cp "$work" ru.safeai.attestation.LabIndependentAdmissionTest
   java -cp "$work" ru.safeai.attestation.LabTrustedSemanticEvidenceTest
+  java -cp "$work" ru.safeai.attestation.LabSigningRevalidationTest
 elif [[ "${1:-}" == --help ]]; then
   java -cp "$work" ru.safeai.attestation.AttestationLabMain --help
 else

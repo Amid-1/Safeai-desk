@@ -65,4 +65,8 @@ class AttestationRegressionTest {
     void trustedSemanticEvidence() throws Exception {
         assertEquals(60, LabTrustedSemanticEvidenceTest.runChecks());
     }
+    @Test
+    void signingRevalidation() throws Exception {
+        assertEquals(68, LabSigningRevalidationTest.runChecks());
+    }
 }

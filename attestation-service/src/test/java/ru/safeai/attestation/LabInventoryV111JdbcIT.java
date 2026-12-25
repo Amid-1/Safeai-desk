@@ -313,12 +313,32 @@ final class LabInventoryV111JdbcIT {
                     && !semanticResult.deadline().isAfter(signed.proofs().getFirst().statement().expiresAt())
                     && semanticResult.window().deadline().equals(semanticResult.deadline()),
                     "Semantic evidence changed registered attempt or deadline");
-                // Parent compares all Attestation ledger rows across both the old
-                // admission checks and the new semantic verification, before replay.
+                // The signature is a test-only challenge, never a PERMIT or a journal mutation.
+                var gate = new LabSigningRevalidation(semantic, prepared, signed, CLOCK, System::nanoTime,
+                    semanticResult.deadline());
+                var key = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+                var signature = java.security.Signature.getInstance("Ed25519");
+                byte[] challenge = ("SAFEAI_LAB_REVALIDATION_FIXTURE_V1:" + intent.digest())
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                signature.initSign(key.getPrivate());
+                signature.update(challenge);
+                require(gate.advance(LabSigningRevalidation.Checkpoint.RESERVATION), "Reservation checkpoint denied");
+                require(gate.advance(LabSigningRevalidation.Checkpoint.PRE_SIGN), "Pre-sign checkpoint denied");
+                byte[] diagnostic = signature.sign();
+                require(gate.advance(LabSigningRevalidation.Checkpoint.POST_SIGN), "Post-sign checkpoint denied");
+                signature.initVerify(key.getPublic());
+                signature.update(challenge);
+                require(signature.verify(diagnostic), "Diagnostic signature invalid");
+                require(gate.advance(LabSigningRevalidation.Checkpoint.OUTCOME_CONFIRMATION),
+                    "Outcome confirmation checkpoint denied");
+                require(!gate.advance(LabSigningRevalidation.Checkpoint.RESERVATION)
+                    && !gate.deadline().isAfter(semanticResult.deadline()), "Attempt resumed or deadline extended");
+                // Parent verifies all Attestation ledger rows before the success markers and replay.
                 awaitFixture(fixture,"admission-after","admission-checked");
                 System.out.println("V111 TWO DB ADMISSION PASS: committed V6 receipt; V110 authority; V111 manifest; wrong credentials denied; unchanged ledgers; no PERMIT");
                 System.out.println("V111 TWO DB CRYPTO EVIDENCE PASS: 3 isolated signer JVMs; strict receipt binding; tamper denied; no PERMIT");
                 System.out.println("V111 TWO DB SEMANTIC EVIDENCE PASS: exact signed commitments; independent V6 V110 V111 and pinned trust; tamper and wrong credential denied; unchanged ledgers; no PERMIT");
+                System.out.println("V111 TWO DB REVALIDATION PASS: four fresh checkpoints; lab diagnostic signature; unchanged ledgers; no PERMIT");
                 var replay=LabSourceEvidenceV3.prepareTrusted(intent,oe,ae,registry,authority::observe,
                     trust,inventory::observe,jdbc,CLOCK);
                 require(replay.isEmpty(),"Replay returned candidate");

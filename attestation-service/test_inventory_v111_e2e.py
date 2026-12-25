@@ -373,6 +373,11 @@ def main():
             if lines.count(semantic_marker) != 1:
                 raise RuntimeError('Missing or duplicated semantic evidence result')
             lines.remove(semantic_marker)
+            revalidation_marker = ('V111 TWO DB REVALIDATION PASS: four fresh checkpoints; lab diagnostic signature; '
+                                   'unchanged ledgers; no PERMIT')
+            if lines.count(revalidation_marker) != 1:
+                raise RuntimeError('Missing or duplicated signing revalidation result')
+            lines.remove(revalidation_marker)
             for role, process in signers:
                 output, error = process.communicate(timeout=5)
                 if process.returncode != 0 or output or error:
@@ -384,6 +389,7 @@ def main():
                 raise RuntimeError('PERMIT signer must not exist')
             print(crypto_marker, flush=True)
             print(semantic_marker, flush=True)
+            print(revalidation_marker, flush=True)
             def run_phase(phase, expected_exit=0):
                 phase_result = subprocess.run([str(args.java_home/'bin/java'),'-cp',os.pathsep.join((classes,str(driver))),
                     'ru.safeai.attestation.LabInventoryV111JdbcIT',str(fixture),phase], env=env,

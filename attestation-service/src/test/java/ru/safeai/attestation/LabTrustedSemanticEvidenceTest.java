@@ -43,7 +43,7 @@ final class LabTrustedSemanticEvidenceTest {
         System.out.println("PASS TRUSTED SEMANTIC EVIDENCE " + label);
     }
 
-    private static final class Fixture implements LabIndependentAdmission.Sources {
+    static final class Fixture implements LabIndependentAdmission.Sources {
         final LabCryptographicEvidenceV3Test.Fixture crypto = new LabCryptographicEvidenceV3Test.Fixture();
         final LabSourceEvidenceV3.Prepared prepared = crypto.prepared();
         final Bundle bundle = crypto.collect(prepared, crypto.trust).orElseThrow();
@@ -112,7 +112,7 @@ final class LabTrustedSemanticEvidenceTest {
     }
 
     /** Exercise a legitimate narrower signed window without changing the registered candidate. */
-    private static Bundle shorten(Fixture f, Instant expiry) throws Exception {
+    static Bundle shorten(Fixture f, Instant expiry) throws Exception {
         var proofs = new ArrayList<Proof>();
         String previous = "0".repeat(64);
         for (var original : f.bundle.proofs()) {

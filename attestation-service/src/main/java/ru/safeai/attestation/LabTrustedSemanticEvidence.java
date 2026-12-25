@@ -47,9 +47,16 @@ final class LabTrustedSemanticEvidence {
      * credential, signed output or automatic permission to sign.
      */
     record Observation(LabSourceEvidenceV3.Prepared prepared, LabCryptographicEvidenceV3.Bundle bundle,
-                       LabSourceAdmissionContract.Window window, Instant checkedAt, Instant deadline) { }
+                       LabSourceAdmissionContract.Window window, Instant checkedAt, Instant deadline,
+                       Instant receiptCheckedAt, Instant backendCheckedAt) { }
 
     Optional<Observation> verify(LabSourceEvidenceV3.Prepared prepared, LabCryptographicEvidenceV3.Bundle bundle) {
+        return verify(prepared, bundle, Instant.MAX);
+    }
+
+    /** Revalidation can only narrow the original admission window. */
+    Optional<Observation> verify(LabSourceEvidenceV3.Prepared prepared, LabCryptographicEvidenceV3.Bundle bundle,
+                                 Instant ceiling) {
         try {
             long startedTick = ticks.getAsLong();
             Instant start = clock.instant();
@@ -57,7 +64,7 @@ final class LabTrustedSemanticEvidence {
             // bundle or try to reinterpret it as a Backend proof.
             if (Thread.currentThread().isInterrupted()
                 || !LabCryptographicEvidenceV3.verify(prepared, bundle, trust, clock)) return Optional.empty();
-            Instant proofDeadline = bundle.proofs().getFirst().statement().expiresAt();
+            Instant proofDeadline = earliest(bundle.proofs().getFirst().statement().expiresAt(), ceiling);
             Instant signatureChecked = clock.instant();
             if (signatureChecked.isBefore(start) || !signatureChecked.isBefore(proofDeadline)) return Optional.empty();
 
@@ -96,7 +103,8 @@ final class LabTrustedSemanticEvidence {
                 || !observed.receipt().databaseCheckedAt().plusNanos(tail).plusNanos(1_000).isBefore(deadline)) {
                 return Optional.empty();
             }
-            return Optional.of(new Observation(prepared, bundle, window, end, deadline));
+            return Optional.of(new Observation(prepared, bundle, window, end, deadline,
+                observed.receipt().databaseCheckedAt(), observed.backendCheckedAt()));
         } catch (RuntimeException failure) {
             // Source readers already preserve an interruption; never clear it here.
             return Optional.empty();
