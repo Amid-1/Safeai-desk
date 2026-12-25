@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -23,6 +24,69 @@ def load(name, filename):
 reports = load('attestation_reports', 'check-attestation-reports.py')
 flyway = load('attestation_migrations', 'check-flyway-migrations.py')
 final = load('trusted_source_final', 'check-trusted-source-final.py')
+
+
+class DockerMavenBootstrapTests(unittest.TestCase):
+    @staticmethod
+    def run_build(failed_versions: int, package_code: int) -> tuple[int, list[str], str]:
+        dockerfile = Path(__file__).resolve().parents[2] / 'attestation-service/Dockerfile'
+        commands = dockerfile.read_text(encoding='utf-8').splitlines()
+        start = commands.index('RUN --mount=type=cache,target=/root/.m2 ' + chr(92))
+        body: list[str] = []
+        for line in commands[start + 1:]:
+            body.append(line.rstrip().removesuffix(chr(92)))
+            if not line.rstrip().endswith(chr(92)):
+                break
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backend = root / 'backend'
+            backend.mkdir()
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            log = root / 'calls.log'
+            wrapper = backend / 'mvnw'
+            wrapper.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = --version ]; then\n'
+                '  echo version >> "$CALLS"\n'
+                '  test "$(grep -c "^version$" "$CALLS")" -gt "$FAILED_VERSIONS"\n'
+                'else\n'
+                '  echo package >> "$CALLS"\n'
+                '  exit "$PACKAGE_CODE"\n'
+                'fi\n', encoding='utf-8')
+            timeout = bin_dir / 'timeout'
+            timeout.write_text(
+                '#!/bin/sh\n'
+                'test "$MVNW_VERBOSE" = true && test "$1" = --kill-after=5s && '
+                'test "$2" = 90s || exit 99\n'
+                'shift 2\nexec "$@"\n', encoding='utf-8')
+            sleep = bin_dir / 'sleep'
+            sleep.write_text('#!/bin/sh\necho "sleep $1" >> "$CALLS"\n', encoding='utf-8')
+            for executable in (wrapper, timeout, sleep):
+                executable.chmod(0o700)
+            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get('PATH', ''),
+                       CALLS=str(log), FAILED_VERSIONS=str(failed_versions), PACKAGE_CODE=str(package_code))
+            run = subprocess.run(['sh', '-c', ' '.join(body)], cwd=root, env=env,
+                                 capture_output=True, text=True, timeout=10)
+            return run.returncode, log.read_text(encoding='utf-8').splitlines(), run.stderr
+
+    def test_bootstrap_success_packages_once(self):
+        code, calls, _ = self.run_build(0, 0)
+        self.assertEqual((code, calls), (0, ['version', 'package']))
+
+    def test_bootstrap_recovers_with_bounded_delays(self):
+        code, calls, _ = self.run_build(2, 0)
+        self.assertEqual((code, calls), (0, ['version', 'sleep 5', 'version', 'sleep 10', 'version', 'package']))
+
+    def test_bootstrap_exhaustion_never_packages(self):
+        code, calls, error = self.run_build(4, 0)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(calls, ['version', 'sleep 5', 'version', 'sleep 10', 'version', 'sleep 15', 'version'])
+        self.assertIn('Maven Wrapper bootstrap failed after 4 attempts', error)
+
+    def test_package_failure_is_not_retried_or_ignored(self):
+        code, calls, _ = self.run_build(0, 7)
+        self.assertEqual((code, calls), (7, ['version', 'package']))
 
 
 class ReportTests(unittest.TestCase):

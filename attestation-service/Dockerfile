@@ -11,9 +11,19 @@ COPY backend/src/main/java/ru/safeai/gateway/erasure/ChatExecutionFrozenManifest
 COPY backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java
 COPY attestation-service/pom.xml attestation-service/pom.xml
 COPY attestation-service/src/ attestation-service/src/
+# Bootstrap only: bounded retries with visible download errors. Keep the pinned
+# Wrapper and shared Maven cache; never retry or skip a failing package/test run.
 # Java checks are mandatory; actual PostgreSQL integration runs outside the build.
 RUN --mount=type=cache,target=/root/.m2 \
-    cd backend && chmod +x mvnw && \
+    set -eu; \
+    cd backend; chmod +x mvnw; \
+    for attempt in 1 2 3 4; do \
+        if MVNW_VERBOSE=true timeout --kill-after=5s 90s ./mvnw --version; then break; fi; \
+        if [ "$attempt" -eq 4 ]; then \
+            echo "Maven Wrapper bootstrap failed after 4 attempts" >&2; exit 1; \
+        fi; \
+        sleep "$((attempt * 5))"; \
+    done; \
     ./mvnw --batch-mode --no-transfer-progress -f ../attestation-service/pom.xml clean package
 
 FROM eclipse-temurin:21.0.13_9-jre-noble@sha256:b4f9d2a0bc273417cf5219b7b832bbf0493ed500b7b57d5001d9f83374659060 AS runtime
