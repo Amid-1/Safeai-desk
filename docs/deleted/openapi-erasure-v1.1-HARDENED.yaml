@@ -2,7 +2,7 @@ openapi: 3.1.0
 jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
 info:
   title: SafeAI Desk — Erasure Case Management API
-  version: 1.6.0-design-v111-attestation-v7
+  version: 1.6.1-design-v111-attestation-v7
   summary: Target design; integrated Attestation laboratory; not a runtime contract
   description: |
     DESIGN ONLY / NO PRODUCTION GO.
@@ -13,9 +13,9 @@ info:
     R2.6 is independent review acceptance, not an executor rollout or new public API.
     Physical execution through the case workflow remains disabled; legacy operations are separate.
     The R2.x statements above and the route-map/acceptance extensions below are historical design snapshots.
-    See roadmap.md version 1.6 / 25.12.2026, section 25, for current status and pending gates.
-    Backend V111 is reported locally; Attestation V1-V7 passed disposable lab acceptance and all ten CI
-    workflows on efc1df6154912597c6476995119f9bce0fa93200. No identity runtime API or executor is enabled.
+    See roadmap.md version 1.6.1 / 25.12.2026, section 25, for current status and pending gates.
+    Local final laboratory checks passed with a diagnostic envelope. No Backend PERMIT was released.
+    The CI evidence below belongs only to the source revision audited before this documentation change.
     The R1/R2 route-map and release descriptions are preserved historical design snapshots, not current
     acceptance claims. The existing path, schema and security design is unchanged from version 1.5.
     This file is the single manually maintained specification for this design.
@@ -292,10 +292,13 @@ x-safeai-current-checkpoint:
   asOf: '2026-12-25'
   status: INTEGRATED_LAB_IMPLEMENTED_ACCEPTANCE_REVIEW_PENDING
   git:
-    reportedHead: d7ff0e23
+    reportedHead: a79c7b7deae82cabe3025e2e650f20012f4cf909
+    pullRequestState: OPEN
     previousCiCheckpoint: 47c76e81
     previousWorkflowSuccessReported: 10
-    currentExactShaCi: NOT_VERIFIED
+    currentExactShaCi: VERIFIED_FOR_REPORTED_HEAD_ONLY
+    successfulWorkflowRuns: 10
+    workflowRunIds: [51818331389, 51818331430, 51818331494, 51818331504, 51818331381, 51818331473, 51818331382, 51818331375, 51818331424, 51818331385]
     pullRequest: 19
     merged: false
   backendFlywayVersionReported: 111
@@ -317,12 +320,13 @@ x-safeai-current-checkpoint:
   nextPhase: R3a.1d.4b.3 Final Complete Independent PERMIT Signer
   notes: |
     Technical reports describe disposable laboratory implementation and required evidence.
-    No fresh exact-SHA acceptance is claimed. Diagnostic signatures are not Backend PERMIT.
+    Local final lab verification passed. A new merge candidate requires its own CI and review.
+    Diagnostic signatures are not Backend PERMIT.
     The launcher and host remain trusted; durable independent restart anchor is pending.
     No runtime contract or destructive route is enabled by this metadata.
 x-safeai-development-control:
   asOf: '2026-12-25'
-  authority: roadmap.md version 1.6 section 25
+  authority: roadmap.md version 1.6.1 section 25
   scope: DEVELOPMENT_GOVERNANCE_ONLY_NOT_RUNTIME_AUTHORIZATION
   historicalPolicy: x-safeai-historical-development-control-v1-5
   preserveAllPriorMandatoryGates: true

@@ -1,24 +1,39 @@
-# SafeAI Desk — Production Erasure Roadmap v1.1
+# SafeAI Desk — управляемое удаление данных
 
-Дата: 24.11.2026. Статус: REVIEWED ARCHITECTURE, NO PRODUCTION GO.
+**Документация 1.6.1 · 25 декабря 2026 года · `docs/deleted/`**
 
-Файлы:
-- `roadmap.md`: полный самодостаточный план внедрения R0–R9.
-- `REVIEW_NOTES.md`: изменения и результаты проверки.
-- `SHA256SUMS`: контрольные суммы.
+Начните с [раздела 25 дорожной карты](roadmap.md#25-актуальный-checkpoint-25122026).
+В лаборатории пройдены проверки внешнего свидетеля, восстановления и изолированной подписи.
+Рабочий PERMIT не выдан. Исполнение через новый процесс заявок отключено.
+Слияние и выпуск в production остаются на удержании.
 
-Для IntelliJ IDEA: откройте `roadmap.md` как Markdown.
-Жёсткая ширина строк — 108 символов. Горизонтально широких таблиц нет.
-При необходимости включите Editor -> General -> Soft Wraps.
+## Состав комплекта
 
-Для установки в репозиторий (из корня, после просмотра diff):
+- [roadmap.md](roadmap.md) — этапы R0–R9, условия приёмки и ближайшие работы.
+- [openapi-erasure-v1.1-HARDENED.yaml](openapi-erasure-v1.1-HARDENED.yaml) — проект OpenAPI 3.1. Версию определяет `info.version`.
+  Имя сохранено для совместимости ссылок. Не генерируйте из этого проекта рабочий клиент.
+- [SOURCE_AUDIT.md](SOURCE_AUDIT.md) — проверенные источники, изменения с ноября и границы проверки.
+- [REVIEW_NOTES.md](REVIEW_NOTES.md) — изменения версии 1.6.1 и результаты проверки.
+- [SHA256SUMS](SHA256SUMS) — SHA-256 пяти документов в этом каталоге.
+
+## Проверка
+
+На [исходном коммите a79c7b7d](https://github.com/Amid-1/Safeai-desk/commit/a79c7b7deae82cabe3025e2e650f20012f4cf909) прошли 10 из 10 запусков CI.
+Для нового коммита проверьте его собственные результаты в [PR #19](https://github.com/Amid-1/Safeai-desk/pull/19).
+Прохождение CI не разрешает слияние или развёртывание.
+
+Из корня репозитория на macOS выполните
 
 ```bash
-cp /path/to/extracted/roadmap.md docs/production/erasure-roadmap.md
-git diff --check
-git diff -- docs/production/erasure-roadmap.md
+(cd docs/deleted && shasum -a 256 -c SHA256SUMS)
 ```
 
-Важно: `openapi-erasure-DRAFT.yaml` версии 1.0 является предыдущим черновиком.
-Перед разработкой R1 его надо синхронизировать с контрактом v1.1 и пройти
-contract tests. Никакие миграции и реальные данные этот архив не изменяет.
+Если архив распакован в плоский каталог, выполните в этом каталоге:
+
+```bash
+shasum -a 256 -c SHA256SUMS
+```
+
+Перед коммитом проверьте `git status --short -- docs/deleted` и `git diff --check -- docs/deleted`.
+После редактирования обновите контрольные суммы. Ссылки из дорожной карты на `../erasure/`
+ведут к техническим отчётам в полном репозитории. В IntelliJ IDEA для длинных строк включите Soft Wraps.
