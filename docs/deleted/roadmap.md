@@ -1,12 +1,13 @@
 # SafeAI Desk — Production Roadmap: управляемое удаление данных и закрытие организаций
 
-> **Документ:** `roadmap.md` · версия **1.4 / 28.11.2026**
-> **Статус:** V110 применена в локальной БД; R3a.1d.3c.1 (Identity Lab) проходит приёмку.
-> **НЕ Production GO.** Актуальные доказательства, ограничения и план — раздел 23.
-> Разделы 0–22 сохраняют архитектурные требования и исторические наблюдения версий 1.1–1.3.
-> Старые статусы кандидатов и планы приёмки R2 в них не описывают текущую реализацию.
-> Итоговый Git SHA, полный CI/E2E на нём, staging и восстановление backup ещё не подтверждены.
-> Основа ревизии 1.4: предоставленные логи V110, Identity Lab, скриншоты и описание этапов.
+> **Документ:** `roadmap.md` · версия **1.6 / 25.12.2026**
+> **Статус:** интегрированный Attestation LAB, Backend V111 / Attestation V1–V7.
+> **Merge HOLD / Production HOLD / NO RELEASED PERMIT.**
+> Актуальный статус и открытые gates — раздел 25; разделы 0–24 сохраняют требования и историю.
+> Последний предоставленный HEAD: `d7ff0e23`; CI 10/10 наблюдался на предыдущем checkpoint
+> `47c76e81`, не переносится на новый SHA. PR #19 открыт по последним предоставленным данным.
+> Основа ревизии: технические отчёты, Git log/diff и конфигурации CI из архива 25.12.2026.
+> Полный исходный код, свежие отчёты CI и production acceptance в архив не входят.
 > **Область:** USER, ADMIN, SUPER_ADMIN; чаты, отдельные сообщения, AI-запросы, документы, базы знаний,
 > учётные записи, администраторы, организации, модели, секреты, производные данные, выгрузки, резервные
 > копии, аудит.
@@ -27,7 +28,9 @@
 - [20. Уведомления R2.4](#20-r24--уведомления-и-контекстные-обращения-кандидат)
 - [21. Текущий статус R2.5.6a](#21-текущий-статус-r256a)
 - [22. R2.6 — независимое рассмотрение](#22-r26--независимое-рассмотрение)
-- [23. Текущий статус V110 и Identity Lab](#23-текущий-статус-v110-и-identity-lab)
+- [23. Исторический срез V110 и Identity Lab (28.11.2026)](#23-текущий-статус-v110-и-identity-lab)
+- [25. Актуальный checkpoint 25.12.2026](#25-актуальный-checkpoint-25122026)
+- [24. Исторический checkpoint 17.12.2026](#24-текущий-статус-план-завершения-r3a-и-контроль-объёма-работ)
 
 ---
 
@@ -2223,6 +2226,8 @@ retention/hold/fencing, реальное storage/provider/backup evidence. Ну�
 
 ## 23. Текущий статус V110 и Identity Lab
 
+> Исторический срез версии 1.4. Актуальная приёмка и следующие этапы — раздел 24.
+
 **Срез: 28.11.2026.** Раздел 23 уточняет текущий статус, но не отменяет критерии безопасности,
 архитектуру и условия release gate предыдущих разделов. Это локальные доказательства, не production GO.
 
@@ -2313,3 +2318,373 @@ Git push разрешён как checkpoint разработки после пр
 Merge/production rollout требуют отдельной проверки GitHub Actions и release gates. Нужны конечный
 SHA, frontend CI/E2E, staging, восстановление backup, production TLS/IdP/KMS, аудит enrollment,
 независимые полномочия, durable replay protection, атомарный execution gate и ресурсные доказательства.
+---
+
+## 24. Текущий статус, план завершения R3a и контроль объёма работ
+
+> Исторический срез версии 1.5. Для текущих статусов использовать раздел 25.
+
+**Срез: 17.12.2026.** Этот раздел обновляет статусы, а не требования разделов 0–23. Он не разрешает
+production rollout, не открывает destructive endpoint и не отменяет отдельную приёмку каждого ресурса.
+
+### 24.1. Проверяемый checkpoint
+
+- Репозиторий: `Amid-1/Safeai-desk`, [PR #19](https://github.com/Amid-1/Safeai-desk/pull/19),
+  ветка `fix/knowledge-upload-confirmation-20261025`, PR открыт, не объединён.
+- SHA: `efc1df6154912597c6476995119f9bce0fa93200`, этап R3a.1d.4b.3d.2a.
+- База изменений: `09436418ee492e4daf2b7625a86825a16b25cbc1` (3d.1).
+- По локальному Git-аудиту: пять патчей с проверенными SHA-256, 18 файлов, +1641/-108 строк;
+  ожидаемое и подготовленное дерево `9551438f9d656cdca35ed246a0e0653359c7759c` совпали,
+  `COMMITTED PATCH IDENTITY PASS`, push успешен. Два локальных изменения `.idea` не включены.
+- Backend V111: локальный запуск и UI наблюдались; свежий Maven verify завершился успешно.
+  Attestation V1–V7: реальные psql и Flyway на disposable PG16, не утверждение о production-БД.
+- Локальная приёмка: `TRUSTED SOURCE FINAL FULL LAB PASS: 263 reviewed files; no PERMIT; Production HOLD`.
+- Remote CI: десять из десяти обязательных workflow завершены `success` на указанном SHA;
+  проверено через GitHub. Это приёмка checkpoint, не аудит всей платформы и не разрешение merge.
+
+| Workflow | Run ID | Результат |
+| --- | ---: | --- |
+| Политика CI/CD | 50146967319 | PASS |
+| Provider data assurance | 50146967346 | PASS |
+| Docker и Compose | 50146967310 | PASS |
+| Проверка фронтенда | 50146967317 | PASS |
+| PostgreSQL Noble candidate (native amd64) | 50146967327 | PASS |
+| Qodana | 50146967392 | PASS |
+| Security и зависимости | 50146967304 | PASS |
+| Browser UI и staging E2E | 50146967446 | PASS |
+| Attestation Security CI | 50146967329 | PASS |
+| Проверка бэкенда | 50146967466 | PASS |
+
+Ссылки на результаты: `https://github.com/Amid-1/Safeai-desk/actions/runs/<Run ID>`.
+Статус workflow с названием staging E2E не заменяет отдельные evidence production-подобного
+окружения, восстановления production backup, TLS, ключей, реальных операторов и внешних провайдеров.
+
+### 24.2. Локальные результаты приёмки и границы доказательства
+
+| Проверка | Результат |
+| --- | --- |
+| Backend Maven verify | 3287 тестов, 0 failures, 0 errors, 6 reviewed skips |
+| Backend V111 | 5 real PostgreSQL cases; discovery PASS |
+| Attestation standalone Java | 789 проверок, включая 45 diagnostic admission checks |
+| Attestation JUnit | 11/11, без пропусков |
+| Python CI | 160/160 по ранее предоставленным результатам |
+| PostgreSQL psql | 314 + 15 migration checks |
+| PostgreSQL Flyway | 314 + 31 migration checks |
+| V6 receipt reader | 73/73 SQL only |
+| V7 signing confirmation | 39/39 SQL only |
+| V3 live JDBC | 12/12, disposable DB |
+| OpenBao Live | PASS; lab keys; no released PERMIT |
+| JAR/CLI boundary | PASS |
+| Reviewed-source inventory | 263 файла, FULL LAB PASS |
+
+Покрытие Backend: LINE 85.9%, BRANCH 69.0%; erasure LINE 93.9%, BRANCH 75.2%.
+Attestation: LINE 1076/1325 (81.21%), BRANCH 896/1297 (69.08%),
+INSTRUCTION 7081/8598 (82.36%). Обязательные baseline сохранены. Незначительное изменение
+покрытия audit (85.9/69.1 против прежних 86.0/69.2) не нарушило пороги.
+Повторные прогоны, JUnit-обёртки и поднаборы не суммировать как независимые тесты.
+Python используется для запуска контейнеров, проверок SQL/ACL, Flyway, сборки и CI gates;
+Java/JUnit проверяет прикладные контракты. Не переносить тесты между языками ради унификации.
+
+Локальные журналы: `$HOME/SafeAI-Audit/3d2a-v7-scope-final-acceptance/`.
+Проверены SHA-256 семи логов (`java`, `python`, `psql`, `maven`, `permit`, `backend`, `final-gate`),
+`staged.diff` и `expected-tree`; `committed.diff` совпал со staged diff.
+Артефакты и оригиналы пяти патчей хранить вне Git; не публиковать секреты и необработанные логи.
+
+### 24.3. Функциональный результат и пределы текущей реализации
+
+- R0–R2.6a: существующие intake/review/hold/registry/UI и история — ранее локально принятые
+  компоненты; текущие общие Backend/Frontend/E2E workflow зелёные. Не объявлять по ним
+  доказанными все исторические P0-сценарии, юридические процедуры и runtime routes из проекта API.
+- R3a.1d.3c / Fix1–Fix4: лабораторные identity binding, step-up, persistent intent, canonical
+  evidence, независимые authority/inventory/trust readers, cryptographic V3; приняты предыдущие
+  лабораторные checkpoint. Это не доказательство production IdP/MFA и независимости физических лиц.
+- R3a.1d.4b.3a–3c.2b: OpenBao boundary, отдельные lab keys, issuer core, durable reservation,
+  signing outcome journal, отдельная роль verifier, dependency/security remediation — приняты.
+- 3d.1: согласованность intent/receipt/candidate/state и неизменяемое окно допуска проверены
+  45 сценариями. Контракт диагностический: совпадение входов само по себе не доказывает provenance.
+- 3d.2a / V6: новая роль `safeai_receipt_reader` (NOLOGIN при bootstrap), единственная новая
+  read-only функция `persistent_intent_lab.read_committed_receipt`. Чтение сверяет committed intent,
+  receipt, consumption, события и текущие bindings/epoch в одном snapshot, проверяет canonical bytes,
+  ACL и deadline; не потребляет события повторно, не подписывает и не удаляет данные.
+- 3d.2a / V7: усиление подтверждений signing journal, повторная проверка времени после чтения,
+  отказ для транзакции с назначенным write XID, ограничение ожидания блокировок, проверка ACL,
+  ключей и внутренних FK triggers. Сигнатуры, OID и права заменяемых функций сохранены;
+  V1–V5 не переписывались. SQL не проверяет Ed25519; 2s lock_timeout не ограничивает всё время запроса.
+- Реальные PG/OpenBao lab прогоны подтверждают проверенные сценарии резервирования, отказа, replay,
+  восстановления последнего dump, crash recovery и неизвестного исхода. Они не доказывают защиту от
+  восстановления старого доверенного состояния, скомпрометированного администратора или всех сетевых сбоев.
+
+Источники по фиксированному SHA:
+
+- [3d.1 — Trusted Source Admission Contract](https://github.com/Amid-1/Safeai-desk/blob/efc1df6154912597c6476995119f9bce0fa93200/docs/erasure/R3a.1d.4b.3d.1-trusted-source-admission-contract.md)
+- [3d.2a — Persistent Receipt Reader](https://github.com/Amid-1/Safeai-desk/blob/efc1df6154912597c6476995119f9bce0fa93200/docs/erasure/R3a.1d.4b.3d.2a-persistent-receipt-reader.md)
+- [3d.2a — V5 Signing Confirmation Hardening](https://github.com/Amid-1/Safeai-desk/blob/efc1df6154912597c6476995119f9bce0fa93200/docs/erasure/R3a.1d.4b.3d.2a-v5-signing-confirmation-hardening.md)
+
+**Не реализовано в полном объёме:** независимый Java/JDBC admission V6, семантическая интеграция
+новых доказательств с issuer, сквозная revalidation, внешний anti-rollback witness, production
+runtime/credential isolation, новый end-to-end execution path и proof of erasure. Старый issuer
+проверяет лабораторные envelope; синтетические источники не считаются доверенными production inputs.
+Новые API identity/receipt/execution не активированы. UI и успешная сборка не подтверждают удаление.
+
+### 24.4. Зафиксированная последовательность Independent PERMIT
+
+| Этап (префикс R3a.1d.4b.) | Результат / статус |
+| --- | --- |
+| 3a | OpenBao Boundary & Key Isolation — принято, CI 10/10 |
+| 3b | Independent Issuer Core Integration — принято, CI 10/10 |
+| 3c.1 | Durable Reservation Integration — принято, CI 10/10 |
+| 3c.2 | Durable Signing Outcome Journal — принято, CI 10/10 |
+| 3c.2a | Signing Journal Security Hardening — принято, CI 10/10 |
+| 3c.2b | Dependency Security Remediation — принято, CI 10/10 |
+| 3d.1 | Trusted Source Admission Contract — принято, CI 10/10 |
+| 3d.2a | Persistent Receipt Reader & Signing Hardening — принято, CI 10/10 |
+| 3d.2b | Independent JDBC Adapter & Identity Verification — NEXT / не реализован |
+| 3d.3 | Independent Authority & Inventory Admission — предстоит |
+| 3d.4 | Trusted Semantic Evidence Integration — предстоит |
+| 3d.5 | Pre-sign / Post-sign Revalidation — предстоит |
+| 3d Final | Full Live Laboratory Acceptance — предстоит |
+| 3e | External Trust Witness & Anti-Rollback — предстоит |
+| 3f | Independent Signer Runtime Isolation — предстоит |
+| 3 Final | Complete Independent PERMIT Signer — предстоит |
+
+**3d.2b — обязательный следующий функциональный результат.** Java получает independently verified
+committed receipt и текущие identity bindings из V6, не доверяя входному Receipt как доказательству.
+Критерии закрытия:
+
+1. Отдельный datasource/credential `safeai_receipt_reader`, свежая логическая JDBC-сессия,
+   autocommit, READ COMMITTED, read-only; отсутствие доступа к регистрации, consume и signing.
+2. PreparedStatement, ограниченные query/network wait и строгий результат из одной строки;
+   zero/multiple rows, null, malformed bytes, SQL/transport/close failures дают отказ.
+3. Точная сверка зарегистрированных canonical intent/context bytes, digest, operation, permit,
+   событий, текущих actor bindings/epoch, timestamps и исходного deadline; не создавать новые ID.
+4. Монотонность наблюдений и исходное окно 3d.1 сохраняются; чтение не расширяет срок,
+   не повторяет consume и не разрешает повторное подписание после ambiguous commit.
+5. Java/JUnit negative cases и реальный PG16/JDBC E2E (committed, rollback, revoke, epoch drift,
+   mismatch, expiry, ACL/connection failure); полный gate, проверка diff и CI 10/10.
+   Точный набор классов/SQL определяется по исходникам, не резервируется новая миграция без дефекта.
+
+Критерии следующих этапов [ПРОЕКТ]:
+
+| Этап | Измеримый выход |
+| --- | --- |
+| 3d.3 | Реальные независимые V109/V110 authority и V111 inventory; изменённые grant/hold/scope/version отклоняются |
+| 3d.4 | Связать подлинные identity/authority/inventory/trust evidence с verifier; сохранить domain separation, не переклеивать lab signatures |
+| 3d.5 | Re-read источников перед reservation, signing, после signing и при outcome confirmation; сохранить исходное окно, отказ при drift |
+| 3d Final | Сквозной lab path с настоящими JDBC/PG/OpenBao, без synthetic source для нового пути; отрицательные сценарии и no released PERMIT |
+| 3e | Независимый внешний trust witness, обнаружение rollback/старого snapshot, deny при недоступности; проверка старого restore |
+| 3f | Отдельный signer runtime, credentials, ограниченные сетевые/ключевые права, verifier separation; тесты обхода границы |
+| 3 Final | Полная совместная приёмка Independent PERMIT; проверенное разрешение в контролируемом контуре, не production rollout |
+
+3d.5 не заменяет R3a.1d.5; наблюдение из одной БД не создаёт атомарный snapshot разных БД.
+Криптографическая подпись разрешения не является доказательством физического стирания.
+
+### 24.5. Критический путь до первого законченного пользовательского сценария
+
+| Этап | Результат, который должен быть продемонстрирован |
+| --- | --- |
+| R3a.1d.4b.3 Final | Complete Independent PERMIT Signer — контролируемый lab результат |
+| R3a.1d.5 | Replay & Concurrency Security — одноразовый допуск, гонки, отзыв, ambiguous outcomes |
+| R3a.1d.4c.4 | Production Runtime — конфигурация, раздельные роли и credentials, health, отказ без источников |
+| R3a.1d.6 | End-to-End Integration — реальный case связан с проверенным разрешением; не включать удаление раньше gate |
+| R3a.2 | Atomic Execution Worker — общий gate legacy/new, атомарное потребление permit и первый безопасный шаг |
+| R3a.3 | Signed Receipts + Obligation Registry — проверка результата и честный перечень оставшихся копий |
+
+**Первый вертикальный сценарий R3a [ПРОЕКТ]:** владелец создаёт заявку на стирание содержимого своего
+чата; проверяются личность, tenant, полномочия, policy/hold, состав данных и версия; независимое
+согласование выполняется согласно утверждённой risk policy. После всех перечисленных gates worker
+однократно исполняет ровно согласованный scope. Проверяется состояние хранилищ, выдаётся receipt
+с доказанными результатами и исключениями. Изменение scope, отзыв прав, hold, повтор и сбой сети
+должны приводить к предусмотренному отказу или reconciliation, а не ложному успеху.
+Демонстрация — только синтетический tenant в изолированной среде до отдельного release decision.
+Сценарий не обещает DELETE строки chat_sessions, стирание финансовой истории или внешних backup.
+
+### 24.6. Полная дорожная карта после checkpoint
+
+| Этап | Статус |
+| --- | --- |
+| R0–R2.6a | Существующие компоненты; ранее локально приняты, ограничения 24.3 |
+| Fix1–Fix4 | Trusted Source Evidence V3 — lab принято |
+| R3a.1d.4b.3a–3d.2a | Independent PERMIT, принятые checkpoint — CI 10/10 |
+| R3a.1d.4b.3d.2b–3d Final | Trusted Source Admission & Semantic Verification — NEXT / в работе |
+| R3a.1d.4b.3e | External Trust Witness & Anti-Rollback — предстоит |
+| R3a.1d.4b.3f | Independent Signer Runtime Isolation — предстоит |
+| R3a.1d.4b.3 Final | Complete Independent PERMIT Signer — предстоит |
+| R3a.1d.5 | Replay & Concurrency Security — предстоит |
+| R3a.1d.4c.4 | Production Runtime — предстоит |
+| R3a.1d.6 | End-to-End Integration — предстоит |
+| R3a.2 | Atomic Execution Worker — предстоит |
+| R3a.3 | Signed Receipts + Obligation Registry — предстоит |
+| R3b | Отдельные сообщения и ответы AI — предстоит |
+| R4 | Документы — предстоит |
+| R5 | Базы знаний — предстоит |
+| R6 | Пользователи и администраторы — предстоит |
+| R7 | Модели и API-ключи — предстоит |
+| R8 | Закрытие организаций — предстоит |
+| R9 | Production GO — NO-GO |
+
+Нумерация сохранена из принятой дорожной карты. Порядок выполнения определяется зависимостями,
+а не лексикографическим порядком номеров. Общие механизмы R3a переиспользуются в R3b–R8,
+но не заменяют отдельный inventory, ACL, executor, legal/storage evidence и gate каждого ресурса.
+
+### 24.7. Управление объёмом работ: не ослабляем, только усиливаем и завершаем
+
+[РЕШЕНИЕ] Утверждённое направление: сохранить все обязательные защитные требования, но прекратить
+бесконечное дробление этапов без измеримой функциональной пользы.
+
+**Правила разработки:**
+
+1. Не переписывать принятый компонент без воспроизводимого дефекта, нового обязательного требования
+   или доказанной интеграционной несовместимости. Повторный аудит сам по себе не повод для патча.
+2. Не вводить подэтап ради «идеальности». Новый блокирующий этап требует конкретного нарушенного
+   инварианта, доказательства риска, минимального исправления, теста и ясного критерия закрытия.
+3. Каждый этап имеет фиксированный функциональный результат, границы изменений и Definition of Done
+   до начала реализации. Положительные и отрицательные тесты должны проверять именно этот результат.
+4. После 3 Final переходить к Replay/Concurrency, Production Runtime, E2E и Atomic Execution Worker
+   по зафиксированной последовательности. Не возвращаться к уже принятым слоям без основания.
+5. Не задерживать функциональность из-за косметических IDE inspections, стиля или необязательного
+   рефакторинга. Предупреждение сначала классифицировать: реальный дефект или ограничение анализатора.
+   Не выключать защитные проверки и не менять SQL migration только ради подсветки.
+
+**Три категории решений [РЕШЕНИЕ]:**
+
+| Категория | Действие |
+| --- | --- |
+| Блокер безопасности/корректности | Нарушен обязательный инвариант, ACL, изоляция, integrity, replay, retention, криптография или доказательство результата. Исправить и проверить до закрытия gate |
+| Интеграционный блокер | Без исправления невозможно выполнить утверждённый результат либо получить обязательное evidence. Исправить минимальным изменением в текущем scope |
+| Неблокирующее улучшение | Нет нарушения обязательных требований и текущего функционального результата. Зафиксировать риск, владельца/этап и критерий возврата в backlog; не задерживать checkpoint |
+
+При неопределённости, затрагивающей обязательное требование, считать gate открытым, пока нет
+доказательства. Нельзя переклассифицировать обязательный production gate в необязательный backlog.
+Классификация не означает автоматическое принятие CVE или риска; существующая security policy действует.
+
+**Definition of Done каждого этапа:**
+
+- Зафиксирован ожидаемый функциональный выход и связь с разделами 0–15 / актуальным планом.
+- Изменения минимально необходимы, проверены diff и immutable migration history; старые защитные
+  контракты, deny-by-default, WORM, crypto domains, ACL, JaCoCo thresholds, Trivy/npm audit сохранены.
+- Реальные интеграционные проверки выполняются там, где заявляется реальная интеграция;
+  mock не заменяет live acceptance. Нет фиктивных PASS, сниженных порогов или пропущенных gate.
+- Полная локальная приёмка, точный staged/committed tree, remote CI 10/10 на том же SHA,
+  краткое описание результата и известных ограничений. После этого этап закрывается и начинается следующий.
+- Новая блокирующая работа фиксируется в журнале решения: `defect/requirement`, evidence,
+  violated invariant, affected scope, minimal fix, acceptance criteria, release gate, owner.
+  В отсутствие такого основания принятый этап не открывается повторно.
+
+**Метрики прогресса:** функциональные результаты, закрытые интеграционные границы и успешные
+сквозные сценарии; число тестов/строк/коммитов только вспомогательно. Не вычислять процент готовности
+по числу строк или этапов с разной трудоёмкостью. Для текущего checkpoint цель 3d.2b — получение
+проверенного committed receipt в Java, а не очередное повышение счётчика тестов само по себе.
+
+### 24.8. Управляемость Git и независимый review
+
+PR #19 на текущем SHA содержит 158 коммитов и 1377 изменённых файлов. Это риск масштаба review,
+а не основание отказываться от уже разработанной архитектуры. Дальнейшие меры [РЕШЕНИЕ]:
+
+- Сохранить историю и текущий SHA. Не делать force-push, массовый squash или перенос коммитов
+  без отдельного согласования и проверяемого соответствия деревьев.
+- Разделить review на связанные блоки: intake/review/UI; backend admission/authority/inventory;
+  Attestation identity/receipt/evidence; signer/journal/OpenBao; CI/infra; затем integration/execution.
+  Проверять каждый блок по его зависимостям и invariant checklist, фиксировать результаты на SHA.
+- Для новых этапов сохранять небольшие тематические checkpoint-коммиты с тестами и отдельным scope.
+  Отдельные PR возможны только после согласованного плана базовых веток и доказанной целостности;
+  не объединять незавершённый контур ради уменьшения размера PR.
+- До merge провести интеграционный review всей связанной цепочки и final CI на merge candidate,
+  проверить отсутствие legacy bypass, секретов, незаявленных миграций/ACL и runtime-активации.
+- Любой новый commit получает собственное CI/evidence; статус 10/10 текущего SHA не переносится автоматически.
+
+### 24.9. Неизменные release gates и открытые ограничения
+
+Сохраняются требования разделов 0–23, в том числе независимость человеческих субъектов,
+production IdP/MFA/TLS, защита секретов, актуальные grants и legal holds, tenant isolation,
+immutable migration history (Backend V1–V111, Attestation V1–V7), reviewed ACL, WORM,
+replay/fencing, fail-closed, external witness, legacy/new common gate и проверяемые obligations.
+Применённые миграции не переписывать; новая миграция только аддитивно по актуальному Git/Flyway
+history. Existing V5 lab provisioning V6/V7 — по отдельной reviewed процедуре, не production runbook.
+
+Не подтверждены этой ревизией: полноценное production OIDC/step-up для независимых реальных лиц,
+production deployment/backup restore, external anti-rollback, полный JDBC admission/issuer/runtime,
+реальное удаление через новый case workflow, все внешние/backup obligations, юридические решения
+раздела 15 и отдельные resource-specific gates. Сохранить все действующие security/CI policy.
+
+`openapi-erasure.yaml` версии 1.5.0-design-v111-attestation-v7 отражает этот checkpoint,
+но остаётся TARGET_DESIGN_NOT_RUNTIME. Paths, components, security и целевая семантика не меняются.
+Не генерировать runtime client из объединённого design-файла.
+
+**Решение на 17.12.2026:** 3d.2a принят (FULL LAB PASS + Remote CI 10/10),
+3d.2b — GO на разработку, не на развёртывание; PR #19 merge HOLD; R9 Production GO — NO-GO.
+
+
+## 25. Актуальный checkpoint 25.12.2026
+
+### 25.1. Реализация и доказательства
+
+Статус «реализован в LAB» означает наличие описанной реализации и тестового контура,
+а не независимую повторную приёмку на текущем SHA. Отчёты отдельных этапов содержат
+как результаты предыдущих checkpoint, так и ожидаемые критерии своих этапов.
+
+| Этап | Статус | Коммит |
+| --- | --- | --- |
+| 3d.2b JDBC receipt / identity | LAB | `9863085b` |
+| 3d.3 Authority / inventory | LAB | `a4990e1a` |
+| 3d.4 Semantic evidence | LAB | `9e8e3a45` |
+| 3d.5 Pre/post-sign revalidation | LAB | `418c5b4d` |
+| 3d Final Full live laboratory | LAB, заявлено завершение | `9356735d` |
+| 3e.1 External witness | LAB | `154878fb` |
+| 3e.2 Persistent witness | LAB | `c8f7c15f` |
+| 3e.3 Witness restore | LAB | `c8f7c15f` |
+| 3f Isolated Transit | LAB | `c8f7c15f` |
+| 3 Final Independent PERMIT | OPEN | — |
+
+Технические основания (относительно данного файла):
+
+- [R3a.1d.4b.3 — final-live-witness](../erasure/R3a.1d.4b.3-final-live-witness.md)
+- [R3a.1d.4b.3d — Final-full-live-laboratory-acceptance](../erasure/R3a.1d.4b.3d-Final-full-live-laboratory-acceptance.md)
+- [R3a.1d.4b.3d.2b — independent-jdbc-receipt](../erasure/R3a.1d.4b.3d.2b-independent-jdbc-receipt.md)
+- [R3a.1d.4b.3d.3 — independent-authority-inventory-admission](../erasure/R3a.1d.4b.3d.3-independent-authority-inventory-admission.md)
+- [R3a.1d.4b.3d.4 — trusted-semantic-evidence-integration](../erasure/R3a.1d.4b.3d.4-trusted-semantic-evidence-integration.md)
+- [R3a.1d.4b.3d.5 — pre-post-sign-revalidation](../erasure/R3a.1d.4b.3d.5-pre-post-sign-revalidation.md)
+- [R3a.1d.4b.3e.1 — external-trust-witness](../erasure/R3a.1d.4b.3e.1-external-trust-witness.md)
+- [R3a.1d.4b.3e.2 — persistent-witness](../erasure/R3a.1d.4b.3e.2-persistent-witness.md)
+- [R3a.1d.4b.3e.3 — witness-restore](../erasure/R3a.1d.4b.3e.3-witness-restore.md)
+- [R3a.1d.4b.3f — isolated-transit](../erasure/R3a.1d.4b.3f-isolated-transit.md)
+
+### 25.2. Граница интегрированного LAB
+
+- V6 receipt, V110 authority и V111 inventory читаются независимо, с исходным Prepared,
+  ограниченными сроками и отдельными credentials. Между БД нет атомарного snapshot.
+- Witness использует свежие nonce, подписанный head и CAS; восстановление старых и смешанных
+  snapshots проверяется относительно внешнего лабораторного anchor.
+- Финальный тест объединяет witness и isolated Transit: 3 anchors, 9 challenges, 2 workers.
+  Это ожидаемые обязательные маркеры report gate, не новый измеренный результат данной ревизии.
+- Stable trust: 4 challenges / 1 Transit / VERIFIED; rotation before: 2 / 0 / UNKNOWN;
+  rotation after: 3 / 1 / DENIED. Подписывается диагностический envelope, не Backend PERMIT.
+- Launcher и host остаются доверенными. Durable external floor после полного restart,
+  независимое администрирование, production custody и authenticated channel не приняты.
+
+### 25.3. Следующий функциональный gate
+
+Завершить 3 Final: canonical issuer path, независимые основания и durable external floor,
+проверяемая изоляция signer и согласованная авторизация точного scope, policy и legal holds.
+Не преобразовывать LAB evidence в production proof и не включать destructive runtime.
+Конкретные критерии раздела 24.4 сохраняются; реализацию недостающих требований согласовать
+по фактическим исходникам, без повторного открытия принятых компонентов без дефекта.
+Далее сохраняется последовательность разделов 24.5–24.7: replay/concurrency, runtime, E2E,
+atomic worker, receipts/obligations и resource-specific gates R3b–R9.
+
+### 25.4. Merge Gate и CI/CD
+
+- Сохранить историю PR #19 и резервную ветку; не переписывать коммиты.
+- Проверить exact-SHA CI на новом кандидате после документационных изменений.
+- Проверить фактический список required checks в активном Ruleset main и bypass settings.
+- Провести интеграционный review по блокам из 24.8, включая legacy bypass, секреты,
+  миграции, ACL, runtime flags, упаковку и неизменность обязательных security gates.
+- Production release и deploy имеют только workflow_dispatch; deploy использует environment
+  production. Отсутствие настроенного environment не является защитой от ручного запуска.
+- Browser CI не доказывает deployed staging: соответствующий job запускается вручную на main.
+- Release preflight требует 12 именованных check runs на exact SHA; это не то же самое,
+  что 10 workflow runs PR. Noble candidate имеет path filters и отдельный trigger.
+- До production отдельно настроить environment protection и проверить restore, IdP/MFA/TLS,
+  WORM, реальные provider obligations и все release gates из 24.9.
+
+**Решение:** Merge HOLD до документированного интеграционного review и final CI на кандидате,
+Production HOLD независимо от merge. NO RELEASED PERMIT; новый destructive executor disabled.

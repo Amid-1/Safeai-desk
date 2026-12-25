@@ -2,8 +2,8 @@ openapi: 3.1.0
 jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
 info:
   title: SafeAI Desk — Erasure Case Management API
-  version: 1.4.0-design-v110-identity-lab
-  summary: Target design with V110 local status; Identity Lab acceptance pending; not a runtime contract
+  version: 1.6.0-design-v111-attestation-v7
+  summary: Target design; integrated Attestation laboratory; not a runtime contract
   description: |
     DESIGN ONLY / NO PRODUCTION GO.
     This specification does not enable any destructive endpoint.
@@ -13,9 +13,11 @@ info:
     R2.6 is independent review acceptance, not an executor rollout or new public API.
     Physical execution through the case workflow remains disabled; legacy operations are separate.
     The R2.x statements above and the route-map/acceptance extensions below are historical design snapshots.
-    See roadmap.md version 1.4 / 28.11.2026, section 23, for current evidence and pending gates.
-    V110 is applied locally. Identity Lab is under acceptance; no identity runtime API or executor is enabled
-    by this document. The existing path and schema design is unchanged from version 1.3.
+    See roadmap.md version 1.6 / 25.12.2026, section 25, for current status and pending gates.
+    Backend V111 is reported locally; Attestation V1-V7 passed disposable lab acceptance and all ten CI
+    workflows on efc1df6154912597c6476995119f9bce0fa93200. No identity runtime API or executor is enabled.
+    The R1/R2 route-map and release descriptions are preserved historical design snapshots, not current
+    acceptance claims. The existing path, schema and security design is unchanged from version 1.5.
     This file is the single manually maintained specification for this design.
     Any workspace-only view must be derived from this file, not maintained independently.
     Original paths/schemas are TARGET_DESIGN_NOT_RUNTIME unless explicitly marked otherwise.
@@ -116,7 +118,7 @@ x-safeai-r25-acceptance:
   pendingEvidence: Full Maven verify, real PostgreSQL HTTP/runtime ACL, frontend CI, full Playwright and GitHub Actions for final revision.
   execution: NOT_AVAILABLE
   completionProven: false
-x-safeai-current-checkpoint:
+x-safeai-historical-checkpoint-v1-4:
   asOf: '2026-11-28'
   status: LOCAL_V110_APPLIED_IDENTITY_LAB_ACCEPTANCE_PENDING
   evidence:
@@ -144,6 +146,202 @@ x-safeai-current-checkpoint:
     Historical R2 route-map labels are preserved; they are not current acceptance claims.
     No new runtime endpoints, schema or security declarations are introduced in this revision.
     Do not use this combined target design for runtime client generation.
+x-safeai-historical-checkpoint-v1-5:
+  asOf: '2026-12-17'
+  status: R3A_1D_4B_3D_2A_FULL_LAB_AND_REMOTE_CI_ACCEPTED
+  git:
+    repository: Amid-1/Safeai-desk
+    pullRequest: 19
+    branch: fix/knowledge-upload-confirmation-20261025
+    commit: efc1df6154912597c6476995119f9bce0fa93200
+    baseCommit: 09436418ee492e4daf2b7625a86825a16b25cbc1
+    reviewedTreeReported: 9551438f9d656cdca35ed246a0e0653359c7759c
+    patchIdentity: PASS
+    pullRequestState: OPEN
+    merged: false
+    changedFilesInCommit: 18
+    pullRequestCommits: 158
+    pullRequestChangedFiles: 1377
+  evidence:
+    backendFlywayVersionReported: 111
+    backendReadinessReported: UP
+    backendTestsReported: 3287
+    backendFailuresReported: 0
+    backendErrorsReported: 0
+    backendSkippedReported: 6
+    backendV111RealPostgresCases: 5
+    attestationFlywayVersions: [1, 2, 3, 4, 5, 6, 7]
+    attestationDatabaseScope: DISPOSABLE_LAB_ONLY
+    javaStandaloneChecks: 789
+    junitPassed: 11
+    junitSkipped: 0
+    diagnosticAdmissionChecks: 45
+    pythonCiChecksReported: 160
+    postgresChecks: 314
+    psqlMigrationChecks: 15
+    flywayMigrationChecks: 31
+    persistentReceiptSqlChecks: 73
+    signingConfirmationSqlChecks: 39
+    v3RealJdbcCases: 12
+    openBaoLive: PASS_LAB_KEYS_ONLY
+    packageBoundary: PASS
+    coverageBaseline: PASS
+    reviewedSourceFiles: 263
+    finalGate: FULL_LAB_PASS_NO_PERMIT_PRODUCTION_HOLD
+    localEvidenceIntegrity: PASS_REPORTED
+    finalGitShaAndCi: VERIFIED_REMOTE_CI_10_OF_10
+    remoteCi:
+      required: 10
+      successful: 10
+      workflowRuns:
+        ciPolicy: 50146967319
+        providerDataAssurance: 50146967346
+        dockerCompose: 50146967310
+        frontend: 50146967317
+        postgresNoble: 50146967327
+        qodana: 50146967392
+        securityDependencies: 50146967304
+        browserUiStagingE2e: 50146967446
+        attestationSecurity: 50146967329
+        backend: 50146967466
+    productionOidcMfaAndHumanIndependence: NOT_CONFIRMED
+    productionStagingAndBackupRestore: NOT_CONFIRMED
+  admissionContract: DIAGNOSTIC_CONSISTENCY_ONLY
+  receiptReader: SQL_BOUNDARY_ACCEPTED_JDBC_ADAPTER_PENDING
+  signingJournal: LAB_HARDENING_ACCEPTED
+  independentPermitSigner: PARTIAL_LAB_INTEGRATION
+  runtimeIdentityIntegration: NOT_CONNECTED
+  productionRuntime: NOT_ACCEPTED
+  externalAntiRollbackWitness: PENDING
+  caseExecution: NOT_AVAILABLE
+  completionProven: false
+  releasedPermit: false
+  mergeGo: HOLD
+  productionGo: HOLD
+  nextPhase: R3a.1d.4b.3d.2b Independent JDBC Adapter & Identity Verification
+  nextPhaseDevelopment: GO
+  notes: |
+    Local evidence is based on supplied acceptance logs and Git audit; remote workflow conclusions
+    were checked on the exact commit. SQL V6/V7 and earlier lab components are accepted within scope.
+    Test counts overlap; do not aggregate them as distinct cases. CI success does not establish a
+    production deployment, complete threat-model coverage, or production backup restoration.
+    V6 reads committed receipt and active bindings without another consume. V7 hardens journal
+    confirmation, ACL and deadline checks. Neither supplies the complete trusted issuer path.
+    No public runtime routes, DTOs, security schemes or authorization declarations are changed.
+    The historical checkpoint above is retained for traceability. Do not generate a runtime client.
+x-safeai-historical-development-control-v1-5:
+  asOf: '2026-12-17'
+  authority: roadmap.md version 1.5 section 24
+  scope: DEVELOPMENT_GOVERNANCE_ONLY_NOT_RUNTIME_AUTHORIZATION
+  principles:
+    - Preserve all mandatory security invariants, release gates, and existing accepted contracts.
+    - Do not reopen accepted components without evidenced defect, required change or integration incompatibility.
+    - Do not add a blocking subphase without an identified invariant, evidence, minimal fix and acceptance criteria.
+    - Each phase delivers a measurable functional result with real integration evidence where required.
+    - Continue the agreed integration and execution sequence after Complete Independent PERMIT acceptance.
+    - Cosmetic IDE warnings and optional refactoring do not block functional delivery.
+  blockerPolicy:
+    securityOrCorrectness: FIX_AND_VERIFY_BEFORE_GATE_CLOSE
+    requiredIntegration: MINIMAL_FIX_IN_CURRENT_SCOPE
+    nonBlockingImprovement: TRACK_IN_BACKLOG_WITH_OWNER_AND_RETURN_CRITERION
+    unresolvedMandatoryRequirement: GATE_REMAINS_OPEN
+  definitionOfDone:
+    - Scope and functional exit criteria recorded before implementation.
+    - Historical applied migrations, reviewed ACL, crypto domains, WORM, fail-closed and existing thresholds preserved.
+    - Required positive and negative tests and actual integration gates pass; no synthetic evidence for trusted inputs.
+    - Local acceptance, staged and committed tree identity, exact-SHA remote CI 10/10 and known limits documented.
+    - New blocking work has an evidenced defect or requirement, affected invariant, minimal fix and acceptance criteria.
+  reviewPolicy:
+    currentPullRequest: OPEN_NOT_MERGED
+    reviewByDependentComponent: true
+    preserveHistory: true
+    forcePushOrRewriteWithoutSeparateApproval: false
+    newCheckpointCommits: SMALL_SCOPED_WITH_TESTS
+    mergeCandidateFullReviewAndCiRequired: true
+  remainingSequence:
+    - R3a.1d.4b.3d.2b Independent JDBC Adapter & Identity Verification
+    - R3a.1d.4b.3d.3 Independent Authority & Inventory Admission
+    - R3a.1d.4b.3d.4 Trusted Semantic Evidence Integration
+    - R3a.1d.4b.3d.5 Pre-sign / Post-sign Revalidation
+    - R3a.1d.4b.3d Final Full Live Laboratory Acceptance
+    - R3a.1d.4b.3e External Trust Witness & Anti-Rollback
+    - R3a.1d.4b.3f Independent Signer Runtime Isolation
+    - R3a.1d.4b.3 Final Complete Independent PERMIT Signer
+    - R3a.1d.5 Replay & Concurrency Security
+    - R3a.1d.4c.4 Production Runtime
+    - R3a.1d.6 End-to-End Integration
+    - R3a.2 Atomic Execution Worker
+    - R3a.3 Signed Receipts + Obligation Registry
+    - R3b Message and AI response erasure
+    - R4 Document erasure
+    - R5 Knowledge base erasure
+    - R6 User and administrator erasure
+    - R7 Model lifecycle and API key removal
+    - R8 Tenant offboarding
+    - R9 Production GO (NO-GO until separate acceptance)
+  firstVerticalSlice: |
+    A synthetic tenant's authorized chat owner submits a scoped request; actual identity,
+    authority, policy, hold, immutable scope and risk-based independent review are verified.
+    Only after all mandatory gates, a worker atomically consumes the authorization and executes
+    the approved scope once, with verified receipts and residual obligations. No claim of
+    physical deletion of all copies. The legacy and new paths must share enforcement.
+  notes: |
+    Governance metadata cannot grant authority or change security policy. Security/CI thresholds
+    and resource-specific gates remain mandatory. No merge or production rollout authorized.
+x-safeai-current-checkpoint:
+  asOf: '2026-12-25'
+  status: INTEGRATED_LAB_IMPLEMENTED_ACCEPTANCE_REVIEW_PENDING
+  git:
+    reportedHead: d7ff0e23
+    previousCiCheckpoint: 47c76e81
+    previousWorkflowSuccessReported: 10
+    currentExactShaCi: NOT_VERIFIED
+    pullRequest: 19
+    merged: false
+  backendFlywayVersionReported: 111
+  attestationFlywayVersions: [1, 2, 3, 4, 5, 6, 7]
+  receiptReader: LAB_IMPLEMENTED
+  independentAdmission: LAB_IMPLEMENTED
+  semanticEvidence: LAB_IMPLEMENTED
+  signingRevalidation: LAB_IMPLEMENTED
+  externalAntiRollbackWitness: LAB_IMPLEMENTED_DURABLE_EXTERNAL_FLOOR_PENDING
+  isolatedTransit: LAB_ONLY
+  independentPermitSigner: FINAL_GATE_OPEN
+  runtimeIdentityIntegration: NOT_ACCEPTED
+  productionRuntime: NOT_ACCEPTED
+  caseExecution: NOT_AVAILABLE
+  completionProven: false
+  releasedPermit: false
+  mergeGo: HOLD
+  productionGo: HOLD
+  nextPhase: R3a.1d.4b.3 Final Complete Independent PERMIT Signer
+  notes: |
+    Technical reports describe disposable laboratory implementation and required evidence.
+    No fresh exact-SHA acceptance is claimed. Diagnostic signatures are not Backend PERMIT.
+    The launcher and host remain trusted; durable independent restart anchor is pending.
+    No runtime contract or destructive route is enabled by this metadata.
+x-safeai-development-control:
+  asOf: '2026-12-25'
+  authority: roadmap.md version 1.6 section 25
+  scope: DEVELOPMENT_GOVERNANCE_ONLY_NOT_RUNTIME_AUTHORIZATION
+  historicalPolicy: x-safeai-historical-development-control-v1-5
+  preserveAllPriorMandatoryGates: true
+  mergeCandidateFullReviewAndCiRequired: true
+  remainingSequence:
+    - R3a.1d.4b.3 Final Complete Independent PERMIT Signer
+    - R3a.1d.5 Replay & Concurrency Security
+    - R3a.1d.4c.4 Production Runtime
+    - R3a.1d.6 End-to-End Integration
+    - R3a.2 Atomic Execution Worker
+    - R3a.3 Signed Receipts + Obligation Registry
+    - R3b Message and AI response erasure
+    - R4 Document erasure
+    - R5 Knowledge base erasure
+    - R6 User and administrator erasure
+    - R7 Model lifecycle and API key removal
+    - R8 Tenant offboarding
+    - R9 Production GO (NO-GO until separate acceptance)
+
 paths:
   /api/erasure/requests/notifications:
     get:
