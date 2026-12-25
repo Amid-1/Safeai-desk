@@ -3,8 +3,8 @@
 """Run a disposable second PostgreSQL and separate Java VM against the Backend IT fixture.
 
 Only limited Backend source credentials reach the Attestation JVM; the full
-signing probe also receives disposable journal-role credentials and a scoped KMS
-token. Trust is root-signed by a separate publisher JVM; step-up events are synthetic.
+coordinator also receives disposable journal-role credentials. Only the isolated
+worker receives the scoped KMS token from this launcher. Trust is root-signed by a separate publisher JVM; step-up events are synthetic.
 """
 import argparse
 from contextlib import ExitStack
@@ -14,8 +14,8 @@ import hashlib
 from pathlib import Path
 import re
 import secrets
+import select
 import subprocess
-import tempfile
 import time
 import uuid
 
@@ -47,7 +47,133 @@ def require_local_docker() -> None:
         raise RuntimeError('Local Unix-socket Docker context required')
 
 
-def start_full_kms(stack: ExitStack, secret_values: list[str]) -> tuple[int, str, str]:
+def stage_signer(classes: Path, target: Path) -> None:
+    target.mkdir(mode=0o755)
+    current = target
+    for part in ('ru', 'safeai', 'attestation'):
+        current.chmod(0o755)
+        current = current / part
+        current.mkdir()
+    current.chmod(0o755)
+    for name in ('LabIsolatedTransit', 'LabEd25519', 'StrictJson'):
+        dest = current / (name + '.class')
+        dest.write_bytes((classes / dest.relative_to(target)).read_bytes())
+        dest.chmod(0o444)
+
+
+def read_exact(child: subprocess.Popen[bytes], size: int, deadline: float) -> bytes:
+    stream = child.stdout
+    if stream is None or not 1 <= size <= 96000:
+        raise RuntimeError('Invalid signer frame')
+    data = bytearray()
+    while len(data) < size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+            raise RuntimeError('Signer frame timed out')
+        chunk = os.read(stream.fileno(), size - len(data))
+        if not chunk:
+            raise RuntimeError('Signer frame truncated')
+        data.extend(chunk)
+    return bytes(data)
+
+
+def stop_child(child: subprocess.Popen[bytes]) -> None:
+    if child.poll() is None:
+        child.kill()
+    child.wait(timeout=5)
+
+
+def verify_isolation(info: dict, network: str, classes: Path, image_id: str) -> None:
+    host = info['HostConfig']
+    mounts = info['Mounts']
+    if (info['Image'] != image_id or not info['State']['Running']
+            or info['Config']['User'] != '10002:10002' or host['Privileged']
+            or not host['ReadonlyRootfs'] or host['CapAdd'] or host['CapDrop'] != ['ALL']
+            or not any(option in ('no-new-privileges', 'no-new-privileges=true')
+                       for option in host['SecurityOpt'])
+            or host['PidMode'] == 'host' or host['IpcMode'] != 'none'
+            or host['LogConfig']['Type'] != 'none' or host['PortBindings']
+            or set(info['NetworkSettings']['Networks']) != {network}
+            or len(mounts) != 1 or mounts[0]['Type'] != 'bind' or mounts[0]['RW']
+            or mounts[0]['Destination'] != '/worker'
+            or mounts[0]['Source'] not in {prefix + str(classes.resolve()) for prefix in
+                                           ('', '/host_mnt', '/run/desktop/mnt/host')}):
+        raise RuntimeError('Unexpected signer container boundary')
+
+
+def start_worker(stack: ExitStack, network: str, classes: Path, image_id: str,
+                 kms_name: str) -> subprocess.Popen[bytes]:
+    name = 'safeai-sign-' + uuid.uuid4().hex
+    stack.callback(docker, 'rm', '-f', name, required=False)
+    worker = subprocess.Popen([
+        'docker', 'run', '--name', name, '--pull', 'never', '--network', network,
+        '--read-only', '--user', '10002:10002', '--cap-drop', 'ALL', '--ipc', 'none',
+        '--security-opt', 'no-new-privileges', '--log-driver', 'none', '--pids-limit', '64',
+        '--memory', '256m', '--ulimit', 'core=0:0', '--mount',
+        f'type=bind,src={classes.resolve()},dst=/worker,readonly',
+        '--entrypoint', '/opt/java/openjdk/bin/java', '-i', image_id,
+        '-XX:-UsePerfData', '-XX:ActiveProcessorCount=2', '-Xmx64m',
+        '--limit-modules=java.base,jdk.crypto.ec', '-Dsun.net.http.retryPost=false',
+        '-cp', '/worker', 'ru.safeai.attestation.LabIsolatedTransit'],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    stack.callback(stop_child, worker)
+    if read_exact(worker, 6, time.monotonic() + 30) != b'READY\n':
+        raise RuntimeError('Isolated worker startup denied')
+    verify_isolation(json.loads(docker('inspect', name).stdout)[0], network, classes, image_id)
+    net = json.loads(docker('network', 'inspect', network).stdout)[0]
+    if not net['Internal'] or {item['Name'] for item in net['Containers'].values()} != {name, kms_name}:
+        raise RuntimeError('Unexpected signer network peers')
+    return worker
+
+
+def worker_frame(pin: str, token: str, payload: bytes) -> bytes:
+    if (not re.fullmatch(r'[A-Za-z0-9+/]{43}=', pin)
+            or not re.fullmatch(r'[A-Za-z0-9._-]{8,1024}', token) or not 1 <= len(payload) <= 96000):
+        raise RuntimeError('Invalid lab exchange')
+    return (len(pin).to_bytes(2, 'big') + pin.encode('ascii')
+            + len(token).to_bytes(2, 'big') + token.encode('ascii') + payload)
+
+
+def send_frame(child: subprocess.Popen[bytes], data: bytes) -> None:
+    if child.stdin is None or len(data) > 1024 or child.stdin.write(data) != len(data):
+        raise RuntimeError('Live witness pipe failed')
+    child.stdin.flush()
+
+
+def signing_scope(manifest: str, kms_pin: str) -> str:
+    if not re.fullmatch('[0-9a-f]{64}', manifest) or not re.fullmatch(r'[A-Za-z0-9+/]{43}=', kms_pin):
+        raise RuntimeError('Invalid witness scope')
+    return hashlib.sha256(f'SAFEAI_LAB_SIGNING_SCOPE_V1\n{manifest}\n{kms_pin}'.encode('ascii')).hexdigest()
+
+
+def publish_live(java: Path, classes: str, directory: Path, scope: str, intent: str) -> bytes:
+    if not re.fullmatch('[0-9a-f]{64}', intent):
+        raise RuntimeError('Missing unique committed intent before consumption')
+    result = subprocess.run([str(java), '-cp', classes, 'ru.safeai.attestation.LabWitnessRestoreIT',
+                             'publish-live', str(directory), scope, intent],
+                            env={}, capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+    if result.returncode or not re.fullmatch(rb'[0-9a-f]{88} [0-9a-f]{88} [0-9a-f]{64}\n', result.stdout):
+        raise RuntimeError('Live anchor publication failed')
+    return result.stdout[:-1]
+
+
+def challenge_live(java: Path, classes: str, directory: Path, anchor: bytes, child: subprocess.Popen[bytes],
+                   stage: int, seen: set[bytes], limit: float) -> None:
+    frame = read_exact(child, 49, limit)
+    if frame[0] != stage or frame[17:] in seen:
+        raise RuntimeError('Unexpected witness stage or reused challenge')
+    seen.add(frame[17:])
+    publisher, witness, _ = anchor.decode('ascii').split()
+    answer = subprocess.run([str(java), '-cp', classes, 'ru.safeai.attestation.LabPersistentWitness',
+                             'read', str(directory / 'witness-state'), str(uuid.UUID(bytes=frame[1:17])),
+                             publisher, witness, str(directory / 'witness.pk8')],
+                            env={}, input=frame[1:], capture_output=True, timeout=5)
+    if answer.returncode or not 1 <= len(answer.stdout) <= 512:
+        raise RuntimeError('Persistent witness refused challenge')
+    send_frame(child, len(answer.stdout).to_bytes(2, 'big') + answer.stdout)
+
+
+def start_full_kms(stack: ExitStack, secret_values: list[str]) -> tuple[int, str, str, str, str]:
     # Same reviewed image, separate key and policy; root remains in this launcher.
     docker('pull', BAO_IMAGE, timeout=300)
     name = 'safeai-full-revalidation-' + uuid.uuid4().hex
@@ -81,7 +207,12 @@ def start_full_kms(stack: ExitStack, secret_values: list[str]) -> tuple[int, str
     pin = create_key(port, root, FULL_KEY)
     request(port, '/v1/sys/policies/acl/' + FULL_POLICY, root,
             {'policy': POLICY_TEXT.replace(BOUNDARY_KEY, FULL_KEY)}, expected=204)
-    return port, root, pin
+    internal = name + '-sign'
+    docker('network', 'create', '--internal', internal)
+    stack.callback(docker, 'network', 'rm', internal, required=False)
+    docker('network', 'connect', '--alias', 'lab-transit', internal, name)
+    stack.callback(docker, 'network', 'disconnect', internal, name, required=False)
+    return port, root, pin, internal, name
 
 # PostgreSQL aclexplode rejects zero-dimensional empty ACL arrays (22023).
 # NULL means no entries here; nonempty ACLs, including grant options, are unchanged.
@@ -422,11 +553,18 @@ def main() -> None:
                    SAFEAI_V111_RECEIPT_PASSWORD=passwords['safeai_receipt_reader'])
         repo=HERE.parent
         erasure=repo/'backend/src/main/java/ru/safeai/gateway/erasure'
-        with tempfile.TemporaryDirectory(prefix='safeai-v111-classes-') as classes, ExitStack() as signer_stack:
+        # Backend owns fixture cleanup after both restore probes have exited.
+        classes = str(fixture.parent / 'witness-classes')
+        Path(classes).mkdir(mode=0o700)
+        with ExitStack() as signer_stack:
             sources=[erasure/'ChatExecutionPermitVerifier.java',erasure/'ChatExecutionAuthorityReader.java',erasure/'ChatExecutionFrozenManifest.java',erasure/'ChatExecutionTrustStore.java',
                      erasure.parent/'chat/service/ChatErasureLimits.java',*sorted((HERE/'src/main/java/ru/safeai/attestation').glob('*.java')),
                      HERE/'src/test/java/ru/safeai/attestation/LabInventoryV111JdbcIT.java',
                      HERE/'src/test/java/ru/safeai/attestation/LabFullLiveSigningIT.java',
+                     HERE/'src/test/java/ru/safeai/attestation/LabIsolatedTransit.java',
+                     HERE/'src/test/java/ru/safeai/attestation/LabPersistentWitness.java',
+                     HERE/'src/test/java/ru/safeai/attestation/LabWitnessRestoreIT.java',
+                     HERE/'src/test/java/ru/safeai/attestation/LabLiveWitnessIT.java',
                      HERE/'src/test/java/ru/safeai/attestation/LabTrustFixture.java',
                      HERE/'src/test/java/ru/safeai/attestation/LabEvidenceSignerFixture.java']
             subprocess.run([str(args.java_home/'bin/javac'),'--release','21','-Xlint:all','-Werror','-d',classes,*map(str,sources)],
@@ -558,29 +696,89 @@ def main() -> None:
             # candidates through real KMS and the durable journal before hold.
             verify_journal_totals(populated=False)
             with ExitStack() as full_stack:
-                bao_port, root, public_pin = start_full_kms(full_stack, secret_values)
+                signer_classes = fixture.parent / 'isolated-classes'
+                stage_signer(Path(classes), signer_classes)
+                runtime = re.findall(r'^FROM (eclipse-temurin:21[^ ]*-jre-noble@sha256:[0-9a-f]{64}) AS runtime$',
+                                     (HERE / 'Dockerfile').read_text(encoding='utf-8'), re.M)
+                if len(runtime) != 1:
+                    raise RuntimeError('Expected one pinned Attestation JRE')
+                docker('pull', runtime[0], timeout=300)
+                image_id = docker('image', 'inspect', '--format', '{{.Id}}', runtime[0]).stdout.strip()
+                if not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id):
+                    raise RuntimeError('Missing local runtime image ID')
+                bao_port, root, public_pin, network, kms_name = start_full_kms(full_stack, secret_values)
                 for role, password in journal_passwords.items():
                     raw('postgres', f"ALTER ROLE {role} LOGIN PASSWORD '{password}';")
-                full_env = dict(env, SAFEAI_FULL_KMS_PORT=str(bao_port), SAFEAI_FULL_KMS_PIN=public_pin,
+                full_env = dict(env, SAFEAI_FULL_KMS_PIN=public_pin,
                                 **{variable: journal_passwords[role] for role, variable in JOURNAL_ROLES.items()})
+                seen_challenges: set[bytes] = set()
+                java = args.java_home / 'bin/java'
                 for full_index, full_mode, outcome, reason, calls in FULL_CASES:
                     case_dir = fixture.parent / full_mode
                     case_dir.mkdir(mode=0o700)
                     case_fixture = case_dir / fixture.name
                     case_fixture.write_bytes(fixture.read_bytes())
                     with ExitStack() as case_stack:
+                        worker = start_worker(case_stack, network, signer_classes, image_id, kms_name) if calls else None
                         case_signers = start_signers(args.java_home/'bin/java', classes, case_dir, publisher_env, case_stack)
                         subprocess.run([str(args.java_home/'bin/java'), '-cp', classes,
                                         'ru.safeai.attestation.LabTrustFixture', str(case_dir), '--external-lab-signers'],
                                        env=publisher_env, check=True, capture_output=True, timeout=30)
                         token = scoped_token(bao_port, root, 1, FULL_POLICY)
                         secret_values.append(token)
-                        child_result = subprocess.run([str(args.java_home/'bin/java'), '-Dsun.net.http.retryPost=false',
-                            '-cp', os.pathsep.join((classes, str(driver))), 'ru.safeai.attestation.LabInventoryV111JdbcIT',
-                            str(case_fixture), full_mode], env=full_env, input=token, capture_output=True,
-                            text=True, timeout=60)
-                        if child_result.returncode:
-                            raise RuntimeError('Full live JVM failed: ' + full_mode + ': ' + child_result.stderr)
+                        child = subprocess.Popen([str(args.java_home/'bin/java'), '-cp',
+                            os.pathsep.join((classes, str(driver))), 'ru.safeai.attestation.LabInventoryV111JdbcIT',
+                            str(case_fixture), full_mode], env=full_env, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+                        case_stack.callback(stop_child, child)
+                        limit = time.monotonic() + 45
+                        if read_exact(child, 1, limit) != bytes(1):
+                            raise RuntimeError('Expected pre-consumption witness request')
+                        operation, permit = (ident(50000 + 100 * full_index + n) for n in range(2))
+                        live_intent = raw('postgres', f'''BEGIN READ ONLY;
+                            SELECT digest FROM persistent_intent_lab.intents i
+                            WHERE i.operation_id='{operation}' AND i.permit_id='{permit}'
+                              AND NOT EXISTS (SELECT FROM persistent_intent_lab.receipts pr
+                                              WHERE pr.operation_id=i.operation_id);
+                            COMMIT;''')
+                        scope = signing_scope(properties['liveManifest' + str(full_index)], public_pin)
+                        anchor = publish_live(java, classes, case_dir, scope, live_intent)
+                        send_frame(child, anchor)
+                        for stage in (1, 2):
+                            challenge_live(java, classes, case_dir, anchor, child, stage, seen_challenges, limit)
+                        if worker is not None:
+                            try:
+                                size = int.from_bytes(read_exact(child, 4, limit), 'big')
+                                payload = read_exact(child, size, limit)
+                                digest = hashlib.sha256(payload).hexdigest()
+                                reservation_hash = hashlib.sha256(
+                                    ('SAFEAI_LAB_FULL_LIVE_RESERVATION_V1:' + digest).encode('ascii')).hexdigest()
+                                expected_id = ident(50000 + 100 * full_index + 1)
+                                observed = raw('postgres', f"""BEGIN READ ONLY;
+                                    SELECT count(*) FROM permit_issuance_lab.signing_starts s
+                                    JOIN permit_issuance_lab.reservations r USING(permit_id)
+                                    WHERE s.permit_id='{expected_id}' AND s.request_digest='{digest}'
+                                      AND s.reservation_digest=r.digest AND r.digest='{reservation_hash}'
+                                      AND s.started_at<r.deadline AND clock_timestamp()<r.deadline
+                                      AND NOT EXISTS (SELECT FROM permit_issuance_lab.signing_outcomes o
+                                                      WHERE o.permit_id=s.permit_id);
+                                    COMMIT;""")
+                                if observed != '1':
+                                    raise RuntimeError('Missing exact active committed start')
+                                response, _ = worker.communicate(worker_frame(public_pin, token, payload), timeout=10)
+                                if worker.returncode or not re.fullmatch(rb'vault:v1:[A-Za-z0-9+/]{86}==', response):
+                                    raise RuntimeError('Isolated lab worker failed')
+                                send_frame(child, response)
+                                challenge_live(java, classes, case_dir, anchor, child, 3, seen_challenges, limit)
+                                if full_mode == 'full-success':
+                                    challenge_live(java, classes, case_dir, anchor, child, 4, seen_challenges, limit)
+                            except Exception:
+                                # Deliver EOF so an already started attempt can record UNKNOWN. Never retry.
+                                child.communicate(timeout=10)
+                                raise
+                        case_stdout, case_stderr = child.communicate(timeout=30)
+                        if child.returncode or case_stderr:
+                            raise RuntimeError('Full live coordinator failed: ' + full_mode)
                         for purpose, signer in case_signers:
                             signer_out, signer_err = signer.communicate(timeout=5)
                             if signer.returncode or signer_out or signer_err:
@@ -590,7 +788,7 @@ def main() -> None:
                                 raise RuntimeError('Unexpected full live signer files')
                         if (case_dir/'evidence-PERMIT').exists():
                             raise RuntimeError('PERMIT signer must not exist')
-                        reconcile_full(full_index, full_mode, outcome, reason, child_result.stdout.strip())
+                        reconcile_full(full_index, full_mode, outcome, reason, case_stdout.decode('ascii').strip())
                         # Root observation does not consume a scoped use. No KMS call
                         # is attempted to demonstrate the negative pre-sign result.
                         if calls == 0:
@@ -602,9 +800,15 @@ def main() -> None:
                             request(bao_port, '/v1/auth/token/lookup', root, {'token': token}, expected=(400,403))
                         print(f'V111 TWO DB FULL LIVE CASE PASS: {full_mode}; {outcome}; {calls} KMS calls; no PERMIT',
                               flush=True)
+                if len(seen_challenges) != 9:
+                    raise RuntimeError('Incomplete witness trace')
                 verify_journal_totals()
                 for role in journal_passwords:
                     raw('postgres', f'ALTER ROLE {role} NOLOGIN PASSWORD NULL;')
+            print('V111 TWO DB FINAL WITNESS PASS: 3 pre-consumption anchors; 9 fresh challenges; '
+                  '4/2/3 checkpoints; no PERMIT', flush=True)
+            print('V111 TWO DB SIGNER ISOLATION PASS: 2 disposable workers; 2 committed starts matched; '
+                  'no JDBC; no PERMIT', flush=True)
             print('V111 TWO DB FULL LIVE PASS: 3 exact receipts; 3 reservations; 33 refs; 3 starts; '
                   '1 verified; 1 unknown; 1 denied; 2 KMS calls; no PERMIT', flush=True)
             journal_checkpoint = fingerprint(journal_only=True)
@@ -651,6 +855,17 @@ def main() -> None:
         verify_acl_normalization(expected_acl)
         if latest_checkpoint == old_checkpoint:
             raise RuntimeError('Consumption failed to advance fixture checkpoint')
+        # Only original source measurements may be published. Never seed from restored data.
+        with (fixture.parent / 'witness-source').open('x', encoding='ascii') as source_file:
+            source_file.write(f'{old_checkpoint}\n{latest_checkpoint}\n')
+        (fixture.parent / 'witness-ready').touch(exist_ok=False)
+        witness_deadline = time.monotonic() + 90
+        while not (fixture.parent / 'witness-published').is_file():
+            if time.monotonic() >= witness_deadline:
+                raise RuntimeError('Missing pre-restore witness publication')
+            time.sleep(0.05)
+        if fingerprint() != latest_checkpoint or acl_fingerprint() != expected_acl:
+            raise RuntimeError('Attestation drift during witness publication')
         dump('latest')
         restored_old = restore('old', old_checkpoint, expected_acl)
         restored_latest = restore('latest', latest_checkpoint, expected_acl)

@@ -188,6 +188,8 @@ final class LabInventoryV111JdbcIT {
                         java.nio.file.StandardOpenOption.CREATE_NEW);
                 }
             }
+            // The independent publisher pins this exact intent before consumption.
+            String liveAnchor = full ? LabLiveWitnessIT.receiveAnchor() : null;
             if (index==0) {
                 // Snapshot after registration and both events, before consumption.
                 // Register the watcher before publishing readiness to avoid a lost signal.
@@ -288,7 +290,9 @@ final class LabInventoryV111JdbcIT {
                     System.getenv("SAFEAI_V111_INVENTORY_PASSWORD").toCharArray(),
                     uuid(trustConfig,"deployment"),trustConfig.getProperty("root"),
                     trustConfig.getProperty("fingerprint"),snapshot,pin,CLOCK);
-                LabFullLiveSigningIT.run(mode,attestation,prepared,signed,semantic,CLOCK,()-> {
+                var witness = new LabLiveWitnessIT(directory, liveAnchor, initial, b.manifestDigest(),
+                    prepared.receipt().digest(), System.getenv("SAFEAI_FULL_KMS_PIN"), trust);
+                LabFullLiveSigningIT.run(mode,attestation,prepared,signed,semantic,CLOCK,witness,()-> {
                     Files.copy(snapshots.resolve("rotated.bin"),snapshot,StandardCopyOption.REPLACE_EXISTING);
                     Files.copy(pins.resolve("rotated.txt"),pin,StandardCopyOption.REPLACE_EXISTING);
                     require(trust.read().orElseThrow().pin().revision()==2,"Invalid authentic trust rotation");

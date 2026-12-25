@@ -2000,6 +2000,18 @@ class ChatExecutionV106MigrationIT {
             values.setProperty("allHoldsEpoch", Long.toString(authority.allHoldsEpoch()));
             values.setProperty("intakeDigest", authority.intakeDigest());
             values.setProperty("manifestDigest", manifest.digest());
+            // The launcher derives each expected manifest from the frozen Backend inventory.
+            // The coordinator independently recomputes it through the V111 source login.
+            var original = manifest.scope();
+            for (int scenario : List.of(10, 11, 12)) {
+                var ref = new UUID(0, 50000L + 100L * scenario + 6);
+                var scope = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest.Scope(ref,
+                    original.requestId(), original.organizationId(), original.ownerId(), original.chatId(),
+                    original.caseVersion(), original.resourceVersion(), original.intakeDigest());
+                var frozen = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest(scope,
+                    manifest.messageIds(), manifest.retrievalRunIds());
+                values.setProperty("liveManifest" + scenario, frozen.digest());
+            }
             values.setProperty("manifestRef", manifest.scope().manifestRef().toString());
             values.setProperty("grant", grant.toString());
             values.setProperty("grantRevision", Long.toString(authority.grantRevision()));
@@ -2019,6 +2031,9 @@ class ChatExecutionV106MigrationIT {
             process = builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
             long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(16);
             boolean mutated = false;
+            String witnessAnchor = null;
+            String latestBackendCheckpoint = null;
+            List<String> measured = List.of();
             while (process.isAlive()) {
                 if (Files.exists(fixture.resolve("mutate-ready")) && !mutated) {
                     execute(owner, "INSERT INTO public.chat_retention_holds_v86(id,chat_id,organization_id,reason_code) VALUES("
@@ -2026,33 +2041,50 @@ class ChatExecutionV106MigrationIT {
                     Files.createFile(fixture.resolve("mutate-done"));
                     mutated = true;
                 }
+                if (witnessAnchor == null && Files.exists(fixture.resolve("witness-ready"))) {
+                    assertTrue(mutated, "Witness requested before hold");
+                    measured = Files.readAllLines(fixture.resolve("witness-source"));
+                    assertEquals(2, measured.size());
+                    assertTrue(measured.stream().allMatch(value -> value.matches("[0-9a-f]{64}")));
+                    assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                    try (var source = sourceData.getConnection()) {
+                        String sql = "SELECT count(*) FROM public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(ORG) + ")";
+                        assertEquals(0L, number(source, sql));
+                        String definition = text(owner, "SELECT pg_get_functiondef('public.observe_execution_inventory_v111(uuid,uuid)'::regprocedure)");
+                        String predicate = "AND NOT EXISTS (SELECT FROM public.chat_retention_holds_v86 h WHERE h.chat_id=c.id AND h.organization_id=p_org AND h.released_at IS NULL)";
+                        assertEquals(1, definition.split(java.util.regex.Pattern.quote(predicate), -1).length - 1);
+                        try {
+                            execute(owner, definition.replace(predicate, ""));
+                            assertEquals(1L, number(source, sql), "Legal hold mutation must violate the invariant");
+                            assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
+                        } finally {
+                            execute(owner, definition);
+                        }
+                        assertEquals(0L, number(source, sql));
+                    }
+                    System.out.println("V111 DIFFERENTIAL PASS: valid, wrong-request, wrong-org, approver-asymmetry, legal-hold; hold predicate killed");
+                    // Consumption is complete. Exercise the hold alone before revocation.
+                    execute(owner, grantEvent(grant, LEGAL_B, UUID.randomUUID(), "REVOKED"));
+                    latestBackendCheckpoint = backendRestoreCheckpoint(owner);
+                    assertNotEquals(oldBackendCheckpoint, latestBackendCheckpoint);
+                    witnessAnchor = restoreWitness(fixture, "prepare", oldBackendCheckpoint, measured.get(0),
+                        latestBackendCheckpoint, measured.get(1), null);
+                    assertTrue(witnessAnchor.matches("[0-9a-f]{88} [0-9a-f]{88} [0-9a-f]{64}"));
+                    assertEquals(latestBackendCheckpoint, backendRestoreCheckpoint(owner));
+                    Files.createFile(fixture.resolve("witness-published"));
+                }
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) throw new AssertionError("Two-database acceptance timed out");
                 // Until the file handshake is complete, periodically inspect its marker.
                 // Afterwards block on actual process exit, bounded by the same deadline.
-                long wait = mutated ? remaining : Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(50));
+                long wait = witnessAnchor != null ? remaining : Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(50));
                 process.waitFor(wait, TimeUnit.NANOSECONDS);
             }
             String report = Files.readString(log).replace(authorityPassword, "[REDACTED]").replace(inventoryPassword, "[REDACTED]");
             assertEquals(0, process.exitValue(), report);
             assertTrue(mutated, "Missing real hold after consumption");
-            assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
-            try (var source = sourceData.getConnection()) {
-                String sql = "SELECT count(*) FROM public.observe_execution_inventory_v111(" + lit(REQUEST) + "," + lit(ORG) + ")";
-                assertEquals(0L, number(source, sql));
-                String definition = text(owner, "SELECT pg_get_functiondef('public.observe_execution_inventory_v111(uuid,uuid)'::regprocedure)");
-                String predicate = "AND NOT EXISTS (SELECT FROM public.chat_retention_holds_v86 h WHERE h.chat_id=c.id AND h.organization_id=p_org AND h.released_at IS NULL)";
-                assertEquals(1, definition.split(java.util.regex.Pattern.quote(predicate), -1).length - 1);
-                try {
-                    execute(owner, definition.replace(predicate, ""));
-                    assertEquals(1L, number(source, sql), "Legal hold mutation must violate the invariant");
-                    assertTrue(authorityReader.observe(REQUEST, ORG, LEGAL_B).isEmpty());
-                } finally {
-                    execute(owner, definition);
-                }
-                assertEquals(0L, number(source, sql));
-            }
-            System.out.println("V111 DIFFERENTIAL PASS: valid, wrong-request, wrong-org, approver-asymmetry, legal-hold; hold predicate killed");
+            assertNotNull(witnessAnchor, "Missing independent pre-restore witness anchor");
+            assertEquals(latestBackendCheckpoint, backendRestoreCheckpoint(owner));
             for (String marker : List.of("valid 1|1|1", "wrong-manifest 0|0|0", "login-denied 0|0|0", "post-consumption-hold 1|1|1",
                     "trust-invalid-signature 0|0|0", "trust-stale-snapshot 0|0|0",
                     "trust-pre-consumption-rotation 0|0|0", "trust-post-consumption-rotation 1|1|1",
@@ -2062,11 +2094,6 @@ class ChatExecutionV106MigrationIT {
             assertTrue(report.contains("V111 TWO DB CRYPTO EVIDENCE PASS: 3 isolated signer JVMs; strict receipt binding; tamper denied; no PERMIT"), report);
             assertTrue(report.contains("V111 TWO DB CRASH RECOVERY PASS: JVM halt 73 after commit; separate restart; SQLSTATE 23505; exact ledger unchanged"), report);
             assertTrue(report.contains("V111 TWO DB ACCEPTANCE PASS: 10 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT"), report);
-            // The child has finished consuming; the hold has been committed. Revoke
-            // the grant as well, so an old restore would resurrect both capabilities.
-            execute(owner, grantEvent(grant, LEGAL_B, UUID.randomUUID(), "REVOKED"));
-            String latestBackendCheckpoint = backendRestoreCheckpoint(owner);
-            assertNotEquals(oldBackendCheckpoint, latestBackendCheckpoint);
             backupBackend(pg, "latest");
             assertEquals(latestBackendCheckpoint, backendRestoreCheckpoint(owner));
             String restoredOld = restoreBackend(pg, root, "old", oldBackendCheckpoint,
@@ -2091,6 +2118,11 @@ class ChatExecutionV106MigrationIT {
             System.out.println("V111 RESTORE BACKEND PASS: old and latest dumps; exact history and evidence; source ACL; revoked grant and hold");
             System.out.println("V111 RESTORE CORRUPTION PASS: truncated Backend archive rejected; no restored history");
             System.out.println("V111 RESTORE PAIR PASS: latest pair matches external lab checkpoint; three stale combinations and missing evidence blocked");
+            assertEquals(measured, List.of(oldAttestation, latestAttestation));
+            String evidence = restoreWitness(fixture, "verify", restoredOld, oldAttestation,
+                restoredLatest, latestAttestation, witnessAnchor);
+            assertEquals("V111 TWO DB WITNESS RESTORE PASS: latest verified; stale, mixed and joint rollback denied; no PERMIT", evidence);
+            System.out.println(evidence);
             System.out.print(report);
         } finally {
             if (process != null && process.isAlive()) {
@@ -2101,6 +2133,32 @@ class ChatExecutionV106MigrationIT {
             execute(root, "ALTER ROLE safeai_erasure_authority_source NOLOGIN PASSWORD NULL");
             try (var paths = Files.walk(fixture)) {
                 for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private static String restoreWitness(java.nio.file.Path fixture, String action, String oldBackend,
+                                         String oldAttestation, String backend, String attestation,
+                                         String anchor) throws Exception {
+        var command = new java.util.ArrayList<>(List.of(
+            java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            "-cp", fixture.resolve("witness-classes").toString(), "ru.safeai.attestation.LabWitnessRestoreIT",
+            action, fixture.toString(), oldBackend, oldAttestation, backend, attestation));
+        if (anchor != null) command.addAll(List.of(anchor.split(" ")));
+        var builder = new ProcessBuilder(command);
+        builder.environment().clear();
+        var child = builder.start();
+        try {
+            child.getOutputStream().close();
+            assertTrue(child.waitFor(60, TimeUnit.SECONDS), "Restore witness timed out");
+            String output = new String(child.getInputStream().readNBytes(512), StandardCharsets.US_ASCII);
+            assertEquals(0, child.exitValue(), () -> "Restore witness failed during " + action);
+            assertTrue(output.endsWith("\n") && output.lines().count() == 1 && output.length() < 512);
+            return output.stripTrailing();
+        } finally {
+            if (child.isAlive()) {
+                child.descendants().forEach(ProcessHandle::destroyForcibly);
+                child.destroyForcibly();
             }
         }
     }

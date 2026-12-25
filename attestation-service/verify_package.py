@@ -58,6 +58,10 @@ def main() -> None:
             n == c + '.class' or n.startswith(c + '$') for c in CONTRACTS)
             for n in entries if n.endswith('.class')), 'Unexpected executable class')
         require(not any(('Test' in n.rsplit('/', 1)[-1] or 'JdbcIT' in n.rsplit('/', 1)[-1]
+                         or 'LabLiveWitnessIT' in n.rsplit('/', 1)[-1]
+                         or 'LabWitnessRestoreIT' in n.rsplit('/', 1)[-1]
+                         or 'LabPersistentWitness' in n.rsplit('/', 1)[-1]
+                         or 'LabIsolatedTransit' in n.rsplit('/', 1)[-1]
                          or 'LabFullLiveSigningIT' in n.rsplit('/', 1)[-1]
                          or 'LabTrustFixture' in n.rsplit('/', 1)[-1]
                          or 'LabEvidenceSignerFixture' in n.rsplit('/', 1)[-1])

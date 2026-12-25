@@ -535,6 +535,18 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.junit_check()
 
+    def test_persistent_witness_marker_required_in_junit_and_logs(self):
+        marker = reports.JAVA['persistentWitness'][0]
+        for java, maven in ((self.java.replace(marker, ''), self.maven),
+                            (self.java, self.maven.replace(marker, '')),
+                            (self.java + '\n' + marker, self.maven),
+                            (self.java, self.maven + '\n' + marker)):
+            with self.assertRaises(ValueError):
+                reports.check_logs(java, self.psql, maven)
+        self.junit.find("testcase[@name='persistentWitness']/system-out").text = ''
+        with self.assertRaises(ValueError):
+            self.junit_check()
+
     def test_witness_coverage_floor(self):
         for kind, percent in reports.WITNESS_MIN.items():
             src = self.pkg.find("sourcefile[@name='LabExternalTrustWitness.java']")
@@ -759,6 +771,84 @@ class V110AuthorityReportTests(unittest.TestCase):
         ElementTree.SubElement(self.suite.find('testcase'),'flakyFailure')
         with self.assertRaises(ValueError):
             self.verify()
+
+
+class IsolatedSignerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        from unittest.mock import patch
+        service = Path(__file__).resolve().parents[2] / 'attestation-service'
+        with patch.object(sys, 'path', [str(service), *sys.path]):
+            spec = importlib.util.spec_from_file_location('v111_signer_probe', service / 'test_inventory_v111_e2e.py')
+            if spec is None or spec.loader is None:
+                raise ImportError('Missing V111 runner')
+            cls.runner = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cls.runner)
+
+    def test_live_scope_commits_to_both_inputs(self):
+        scope = self.runner.signing_scope
+        key = 'A' * 43 + '='
+        digest = scope('a' * 64, key)
+        self.assertNotEqual(digest, scope('b' * 64, key))
+        self.assertNotEqual(digest, scope('a' * 64, 'B' + key[1:]))
+        with self.assertRaises(RuntimeError):
+            scope('a' * 63, key)
+
+    def test_live_witness_rejects_repeated_nonce_and_wrong_stage(self):
+        from unittest.mock import patch, Mock
+        nonce = bytes(range(32))
+        for stage, seen in ((1, {nonce}), (2, set())):
+            with self.subTest(stage=stage), patch.object(
+                    self.runner, 'read_exact', return_value=bytes([1]) + bytes(16) + nonce
+            ), patch.object(self.runner.subprocess, 'run') as invoke:
+                with self.assertRaisesRegex(RuntimeError, 'Unexpected witness stage'):
+                    self.runner.challenge_live(Path('java'), '.', Path('.'), b'', Mock(), stage, seen, 1.0)
+                invoke.assert_not_called()
+
+    def test_isolation_contract(self):
+        classes = Path('/tmp/lab-only').resolve()
+        host = dict(Privileged=False, ReadonlyRootfs=True, CapAdd=None, CapDrop=['ALL'],
+                    SecurityOpt=['no-new-privileges'], PidMode='', IpcMode='none',
+                    LogConfig={'Type': 'none'}, PortBindings={})
+        info = dict(Image='id', State={'Running': True}, Config={'User': '10002:10002'},
+                    HostConfig=host, NetworkSettings={'Networks': {'isolated': {}}},
+                    Mounts=[dict(Type='bind', RW=False, Destination='/worker', Source=str(classes))])
+        verify = self.runner.verify_isolation
+        verify(info, 'isolated', classes, 'id')
+        for field, value in dict(Privileged=True, ReadonlyRootfs=False, CapAdd=['SYS_ADMIN'], CapDrop=[],
+                                 SecurityOpt=[], PidMode='host', IpcMode='host', LogConfig={'Type': 'json-file'},
+                                 PortBindings={'8200': []}).items():
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                verify(dict(info, HostConfig={**host, field: value}), 'isolated', classes, 'id')
+        mount = info['Mounts'][0]
+        for change in (dict(Image='substitution'), dict(Config={'User': '0'}),
+                       dict(NetworkSettings={'Networks': {'isolated': {}, 'bridge': {}}}),
+                       dict(Mounts=[dict(mount, RW=True)]), dict(Mounts=[mount, mount]),
+                       dict(Mounts=[dict(mount, Source='/var/run/docker.sock')])):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                verify({**info, **change}, 'isolated', classes, 'id')
+
+    def test_worker_classpath_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root / 'ru/safeai/attestation'
+            package.mkdir(parents=True)
+            expected = {'LabIsolatedTransit.class', 'StrictJson.class', 'LabEd25519.class'}
+            for filename in expected | {'Driver.class', 'LabInventoryV111JdbcIT.class', 'secret'}:
+                (package / filename).write_bytes(b'fixture')
+            target = root / 'stage'
+            self.runner.stage_signer(root, target)
+            self.assertEqual(expected, {p.name for p in target.rglob('*') if p.is_file()})
+
+    def test_worker_frame_limits(self):
+        frame = self.runner.worker_frame
+        pin = 'A' * 43 + '='
+        self.assertEqual(frame(pin, 'test-only', b'data'), b'\x00,' + pin.encode() + b'\x00\x09test-onlydata')
+        for args in (('', 'test-only', b'x'), (pin, '\ninvalid', b'x'),
+                     (pin, 'test-only', b''), (pin, 'test-only', bytes(96001))):
+            with self.assertRaises(RuntimeError):
+                frame(*args)
 
 
 class V111InventoryReportTests(unittest.TestCase):
@@ -994,6 +1084,40 @@ class V111InventoryReportTests(unittest.TestCase):
 
     def test_two_database_evidence_in_wrong_case_denied(self):
         self.boundary_output.text += '\nV111 TWO DB RECONCILIATION PASS: trust-fake 0|0|0'
+        with self.assertRaisesRegex(ValueError, 'Misplaced V111 evidence'):
+            self.verify()
+
+    def test_signer_isolation_evidence_required_once(self):
+        marker = next(m for m in self.gate.MARKERS if m.startswith('V111 TWO DB SIGNER ISOLATION PASS:'))
+        baseline = self.output.text
+        for claim in ('', marker + '\n' + marker, marker.replace('2 disposable', '1 disposable')):
+            with self.subTest(claim=claim):
+                self.output.text = baseline.replace(marker, claim)
+                with self.assertRaises(ValueError):
+                    self.verify()
+
+    def test_final_witness_evidence_required_once(self):
+        marker = next(m for m in self.gate.MARKERS if m.startswith('V111 TWO DB FINAL WITNESS PASS:'))
+        baseline = self.output.text
+        for claim in ('', marker + '\n' + marker, marker.replace('9 fresh', '8 fresh')):
+            with self.subTest(claim=claim):
+                self.output.text = baseline.replace(marker, claim)
+                with self.assertRaises(ValueError):
+                    self.verify()
+
+    def test_restore_witness_evidence(self):
+        marker = next(m for m in self.gate.MARKERS if m.startswith('V111 TWO DB WITNESS RESTORE PASS:'))
+        baseline = self.output.text
+        for claim in ('', marker + '\n' + marker, marker.replace('denied', 'accepted'),
+                      marker + '\nV111 TWO DB WITNESS RESTORE PASS: skipped'):
+            with self.subTest(claim=claim):
+                self.output.text = baseline.replace(marker, claim)
+                with self.assertRaises(ValueError):
+                    self.verify()
+
+    def test_restore_witness_wrong_case(self):
+        marker = next(m for m in self.gate.MARKERS if m.startswith('V111 TWO DB WITNESS RESTORE PASS:'))
+        self.boundary_output.text += '\n' + marker
         with self.assertRaisesRegex(ValueError, 'Misplaced V111 evidence'):
             self.verify()
 

@@ -5,9 +5,7 @@ import javax.sql.DataSource;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
-import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
@@ -151,57 +149,62 @@ final class LabFullLiveSigningIT {
         return buffer.toByteArray();
     }
 
-    private static final class TransitDenied extends IOException {
-        private static final long serialVersionUID = 1L;
-        private final int status;
-
-        TransitDenied(int status) {
-            super("Scoped Transit request denied");
-            this.status = status;
-        }
+    private static String isolatedSignature(byte[] bytes) throws IOException {
+        var out = new DataOutputStream(System.out);
+        out.writeInt(bytes.length);
+        out.write(bytes);
+        out.flush();
+        byte[] response = System.in.readNBytes(97);
+        if (response.length != 97) throw new IOException("Isolated signer denied");
+        return new String(response, StandardCharsets.US_ASCII);
     }
 
-    private static String sign(int port, String token, byte[] request) throws Exception {
-        if (port < 1 || port > 65535 || token == null || !token.matches("[A-Za-z0-9._-]{8,1024}")) {
-            throw new IllegalArgumentException("Invalid scoped KMS endpoint");
-        }
-        if (java.net.CookieHandler.getDefault() != null || java.net.Authenticator.getDefault() != null) {
-            throw new IllegalStateException("Ambient HTTP credentials forbidden");
-        }
-        var uri = URI.create("http://127.0.0.1:" + port + "/v1/transit/sign/" + KEY);
-        var c = (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
-        try {
-            c.setConnectTimeout(3000);
-            c.setReadTimeout(4000);
-            c.setInstanceFollowRedirects(false);
-            c.setUseCaches(false);
-            c.setRequestMethod("POST");
-            c.setRequestProperty("Accept", "application/json");
-            c.setRequestProperty("Content-Type", "application/json");
-            c.setRequestProperty("X-Vault-Token", token);
-            // The disposable ACL allowed_parameters pins the JSON string "1",
-            // not the JSON number 1. Match the accepted issuer-core wire format.
-            byte[] body = ("{\"input\":\"" + Base64.getEncoder().encodeToString(request)
-                + "\",\"key_version\":\"1\"}").getBytes(StandardCharsets.US_ASCII);
-            if (body.length > LIMIT) throw new IOException("Diagnostic request too large");
-            c.setDoOutput(true);
-            c.setFixedLengthStreamingMode(body.length);
-            try (var stream = c.getOutputStream()) { stream.write(body); }
-            int status = c.getResponseCode();
-            if (status != 200) throw new TransitDenied(status);
-            try (var stream = c.getInputStream()) {
-                var response = StrictJson.object(stream.readNBytes(LIMIT + 1));
-                if (response.get("data") instanceof Map<?, ?> data && data.get("signature") instanceof String signature) {
-                    return signature;
-                }
-                throw new IllegalStateException("Missing Transit signature");
+    private static void validateIsolatedFrame() throws Exception {
+        var now = java.time.Instant.parse("2026-01-01T00:00:00Z");
+        var deadline = now.plusSeconds(10);
+        var buffer = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(buffer)) {
+            out.writeUTF(DOMAIN);
+            out.writeUTF(KEY);
+            out.writeUTF("test-pin");
+            out.writeUTF(new UUID(0, 1).toString());
+            out.writeUTF(deadline.toString());
+            out.writeInt(11);
+            for (int i = 1; i <= 11; i++) out.writeUTF(new UUID(0, i).toString());
+            out.writeInt(1);
+            out.writeByte(1);
+            out.writeInt(3);
+            for (int i = 0; i < 3; i++) {
+                out.writeInt(1);
+                out.writeByte(i);
+                out.write(new byte[64]);
             }
-        } finally { c.disconnect(); }
+        }
+        byte[] frame = buffer.toByteArray();
+        require(deadline.equals(LabIsolatedTransit.validate(frame, "test-pin", now)), "Worker deadline changed");
+        for (String mutation : List.of("domain", "key", "pin", "expired", "future", "short", "extra")) {
+            byte[] copy = frame.clone();
+            switch (mutation) {
+                case "domain" -> copy[2] ^= 1;
+                case "key" -> copy[4 + DOMAIN.length()] ^= 1;
+                case "short" -> copy = java.util.Arrays.copyOf(copy, copy.length - 1);
+                case "extra" -> copy = java.util.Arrays.copyOf(copy, copy.length + 1);
+                default -> { }
+            }
+            try {
+                LabIsolatedTransit.validate(copy, mutation.equals("pin") ? "wrong" : "test-pin",
+                    mutation.equals("expired") ? deadline : mutation.equals("future") ? now.minusSeconds(6) : now);
+                throw new AssertionError("Accepted isolated frame mutation " + mutation);
+            } catch (IOException expected) {
+                // All seven mutations must fail before any transport operation.
+            }
+        }
     }
 
     /** Local wire regression, no Docker, database, external KMS or real credentials. */
     public static void main(String[] args) throws Exception {
         require(args.length == 0, "Offline wire regression takes no arguments");
+        validateIsolatedFrame();
         byte[] diagnostic = "SAFEAI_LAB_FULL_LIVE_WIRE_REGRESSION".getBytes(StandardCharsets.US_ASCII);
         var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         var signer = Signature.getInstance("Ed25519");
@@ -243,14 +246,14 @@ final class LabFullLiveSigningIT {
         });
         server.start();
         try {
-            int port = server.getAddress().getPort();
-            require(LabEd25519.verify(keys.getPublic(), diagnostic, sign(port, token, diagnostic)),
+            var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/transit/sign/" + KEY);
+            require(LabEd25519.verify(keys.getPublic(), diagnostic, LabIsolatedTransit.sign(uri, token, diagnostic)),
                 "Offline exact wire signature rejected");
             try {
-                sign(port, token, diagnostic);
+                LabIsolatedTransit.sign(uri, token, diagnostic);
                 throw new AssertionError("Offline HTTP denial accepted");
-            } catch (TransitDenied denied) {
-                require(denied.status == 403, "Incorrect offline denial status");
+            } catch (IOException denied) {
+                require("Transit denied".equals(denied.getMessage()), "Incorrect offline denial status");
             }
             require(requests.get() == 2 && exact.get() == 2, "Incorrect wire bytes or retry");
             System.out.println("FULL LIVE TRANSIT WIRE PASS: exact string key_version; HTTP denial; no PERMIT");
@@ -259,14 +262,12 @@ final class LabFullLiveSigningIT {
 
     static void run(String mode, String url, LabSourceEvidenceV3.Prepared prepared,
                     LabCryptographicEvidenceV3.Bundle bundle, LabTrustedSemanticEvidence semantic,
-                    Clock clock, Rotation rotation) throws Exception {
+                    Clock clock, LabLiveWitnessIT witness, Rotation rotation) throws Exception {
         var reserver = source(url, "safeai_permit_reserver", "SAFEAI_FULL_RESERVER");
         var writer = source(url, "safeai_permit_outcome_writer", "SAFEAI_FULL_WRITER");
         var verifier = source(url, "safeai_permit_outcome_verifier", "SAFEAI_FULL_VERIFIER");
         require(Stream.of(System.getenv("SAFEAI_FULL_RESERVER"), System.getenv("SAFEAI_FULL_WRITER"),
             System.getenv("SAFEAI_FULL_VERIFIER")).distinct().count()==3, "Distinct journal credentials required");
-        String token = new String(System.in.readNBytes(1025), StandardCharsets.US_ASCII).strip();
-        int port = Integer.parseInt(System.getenv("SAFEAI_FULL_KMS_PORT"));
         String pin = System.getenv("SAFEAI_FULL_KMS_PIN");
         var publicKey = LabEd25519.pinnedKey(pin);
         var semanticResult = semantic.verify(prepared, bundle).orElseThrow();
@@ -289,7 +290,8 @@ final class LabFullLiveSigningIT {
         String request = hash(bytes);
         String reservation = hash(("SAFEAI_LAB_FULL_LIVE_RESERVATION_V1:" + request).getBytes(StandardCharsets.US_ASCII));
         var attempt = new Attempt(prepared.intent().permitId(), nonce, reservation, request, List.copyOf(refs), deadline);
-        require(gate.advance(LabSigningRevalidation.Checkpoint.RESERVATION) && deadline.equals(gate.deadline()),
+        require(witness.check(LabSigningRevalidation.Checkpoint.RESERVATION, deadline)
+            && gate.advance(LabSigningRevalidation.Checkpoint.RESERVATION) && deadline.equals(gate.deadline()),
             "Reservation revalidation failed");
         require(attempt.reserve(reserver), "Reservation denied");
         // Fresh connection; repeat the exact reservation, expect durable uniqueness rejection.
@@ -307,38 +309,40 @@ final class LabFullLiveSigningIT {
         String observedSignatureDigest = "0".repeat(64);
         if ("full-pre-sign-denied".equals(mode)) {
             rotation.rotate();
+            require(!witness.check(LabSigningRevalidation.Checkpoint.PRE_SIGN, deadline), "Witness accepted rotated trust");
             require(!gate.advance(LabSigningRevalidation.Checkpoint.PRE_SIGN), "Rotated trust accepted before KMS");
             outcome = "UNKNOWN";
         } else {
-            require(gate.advance(LabSigningRevalidation.Checkpoint.PRE_SIGN) && deadline.equals(gate.deadline()),
+            require(witness.check(LabSigningRevalidation.Checkpoint.PRE_SIGN, deadline)
+                && gate.advance(LabSigningRevalidation.Checkpoint.PRE_SIGN) && deadline.equals(gate.deadline()),
                 "Pre-sign revalidation failed");
             try {
-                String signature = sign(port, token, bytes);
+                String signature = isolatedSignature(bytes);
                 if (!LabEd25519.verify(publicKey, bytes, signature)) {
                     throw new IllegalStateException("Invalid real KMS signature");
                 }
                 observedSignatureDigest = hash(Base64.getDecoder().decode(signature.substring("vault:v1:".length())));
             } catch (Exception failure) {
                 require(attempt.finish(writer, "UNKNOWN", null), "Could not record unknown result");
-                // Only the HTTP status is safe to disclose. Never print response
-                // bodies, request bytes, tokens or exception details from the KMS.
-                String detail = failure instanceof TransitDenied denied
-                    ? ": HTTP " + denied.status : "";
-                throw new IllegalStateException("Disposable KMS exchange failed" + detail);
+                throw new IllegalStateException("Isolated lab signing failed");
             }
             if ("full-post-sign-denied".equals(mode)) {
                 rotation.rotate();
+                require(!witness.check(LabSigningRevalidation.Checkpoint.POST_SIGN, deadline), "Witness accepted rotated trust");
                 require(!gate.advance(LabSigningRevalidation.Checkpoint.POST_SIGN), "Rotated trust accepted after KMS");
                 outcome = "DENIED";
             } else {
-                require(gate.advance(LabSigningRevalidation.Checkpoint.POST_SIGN) && deadline.equals(gate.deadline()),
+                require(witness.check(LabSigningRevalidation.Checkpoint.POST_SIGN, deadline)
+                    && gate.advance(LabSigningRevalidation.Checkpoint.POST_SIGN) && deadline.equals(gate.deadline()),
                     "Post-sign revalidation failed");
-                require(gate.advance(LabSigningRevalidation.Checkpoint.OUTCOME_CONFIRMATION) && deadline.equals(gate.deadline()),
+                require(witness.check(LabSigningRevalidation.Checkpoint.OUTCOME_CONFIRMATION, deadline)
+                    && gate.advance(LabSigningRevalidation.Checkpoint.OUTCOME_CONFIRMATION) && deadline.equals(gate.deadline()),
                     "Outcome revalidation failed");
                 outcome = "VERIFIED";
                 signatureDigest = observedSignatureDigest;
             }
         }
+        witness.requireComplete(mode);
         require(attempt.finish("VERIFIED".equals(outcome) ? verifier : writer, outcome, signatureDigest),
             "Terminal journal write denied");
         if ("VERIFIED".equals(outcome)) {
