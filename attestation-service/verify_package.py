@@ -53,6 +53,7 @@ def main() -> None:
         require(PACKAGE + 'LabIndependentAdmission.class' in entries, 'Missing independent admission')
         require(PACKAGE + 'LabTrustedSemanticEvidence.class' in entries, 'Missing trusted semantic evidence verifier')
         require(PACKAGE + 'LabSigningRevalidation.class' in entries, 'Missing signing revalidation gate')
+        require(PACKAGE + 'LabExternalTrustWitness.class' in entries, 'Missing external witness verifier')
         require(all(n.startswith(PACKAGE) or any(
             n == c + '.class' or n.startswith(c + '$') for c in CONTRACTS)
             for n in entries if n.endswith('.class')), 'Unexpected executable class')

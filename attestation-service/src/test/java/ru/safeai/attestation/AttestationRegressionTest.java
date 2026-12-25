@@ -69,4 +69,8 @@ class AttestationRegressionTest {
     void signingRevalidation() throws Exception {
         assertEquals(68, LabSigningRevalidationTest.runChecks());
     }
+    @Test
+    void externalTrustWitness() throws Exception {
+        assertEquals(67, LabExternalTrustWitnessTest.runChecks());
+    }
 }

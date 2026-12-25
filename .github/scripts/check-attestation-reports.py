@@ -26,6 +26,7 @@ JAVA: dict[str, tuple[str, int]] = {
     'committedReceiptJdbc': ('COMMITTED RECEIPT JDBC JAVA PASS: 109 checks; simulated JDBC; no PERMIT', 109),
     'independentAdmission': ('INDEPENDENT ADMISSION JAVA PASS: 111 checks; simulated sources; no PERMIT', 111),
     'signingRevalidation': ('SIGNING REVALIDATION JAVA PASS: 68 checks; ordered fresh sources; no PERMIT', 68),
+    'externalTrustWitness': ('EXTERNAL WITNESS JAVA PASS: 67 checks; signed fresh head; simulated witness; no PERMIT', 67),
     'trustedSemanticEvidence': ('TRUSTED SEMANTIC EVIDENCE JAVA PASS: 60 checks; verified lab commitments and independent sources; no PERMIT', 60),
 }
 SQL = {
@@ -65,6 +66,7 @@ RECEIPT_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
 INDEPENDENT_ADMISSION_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
 SEMANTIC_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
 REVALIDATION_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
+WITNESS_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -146,7 +148,7 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     contract_pkg = next(p for p in packages if p.attrib['name'] == CONTRACTS)
     actual = [s.attrib.get('name') for s in pkg.findall('sourcefile')]
     expected = {p.name for p in sources.glob('*.java') if p.is_file() and not p.is_symlink()}
-    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java', 'LabSourceAdmissionContract.java', 'JdbcCommittedReceiptReader.java', 'LabIndependentAdmission.java', 'LabTrustedSemanticEvidence.java', 'LabSigningRevalidation.java'} <= expected, 'Missing Attestation sources')
+    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java', 'LabSourceAdmissionContract.java', 'JdbcCommittedReceiptReader.java', 'LabIndependentAdmission.java', 'LabTrustedSemanticEvidence.java', 'LabSigningRevalidation.java', 'LabExternalTrustWitness.java'} <= expected, 'Missing Attestation sources')
     need(len(actual) == len(set(actual)) and set(actual) == expected, 'Missing or unexpected JaCoCo source files')
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
          CONTRACT_SOURCES,
@@ -189,6 +191,10 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     if revalidation is None:
         raise ValueError('Missing signing revalidation coverage')
     check_minimum(revalidation, REVALIDATION_MIN)
+    witness = pkg.find("sourcefile[@name='LabExternalTrustWitness.java']")
+    if witness is None:
+        raise ValueError('Missing external witness coverage')
+    check_minimum(witness, WITNESS_MIN)
     for kind in TRUST_MIN:
         covered, missed = counter(trust_contract, kind)
         need(covered > 0 and covered + missed > 0, f'Shared trust contract {kind} not exercised')
@@ -218,9 +224,15 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
         independent_covered, independent_missed = counter(independent_admission, kind)
         semantic_covered, semantic_missed = counter(semantic, kind)
         revalidation_covered, revalidation_missed = counter(revalidation, kind)
-        previous_covered = (covered - admission_covered - receipt_covered - independent_covered
+        witness_covered, witness_missed = counter(witness, kind)
+        prior_covered = covered - witness_covered
+        prior_total = total - witness_covered - witness_missed
+        need(prior_total >= floor_total, f'Pre-witness Attestation {kind} denominator shrank')
+        need(prior_covered * floor_total >= floor_covered * prior_total,
+             f'Pre-witness Attestation {kind} regression')
+        previous_covered = (prior_covered - admission_covered - receipt_covered - independent_covered
                             - semantic_covered - revalidation_covered)
-        previous_total = (total - admission_covered - admission_missed - receipt_covered - receipt_missed
+        previous_total = (prior_total - admission_covered - admission_missed - receipt_covered - receipt_missed
                           - independent_covered - independent_missed - semantic_covered - semantic_missed
                           - revalidation_covered - revalidation_missed)
         need(previous_total >= floor_total, f'Pre-admission Attestation {kind} denominator shrank')
@@ -283,6 +295,7 @@ def main() -> int:
                 '| Committed receipt JDBC live | PASS; exact receipt, role, revocation, unchanged ledgers |\n'
                 '| Independent authority / inventory admission | 111/111 (lab contract; V111 live gate separate) |\n'
                 '| Signing revalidation | 68/68 (four ordered fresh checkpoints; V111 live gate separate) |\n'
+                '| External trust witness | 67/67 (signed response contract; simulated head; durable external witness pending) |\n'
                 '| Trusted semantic evidence | 60/60 (signed lab commitments + independent sources; V111 live gate separate) |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
                 '| Inventory contract / simulated JDBC | 130/130 (included in Java total; V111 pending) |\n'
