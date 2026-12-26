@@ -123,7 +123,7 @@ jobs:
 
       - name: Отчёты runtime ACL
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runtime-acl-ci-${{ github.sha }}
           path: backend/target/runtime-acl-reports/
@@ -172,7 +172,7 @@ jobs:
 
       - name: Сохранить диагностические отчёты независимо от результата gate
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: safeai-image-trivy-${{ github.sha }}
           path: |

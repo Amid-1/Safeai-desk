@@ -72,7 +72,7 @@ jobs:
 
       - name: Отчёты Surefire и планы EXPLAIN ANALYZE
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: performance-ci-${{ github.sha }}-${{ github.run_attempt }}
           path: |
@@ -108,7 +108,7 @@ jobs:
 
       - name: Отчёты RateLimit
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ratelimit-acceptance-${{ github.sha }}-${{ github.run_attempt }}
           path: backend/target/surefire-reports/TEST-*.xml
