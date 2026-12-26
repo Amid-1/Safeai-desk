@@ -57,7 +57,7 @@
 
         <testcontainers.version>2.0.5</testcontainers.version>
         <archunit.version>1.5.1</archunit.version>
-        <minio.version>8.6.0</minio.version>
+        <minio.version>9.0.4</minio.version>
         <!-- Align MinIO's transitive Guava and include the CVE-2026-118042 fix. -->
         <guava.version>33.8.0-jre</guava.version>
         <!-- Override Spring Boot's managed versions for the published advisories. -->
