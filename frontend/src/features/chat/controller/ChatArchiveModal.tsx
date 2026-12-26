@@ -59,7 +59,7 @@ async function nullOnExpectedHttpStatus<T>(
 
 export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Props) {
     const {currentUser} = useAuth()
-    const canErase = currentUser?.roles.includes('ADMIN') ?? false
+    const canErase = currentUser?.roles.includes('ADMIN') && !currentUser.roles.includes('SUPER_ADMIN')
     const [items, setItems] = useState<Chat[]>([])
     const [page, setPage] = useState(0)
     const [hasNext, setHasNext] = useState(false)
@@ -75,7 +75,9 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
     const [error, setError] = useState('')
     const abortRef = useRef<AbortController | null>(null)
     const requestKeys = useRef(new Map<string, string>())
+    const [unresolved, setUnresolved] = useState<string[]>([])
     const selectedId = selected?.id
+    const needsStatus = selectedId !== undefined && unresolved.includes(selectedId)
 
     const refresh = useCallback(async (signal?: AbortSignal) => {
         const response = await getArchivedChats(0, 50, signal)
@@ -183,7 +185,7 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
     }
 
     async function restore() {
-        if (!selected || busy || operation) return
+        if (!selected || busy || operation || needsStatus) return
         setBusy(true)
         setError('')
         try {
@@ -206,6 +208,7 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
         try {
             // A previous ambiguous request must be reconciled before a new intent.
             let prior = await nullOnExpectedHttpStatus(getChatErasureOperation(selected.id), 404)
+            setUnresolved(ids => ids.filter(id => id !== selected.id))
             if (prior && prior.state === 'CANCELLED') {
                 // A cancelled operation preserves the archive and permits a new
                 // explicit request after a fresh server capability check.
@@ -241,48 +244,49 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
     async function requestErasure() {
         if (!canErase || !selected || !capability?.allowed || busy
             || confirmationTitle !== selected.title || confirmationPhrase !== 'УДАЛИТЬ НАВСЕГДА') return
+        if (needsStatus) return
         setBusy(true)
         setError('')
+        setCapability(null)
+        setConfirming(false)
+        setConfirmationTitle('')
+        setConfirmationPhrase('')
         try {
-            const current = await getChatErasureCapability(selected.id)
-            if (!current.allowed || current.version !== capability.version) {
-                // No erasure request has been sent. Force explicit reconfirmation
-                // instead of throwing into the ambiguous-response recovery path.
-                setCapability(null)
-                setConfirming(false)
-                setConfirmationTitle('')
-                setConfirmationPhrase('')
-                setError('Чат изменился или удаление стало недоступно. Обновите проверку.')
+            let key: string
+            try {
+                const current = await getChatErasureCapability(selected.id)
+                if (!current.allowed || current.version !== capability.version) {
+                    setError('Чат изменился или удаление стало недоступно. Обновите проверку.')
+                    return
+                }
+                key = requestKeys.current.get(selected.id) ?? createSecureUuid()
+                requestKeys.current.set(selected.id, key)
+            } catch {
+                setError('Запрос на стирание не отправлен. Проверьте доступность операции заново.')
                 return
             }
-            const key = requestKeys.current.get(selected.id) ?? createSecureUuid()
-            requestKeys.current.set(selected.id, key)
-            const accepted = await requestChatContentErasure(
-                selected.id, selected.title, current.version, key,
-            )
-            setOperation(accepted)
-            setSelected(current => current?.id === accepted.chatId
-                ? {...current, title: hiddenTitle(accepted.state), messages: []} : current)
-            setConfirmationTitle('')
-            setConfirmationPhrase('')
-            setConfirming(false)
-            await refresh()
-            onChanged()
-        } catch (cause) {
-            // Unknown response is NOT a failed erasure: never generate a new key.
-            setError(getApiErrorMessage(cause,
-                'Результат запроса неизвестен. Проверьте состояние на сервере перед повтором.'))
+            let accepted: ChatErasureOperation
             try {
-                const current = await getChatErasureOperation(selected.id)
-                setOperation(current)
-                setSelected(previous => previous?.id === current.chatId
-                    ? {...previous, title: hiddenTitle(current.state), messages: []} : previous)
-                setConfirmationTitle('')
-                setConfirmationPhrase('')
-                setConfirming(false)
+                accepted = await requestChatContentErasure(selected.id, selected.title, capability.version, key)
             } catch {
-                // Preserve the original key and require explicit reconciliation.
+                try {
+                    accepted = await getChatErasureOperation(selected.id)
+                } catch {
+                    // Keep the key and require a successful status lookup before another confirmation.
+                    setUnresolved(ids => [...ids, selected.id])
+                    setError('Результат запроса неизвестен. Проверьте статус стирания перед повтором.')
+                    return
+                }
             }
+            setOperation(accepted)
+            setSelected(previous => previous?.id === accepted.chatId
+                ? {...previous, title: hiddenTitle(accepted.state), messages: []} : previous)
+            try {
+                await refresh()
+            } catch {
+                setError('Не удалось обновить архив. Статус операции получен.')
+            }
+            onChanged()
         } finally {
             setBusy(false)
         }
@@ -343,10 +347,10 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
                                         <p>Операция отменена уполномоченным оператором. Содержимое не стиралось.</p>}
                                 </div> : <>
                                     <div className="chat-archive__actions">
-                                        <button type="button" disabled={busy || confirming}
+                                        <button type="button" disabled={busy || confirming || needsStatus}
                                                 onClick={() => void restore()}>Восстановить чат
                                         </button>
-                                        {!busy && !confirming && <ErasureRequestLink target={{ type: 'CHAT', id: selected.id }} />}
+                                        {!busy && !confirming && !needsStatus && <ErasureRequestLink target={{ type: 'CHAT', id: selected.id }} />}
                                     </div>
                                     {canErase && <section className="chat-archive__separate-erasure" aria-label="Отдельная операция стирания">
                                         <strong>Отдельная операция стирания</strong>
@@ -354,7 +358,7 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
                                         {error && capability?.allowed === false && <p role="alert" className="chat-archive__blocked">{error}</p>}
                                         <button type="button" className="secondary-button chat-delete-action"
                                             disabled={busy || confirming} onClick={() => void inspectErasure()}>
-                                            Удалить содержимое чата…</button>
+                                            {needsStatus ? 'Проверить статус стирания' : 'Удалить содержимое чата…'}</button>
                                     </section>}
                                 </>}
                                 {confirming && !operation && <div className="chat-archive__erase">

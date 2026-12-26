@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,8 +78,13 @@ public class ChatErasureWorker {
     private void runClaim(Claim claim) {
         try {
             transactions.executeWithoutResult(status -> {
+                // Retain both row locks and transaction-local credentials on rollback.
+                requireLiveLease(claim);
+                bindLeaseToTransaction(claim);
+                Object beforeContent = status.createSavepoint();
                 for (int i = 0; i < MAX_BATCHES_PER_CLAIM; i++) {
-                    if (processBatch(claim)) return;
+                    if (i > 0) requireLiveLease(claim);
+                    if (processBatch(claim, status, beforeContent)) return;
                 }
                 throw new AtomicLimitExceeded();
             });
@@ -126,15 +132,14 @@ public class ChatErasureWorker {
                 rs.getObject("organization_id", UUID.class), rs.getObject("lease_token", UUID.class));
     }
 
-    private boolean processBatch(Claim claim) {
-        requireLiveLease(claim);
-        bindLeaseToTransaction(claim);
+    private boolean processBatch(Claim claim, TransactionStatus status, Object beforeContent) {
         boolean held = requiredBoolean(jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM public.chat_retention_holds_v86
                               WHERE chat_id=? AND organization_id=? AND released_at IS NULL)
                 """, Boolean.class, claim.chatId(), claim.organizationId()),
                 "CHAT_ERASURE_RETENTION_CHECK_UNKNOWN");
         if (held) {
+            status.rollbackToSavepoint(beforeContent);
             transition(claim, "BLOCKED_BY_RETENTION", "LEGAL_HOLD");
             return true;
         }
@@ -142,6 +147,7 @@ public class ChatErasureWorker {
                 "SELECT public.chat_has_active_execution_v86(?)", Boolean.class, claim.chatId()),
                 "CHAT_ERASURE_EXECUTION_CHECK_UNKNOWN");
         if (active) {
+            status.rollbackToSavepoint(beforeContent);
             transition(claim, "NEEDS_REVIEW", "ACTIVE_AI_OPERATION");
             return true;
         }
@@ -261,6 +267,7 @@ public class ChatErasureWorker {
                 SET state=?,last_error_code=?,lease_token=NULL,lease_until=NULL,
                     updated_at=clock_timestamp()
                 WHERE id=? AND lease_token=? AND state='ERASING'
+                  AND lease_until>clock_timestamp()
                 """, state, errorCode, claim.id(), claim.token()) != 1) {
             throw new LeaseLost();
         }

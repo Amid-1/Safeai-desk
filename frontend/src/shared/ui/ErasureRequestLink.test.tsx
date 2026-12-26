@@ -31,7 +31,8 @@ describe('Contextual erasure entry', () => {
     it('rejects malformed document or return path, and does not accept destructive operation data', () => {
         expect(parseContextTarget({ type: 'KNOWLEDGE_DOCUMENT', id })).toBeNull()
         expect(parseContextTarget({ type: 'USER_ACCOUNT', id })).toBeNull()
-        expect(parseContextTarget({ type: 'CHAT', id, operation: 'DELETE' })).toEqual({ type: 'CHAT', id })
+        expect(parseContextTarget({ type: 'CHAT', id, operation: 'DELETE' })).toBeNull()
+        expect(parseContextTarget({ type: 'CHAT', id })).toEqual({ type: 'CHAT', id })
         expect(safeReturn({ from: '/knowledge/../../admin' })).toBeNull()
         expect(safeReturn({ from: `//knowledge/${baseId}` })).toBeNull()
         expect(safeReturn({ from: '/chat' })?.label).toBe('К чатам')

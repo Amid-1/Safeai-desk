@@ -1,6 +1,6 @@
 // frontend/src/features/erasure/ui/ErasureRequestsWorkspace.test.tsx
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { ErasureRequestsWorkspace } from './ErasureRequestsWorkspace'
 import * as api from '../api/erasureApi'
@@ -41,6 +41,22 @@ describe('R1a user interface', () => {
         vi.mocked(loadCapabilities).mockResolvedValue({platform: false, tenantRegistry: false, personalRequests: true, reviewQueue: false, requestsEnabled: true, approvalsEnabled: false})
     })
 
+    it.each([
+        { type: 'CHAT_MESSAGE', id: user.id },
+        { type: 'AI_RESPONSE', id: user.id },
+        { type: 'CHAT', id: user.id, scope: 'MESSAGE_CONTENT' },
+        { type: 'CHAT', id: user.id, messageId: user.organizationId },
+        { type: 'CHAT', id: user.id, scope: 'AI_RESPONSE_CONTENT' },
+    ])('refuses unsupported targets without selecting a chat or account ($type)', erasureTarget => {
+        render(<MemoryRouter initialEntries={[{ pathname: '/my/erasure-requests', state: { erasureTarget } }]}>
+            <ErasureRequestsWorkspace user={user} />
+        </MemoryRouter>)
+        expect(screen.getByRole('alert')).toHaveTextContent('Не удалось определить объект заявки')
+        expect(loadCapabilities).not.toHaveBeenCalled()
+        expect(api.previewCase).not.toHaveBeenCalled()
+        expect(api.createDraft).not.toHaveBeenCalled()
+    })
+
     it('clearly refuses to promise physical deletion', async () => {
         render(<MemoryRouter><ErasureRequestsWorkspace user={user} /></MemoryRouter>)
         expect(await screen.findByText('Заявок пока нет.')).toBeInTheDocument()
@@ -58,8 +74,10 @@ describe('R1a user interface', () => {
     it('disables preview when document id is missing', async () => {
         render(<MemoryRouter><ErasureRequestsWorkspace user={user} /></MemoryRouter>)
         await screen.findByText('Заявок пока нет.')
-        fireEvent.change(screen.getByLabelText('Что вы хотите удалить'),
-            { target: { value: 'KNOWLEDGE_DOCUMENT' } })
+        await act(async () => {
+            fireEvent.change(screen.getByLabelText('Что вы хотите удалить'),
+                { target: { value: 'KNOWLEDGE_DOCUMENT' } })
+        })
         expect(screen.getByRole('button', { name: 'Проверить запрос' })).toBeDisabled()
     })
 
