@@ -67,7 +67,7 @@ async function confirm() {
     expect(button).toBeDisabled()
     fireEvent.change(title, { target: { value: archived.title } })
     expect(button).toBeEnabled()
-    await act(() => { fireEvent.click(button) })
+    await act(async () => { fireEvent.click(button) })
 }
 
 beforeEach(() => {

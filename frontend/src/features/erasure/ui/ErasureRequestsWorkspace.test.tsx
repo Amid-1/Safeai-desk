@@ -74,7 +74,7 @@ describe('R1a user interface', () => {
     it('disables preview when document id is missing', async () => {
         render(<MemoryRouter><ErasureRequestsWorkspace user={user} /></MemoryRouter>)
         await screen.findByText('Заявок пока нет.')
-        await act(() => {
+        await act(async () => {
             fireEvent.change(screen.getByLabelText('Что вы хотите удалить'),
                 { target: { value: 'KNOWLEDGE_DOCUMENT' } })
         })
