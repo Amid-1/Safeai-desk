@@ -51,7 +51,7 @@
         <asm.version>9.11.1</asm.version>
         <!-- Use a maintained org.json implementation in the test runtime, not
              the unmaintained Vaadin android-json fork (CVE-2026-110974). -->
-        <json-java.version>20260814</json-java.version>
+        <json-java.version>20261213</json-java.version>
         <!-- JsonPath 3 supports the already managed Jackson 3 test stack. -->
         <json-path.version>3.0.0</json-path.version>
 
