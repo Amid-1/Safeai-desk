@@ -63,7 +63,7 @@
         <!-- Override Spring Boot's managed versions for the published advisories. -->
         <commons-codec.version>1.23.0</commons-codec.version>
         <hibernate-validator.version>9.1.6.Final</hibernate-validator.version>
-        <okhttp.version>5.1.0</okhttp.version>
+        <okhttp.version>5.5.1</okhttp.version>
         <!-- BC 1.87 fixes CVE-2026-103605, 103611–103617 and related issues. -->
         <bouncycastle.version>1.87</bouncycastle.version>
         <commons-compress.version>1.28.0</commons-compress.version>
