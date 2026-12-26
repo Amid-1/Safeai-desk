@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from repository root. Diagnostic image ONLY; not a production issuer.
-FROM eclipse-temurin:21.0.13_9-jdk-noble@sha256:bc12ebd88ffa6dda0092940e179365b05aef8d813b867f9df5a1f168c9a44feb AS build
+FROM eclipse-temurin:24.0.2_12-jdk-noble@sha256:dacac8e9a0df0d2bd24e702b4431132875c249930b70555ebd7ca285b5bee684 AS build
 WORKDIR /workspace
 COPY backend/.mvn/wrapper/maven-wrapper.properties backend/.mvn/wrapper/maven-wrapper.properties
 COPY backend/mvnw backend/mvnw
@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/root/.m2 \
     done; \
     ./mvnw --batch-mode --no-transfer-progress -f ../attestation-service/pom.xml clean package
 
-FROM eclipse-temurin:21.0.13_9-jre-noble@sha256:b4f9d2a0bc273417cf5219b7b832bbf0493ed500b7b57d5001d9f83374659060 AS runtime
+FROM eclipse-temurin:24.0.2_12-jre-noble@sha256:b416d02335e702b0403ff280de9475a3348e29382285969c9d4e17862ce632e7 AS runtime
 LABEL org.opencontainers.image.title="SafeAI Attestation Lab" \
       org.opencontainers.image.description="Diagnostic only; no production permit issuer"
 WORKDIR /app
