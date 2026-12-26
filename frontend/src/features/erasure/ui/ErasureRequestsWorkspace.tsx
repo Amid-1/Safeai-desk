@@ -38,6 +38,9 @@ type Props = { user: { id: string; organizationId: string; roles: string[] } }
 export function ErasureRequestsWorkspace({user}: Props) {
     const location = useLocation()
     const target = parseContextTarget(location.state?.erasureTarget)
+    if (location.state && Object.hasOwn(location.state, 'erasureTarget') && !target) {
+        return <p role="alert">Не удалось определить объект заявки. Откройте его заново в исходном разделе.</p>
+    }
     return <ErasureRequestForm
         key={location.key + ':' + user.id + ':' + user.organizationId + ':' + [...user.roles].sort().join(',')}
         user={user} initialTarget={target}/>
