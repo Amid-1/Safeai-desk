@@ -67,7 +67,7 @@
         <!-- BC 1.87 fixes CVE-2026-103605, 103611–103617 and related issues. -->
         <bouncycastle.version>1.87</bouncycastle.version>
         <commons-compress.version>1.28.0</commons-compress.version>
-        <commons-io.version>2.21.0</commons-io.version>
+        <commons-io.version>2.22.0</commons-io.version>
         <pdfbox.version>3.0.8</pdfbox.version>
         <poi.version>5.5.1</poi.version>
         <jsoup.version>1.23.2</jsoup.version>
