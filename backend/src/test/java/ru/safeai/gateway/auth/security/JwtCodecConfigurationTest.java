@@ -31,6 +31,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JwtCodecConfigurationTest {
 
+    private static final UUID SESSION_ID = UUID.fromString("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+
     private static final Instant NOW =
             Instant.parse(
                     "2026-08-12T12:00:00Z"
@@ -97,7 +99,7 @@ class JwtCodecConfigurationTest {
                         organizationId,
                         4L,
                         9L,
-                        Set.of("USER")
+                        Set.of("USER"), SESSION_ID
                 );
 
         var jwt =
@@ -350,6 +352,35 @@ class JwtCodecConfigurationTest {
         assertRejected(rawToken);
     }
 
+    @Test
+    void keyRotationVerifiesPreviousTokensAndRejectsRemovedKey() {
+        String newKeyId = "safeai-test-new";
+        KeyPair newKeyPair = generateRsaKeyPair();
+        var newKey = new JwtProperties.KeyEntry(
+                newKeyId, toPublicPem(newKeyPair), toPrivatePem(newKeyPair));
+        var previousKey = new JwtProperties.KeyEntry(
+                ACTIVE_KEY_ID, toPublicPem(ACTIVE_KEY_PAIR), null);
+        var rotatedProperties = new JwtProperties(
+                15L, ISSUER, AUDIENCE, newKeyId, List.of(newKey, previousKey));
+        var rotatedRing = new JwtRsaKeyRing(rotatedProperties);
+        var rotatedDecoder = configuration.jwtDecoder(rotatedRing, rotatedProperties, CLOCK);
+
+        var subject = new AccessTokenSubject(
+                UUID.randomUUID(), UUID.randomUUID(), 4L, 9L, Set.of("USER"), SESSION_ID);
+        String previousToken = new JwtService(encoder, properties, CLOCK).generateToken(subject);
+        String newToken = new JwtService(
+                configuration.jwtEncoder(rotatedRing), rotatedProperties, CLOCK).generateToken(subject);
+
+        assertThat(rotatedDecoder.decode(previousToken).getHeaders()).containsEntry("kid", ACTIVE_KEY_ID);
+        assertThat(rotatedDecoder.decode(newToken).getHeaders()).containsEntry("kid", newKeyId);
+        assertRejected(newToken);
+
+        var retiredProperties = new JwtProperties(15L, ISSUER, AUDIENCE, newKeyId, List.of(newKey));
+        var retiredDecoder = configuration.jwtDecoder(
+                new JwtRsaKeyRing(retiredProperties), retiredProperties, CLOCK);
+        assertThatThrownBy(() -> retiredDecoder.decode(previousToken)).isInstanceOf(JwtException.class);
+    }
+
     private JwtClaimsSet baseClaims() {
         return JwtClaimsSet.builder()
                 .issuer(
@@ -499,5 +530,28 @@ class JwtCodecConfigurationTest {
                 + "\n-----END "
                 + type
                 + "-----";
+    }
+    @Test
+    void signedTokenCannotExceedConfiguredLifetimeOrFutureSkew() {
+        assertRejected(token(ISSUER, List.of(AUDIENCE), NOW, NOW.plusSeconds(901), "JWT"));
+        assertRejected(token(ISSUER, List.of(AUDIENCE), NOW.plusSeconds(31), NOW.plusSeconds(300), "JWT"));
+    }
+
+    @Test
+    void signedTokenWithoutOriginalIssuedAtIsRejected() {
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+                .issuer(properties.issuer())
+                .audience(List.of(properties.audience()))
+                .expiresAt(NOW.plusSeconds(300))
+                .subject(UUID.randomUUID().toString())
+                .build();
+        String rawToken = encoder.encode(JwtEncoderParameters.from(
+                JwsHeader.with(SignatureAlgorithm.RS256)
+                        .keyId(properties.activeKeyId())
+                        .type("JWT")
+                        .build(),
+                claims
+        )).getTokenValue();
+        assertRejected(rawToken);
     }
 }

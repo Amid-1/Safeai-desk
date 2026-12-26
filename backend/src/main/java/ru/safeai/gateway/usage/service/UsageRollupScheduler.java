@@ -72,15 +72,11 @@ public class UsageRollupScheduler {
                 ? stateRepository.findEarliestUsageDate()
                 : lastCompleted.plusDays(1);
 
-        if (lastCompleted == null && (nextDate == null || nextDate.isAfter(latestClosedDate))) {
-            // New empty installation: no source messages in any closed UTC day.
-            stateRepository.markCompleted(latestClosedDate);
-            return Set.of();
-        }
-        if (nextDate == null) {
-            return Set.of();
-        }
-        if (nextDate.isAfter(latestClosedDate)) {
+        if (nextDate == null || nextDate.isAfter(latestClosedDate)) {
+            if (lastCompleted == null) {
+                // New empty installation: no source messages in any closed UTC day.
+                stateRepository.markCompleted(latestClosedDate);
+            }
             return Set.of();
         }
 

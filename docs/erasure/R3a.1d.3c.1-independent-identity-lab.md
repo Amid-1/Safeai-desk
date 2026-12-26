@@ -1,0 +1,7 @@
+# R3a.1d.3c.1 — Independent Identity and KMS laboratory
+
+Baseline: V110 Review B, persistent V110 checksum 1419249503, reviewed ACL applied, 3205 reported Maven tests (6 skipped). No historical migration changes. Lab acceptance does not activate erasure.
+
+The lab adds a dedicated local Compose project with separate networks for Keycloak and OpenBao; neither receives main application credentials, mounts or network membership. Local-only transport and development storage make it explicitly non-production. See `infra/identity-lab/README.md` for reproducible commands and manual WebAuthn acceptance. Python and JDK probes validate signed JWTs and real Ed25519 signatures without changing the Maven project. Negative JWT fixtures are synthetic, expired, public and contain no private key.
+
+Next: independent service deployment boundary and authenticated service transport; approved TLS issuer/client registration and identity subject binding; controlled enrollment/recovery; one-time challenge-bound owner and approver identity events; durable replay fencing; OpenBao service authentication and per-purpose policies with independently pinned public key versions; real source proof generation and authority observation under V110; issuer integration only after these tests. Do not use lab keys in ChatExecutionTrustStore. Do not treat `acr` alone as proof of WebAuthn; validate IdP configuration and operation in the deployment acceptance. No production GO.

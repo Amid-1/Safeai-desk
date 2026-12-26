@@ -7,6 +7,8 @@ import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 
 import java.util.Arrays;
+import java.util.Locale;
+import java.util.Set;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -28,6 +30,9 @@ public final class ProductionEnvironmentCondition implements Condition {
             "^(?:prod|production)(?:[-_.].+)?$",
             Pattern.CASE_INSENSITIVE
     );
+
+    private static final Set<String> NON_PRODUCTION = Set.of(
+            "local", "local-nginx", "dev", "development", "test", "auth-postgres-it");
 
     @Override
     public boolean matches(
@@ -51,7 +56,8 @@ public final class ProductionEnvironmentCondition implements Condition {
      * Shared production detection for Spring conditions and validators.
      *
      * <p>An explicit production marker or any recognized active
-     * production profile enables production invariants.</p>
+     * production profile enables production invariants. Unknown or absent signals
+     * also enable them; only explicitly recognized dev/test modes relax security.</p>
      *
      * @param environment Spring environment
      * @return true if production security invariants must be enabled
@@ -75,8 +81,19 @@ public final class ProductionEnvironmentCondition implements Condition {
                 "environment.activeProfiles не должен быть null"
         );
 
-        return Arrays.stream(activeProfiles)
-                .anyMatch(ProductionEnvironmentCondition::isProductionName);
+        // Every active profile must be known development/test to relax security.
+        if (Arrays.stream(activeProfiles).anyMatch(profile -> !isNonProductionName(profile))) {
+            return true;
+        }
+        if (explicitEnvironment != null && !explicitEnvironment.isBlank()) {
+            return !isNonProductionName(explicitEnvironment);
+        }
+        // No deployment signal must not silently activate dev-only components.
+        return activeProfiles.length == 0;
+    }
+
+    private static boolean isNonProductionName(String value) {
+        return NON_PRODUCTION.contains(value.trim().toLowerCase(Locale.ROOT));
     }
 
     static boolean isProductionName(String value) {

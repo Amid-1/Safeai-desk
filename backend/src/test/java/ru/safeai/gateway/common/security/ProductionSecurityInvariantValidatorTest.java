@@ -356,9 +356,7 @@ class ProductionSecurityInvariantValidatorTest {
                                         "172.28.0.0/24"
                                 )
                         ),
-                        propertiesWithPreviousPrivateKey(
-                                "https://safeai.example.com"
-                        ),
+                        propertiesWithPreviousPrivateKey(),
                         validProductionEnvironment()
                 );
 
@@ -673,12 +671,10 @@ class ProductionSecurityInvariantValidatorTest {
         );
     }
 
-    private JwtProperties propertiesWithPreviousPrivateKey(
-            String issuer
-    ) {
+    private JwtProperties propertiesWithPreviousPrivateKey() {
         return new JwtProperties(
                 15L,
-                issuer,
+                "https://safeai.example.com",
                 "safeai-desk-api",
                 ACTIVE_KEY_ID,
                 List.of(
@@ -706,4 +702,10 @@ class ProductionSecurityInvariantValidatorTest {
                 authority
         );
     }
+    @Test
+    void prodRejectsAllNetworkMasksEvenWithNonzeroHostAddress() {
+        assertTrustAllRejected("10.0.0.1/0");
+        assertTrustAllRejected("2001:db8::1/0");
+    }
+
 }

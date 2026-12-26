@@ -64,6 +64,7 @@ class SafeAiJwtAuthenticationConverterHardeningTest {
     void missingJtiIsRejected() {
         Jwt jwt = Jwt.withTokenValue("token")
                 .header("alg", "RS256")
+                .claim("sid", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
                 .subject(USER_ID.toString())
                 .issuedAt(NOW)
                 .expiresAt(
@@ -96,6 +97,7 @@ class SafeAiJwtAuthenticationConverterHardeningTest {
     void nonUuidJtiIsRejected() {
         Jwt jwt = Jwt.withTokenValue("token")
                 .header("alg", "RS256")
+                .claim("sid", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
                 .subject(USER_ID.toString())
                 .issuedAt(NOW)
                 .expiresAt(
@@ -129,6 +131,7 @@ class SafeAiJwtAuthenticationConverterHardeningTest {
     void missingIssuedAtIsRejected() {
         Jwt jwt = Jwt.withTokenValue("token")
                 .header("alg", "RS256")
+                .claim("sid", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
                 .subject(USER_ID.toString())
                 .expiresAt(
                         NOW.plus(
@@ -165,6 +168,7 @@ class SafeAiJwtAuthenticationConverterHardeningTest {
     ) {
         return Jwt.withTokenValue("token")
                 .header("alg", "RS256")
+                .claim("sid", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
                 .subject(USER_ID.toString())
                 .issuedAt(NOW)
                 .expiresAt(

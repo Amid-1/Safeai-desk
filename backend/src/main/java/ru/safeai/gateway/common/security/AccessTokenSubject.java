@@ -1,6 +1,5 @@
 package ru.safeai.gateway.common.security;
 
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -18,7 +17,8 @@ public record AccessTokenSubject(
         UUID organizationId,
         long tokenVersion,
         long organizationAuthVersion,
-        Set<String> roles
+        Set<String> roles,
+        UUID sessionId
 ) {
 
     public AccessTokenSubject(
@@ -26,17 +26,13 @@ public record AccessTokenSubject(
             UUID organizationId,
             long tokenVersion,
             long organizationAuthVersion,
-            Set<String> roles
+            Set<String> roles,
+            UUID sessionId
     ) {
-        this.userId = Objects.requireNonNull(
-                userId,
-                "userId не должен быть null"
-        );
+        this.userId = AccessJwtPolicy.requireNonNil(userId, "userId");
 
-        this.organizationId = Objects.requireNonNull(
-                organizationId,
-                "organizationId не должен быть null"
-        );
+        this.organizationId = AccessJwtPolicy.requireNonNil(organizationId, "organizationId");
+        this.sessionId = AccessJwtPolicy.requireNonNil(sessionId, "sessionId");
 
         this.tokenVersion =
                 SecurityIdentityValidator.requireNonNegativeVersion(
@@ -51,5 +47,13 @@ public record AccessTokenSubject(
                 );
 
         this.roles = SecurityIdentityValidator.normalizeRoleNames(roles);
+    }
+
+    @Override
+    public String toString() {
+        return "AccessTokenSubject[userId=<redacted>, organizationId=<redacted>, "
+                + "sessionId=<redacted>, tokenVersion=" + tokenVersion
+                + ", organizationAuthVersion=" + organizationAuthVersion
+                + ", roles=" + roles + "]";
     }
 }

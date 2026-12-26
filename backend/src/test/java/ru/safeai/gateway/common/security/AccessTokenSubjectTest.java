@@ -14,6 +14,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AccessTokenSubjectTest {
 
+    private static final UUID SESSION_ID = UUID.fromString("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+
     private static final UUID USER_ID =
             UUID.fromString(
                     "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -35,7 +37,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         7L,
                         11L,
-                        Set.of("USER")
+                        Set.of("USER"), SESSION_ID
                 );
 
         assertThat(subject.userId())
@@ -53,6 +55,7 @@ class AccessTokenSubjectTest {
 
         assertThat(subject.roles())
                 .containsExactly("USER");
+        assertThat(subject.sessionId()).isEqualTo(SESSION_ID);
     }
 
     @Test
@@ -63,7 +66,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         1L,
                         2L,
-                        Set.of("role_user")
+                        Set.of("role_user"), SESSION_ID
                 );
 
         assertThat(subject.roles())
@@ -78,7 +81,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         1L,
                         2L,
-                        Set.of("admin")
+                        Set.of("admin"), SESSION_ID
                 );
 
         assertThat(subject.roles())
@@ -96,7 +99,7 @@ class AccessTokenSubjectTest {
                         Set.of(
                                 "USER",
                                 "ADMIN"
-                        )
+                        ), SESSION_ID
                 )
         )
                 .isInstanceOf(
@@ -118,7 +121,7 @@ class AccessTokenSubjectTest {
                         Set.of(
                                 "USER",
                                 "role_user"
-                        )
+                        ), SESSION_ID
                 )
         )
                 .isInstanceOf(
@@ -219,7 +222,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         -1L,
                         0L,
-                        Set.of("USER")
+                        Set.of("USER"), SESSION_ID
                 )
         )
                 .isInstanceOf(
@@ -238,7 +241,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         0L,
                         -1L,
-                        Set.of("USER")
+                        Set.of("USER"), SESSION_ID
                 )
         )
                 .isInstanceOf(
@@ -257,7 +260,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         0L,
                         0L,
-                        Set.of("USER")
+                        Set.of("USER"), SESSION_ID
                 );
 
         assertThat(subject.tokenVersion())
@@ -276,7 +279,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         Long.MAX_VALUE,
                         Long.MAX_VALUE,
-                        Set.of("USER")
+                        Set.of("USER"), SESSION_ID
                 );
 
         assertThat(subject.tokenVersion())
@@ -312,7 +315,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         0L,
                         0L,
-                        Set.of()
+                        Set.of(), SESSION_ID
                 )
         )
                 .isInstanceOf(
@@ -331,7 +334,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         0L,
                         0L,
-                        Set.of("ROOT")
+                        Set.of("ROOT"), SESSION_ID
                 )
         )
                 .isInstanceOf(
@@ -350,7 +353,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         1L,
                         9L,
-                        Set.of("role_user")
+                        Set.of("role_user"), SESSION_ID
                 );
 
         AccessTokenSubject second =
@@ -359,7 +362,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         1L,
                         9L,
-                        Set.of("USER")
+                        Set.of("USER"), SESSION_ID
                 );
 
         AccessTokenSubject differentEpoch =
@@ -368,7 +371,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         1L,
                         10L,
-                        Set.of("ROLE_USER")
+                        Set.of("ROLE_USER"), SESSION_ID
                 );
 
         assertThat(first)
@@ -389,7 +392,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         1L,
                         9L,
-                        Set.of("USER")
+                        Set.of("USER"), SESSION_ID
                 );
 
         AccessTokenSubject admin =
@@ -398,7 +401,7 @@ class AccessTokenSubjectTest {
                         ORGANIZATION_ID,
                         1L,
                         9L,
-                        Set.of("ADMIN")
+                        Set.of("ADMIN"), SESSION_ID
                 );
 
         assertThat(user)
@@ -416,7 +419,7 @@ class AccessTokenSubjectTest {
                                 UUID.class,
                                 long.class,
                                 long.class,
-                                Set.class
+                                Set.class, UUID.class
                         );
 
         assertThat(constructor)
@@ -446,7 +449,7 @@ class AccessTokenSubjectTest {
                 ORGANIZATION_ID,
                 1L,
                 2L,
-                roles
+                roles, SESSION_ID
         );
     }
 
@@ -468,7 +471,7 @@ class AccessTokenSubjectTest {
                                     UUID.class,
                                     long.class,
                                     long.class,
-                                    Set.class
+                                    Set.class, UUID.class
                             );
 
             constructor.newInstance(
@@ -476,7 +479,7 @@ class AccessTokenSubjectTest {
                     organizationId,
                     0L,
                     0L,
-                    roles
+                    roles, SESSION_ID
             );
 
             throw new AssertionError(

@@ -368,9 +368,6 @@ class SecurityErrorResponseIntegrationTest {
                         accessDeniedHandler
         ) {
             return http
-                    .csrf(
-                            AbstractHttpConfigurer::disable
-                    )
                     .requestCache(
                             AbstractHttpConfigurer::disable
                     )

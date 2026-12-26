@@ -29,6 +29,10 @@ public final class SafeAiUserPrincipal
     @Getter
     private final UUID organizationId;
 
+    /** Present only for a verified, session-bound access token. */
+    @Getter
+    private final @Nullable UUID sessionId;
+
     private final @Nullable String email;
     private final boolean enabled;
 
@@ -51,17 +55,12 @@ public final class SafeAiUserPrincipal
             boolean enabled,
             long tokenVersion,
             long organizationAuthVersion,
-            Collection<? extends GrantedAuthority> authorities
+            Collection<? extends GrantedAuthority> authorities,
+            @Nullable UUID sessionId
     ) {
-        this.id = Objects.requireNonNull(
-                id,
-                "id не должен быть null"
-        );
-
-        this.organizationId = Objects.requireNonNull(
-                organizationId,
-                "organizationId не должен быть null"
-        );
+        this.id = AccessJwtPolicy.requireNonNil(id, "id");
+        this.organizationId = AccessJwtPolicy.requireNonNil(organizationId, "organizationId");
+        this.sessionId = sessionId;
 
         this.email = email == null
                 ? null
@@ -128,7 +127,7 @@ public final class SafeAiUserPrincipal
                 enabled,
                 tokenVersion,
                 organizationAuthVersion,
-                authorities
+                authorities, null
         );
     }
 
@@ -147,8 +146,18 @@ public final class SafeAiUserPrincipal
                 true,
                 tokenVersion,
                 organizationAuthVersion,
-                authorities
+                authorities, null
         );
+    }
+
+    /** HTTP access-token identity. The five-argument factory is for internal callers only. */
+    public static SafeAiUserPrincipal accessTokenPrincipal(
+            UUID id, UUID organizationId, long tokenVersion, long organizationAuthVersion,
+            Collection<? extends GrantedAuthority> authorities, UUID sessionId
+    ) {
+        return new SafeAiUserPrincipal(id, organizationId, null, null, true,
+                tokenVersion, organizationAuthVersion, authorities,
+                AccessJwtPolicy.requireNonNil(sessionId, "sessionId"));
     }
 
     /**

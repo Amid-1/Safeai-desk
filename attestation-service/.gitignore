@@ -1,0 +1,2 @@
+# Maven build output (also covered by the repository root .gitignore).
+/target/

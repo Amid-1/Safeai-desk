@@ -16,7 +16,6 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -54,6 +53,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.security.test.web.servlet.request
+        .SecurityMockMvcRequestPostProcessors.csrf;
 
 @WebMvcTest(
         controllers = ChatController.class,
@@ -123,9 +124,6 @@ class ChatControllerSecurityTest {
                 HttpSecurity http
         ) {
             return http
-                    .csrf(
-                            AbstractHttpConfigurer::disable
-                    )
                     .authorizeHttpRequests(authorize ->
                             authorize
                                     .anyRequest()
@@ -220,6 +218,7 @@ class ChatControllerSecurityTest {
 
         mockMvc.perform(
                         delete("/api/chats/{chatId}", CHAT_ID)
+                                .with(csrf().asHeader())
                                 .with(authentication(authToken(currentUser)))
                 )
                 .andExpect(status().isNoContent());
@@ -247,6 +246,7 @@ class ChatControllerSecurityTest {
 
         mockMvc.perform(
                         post("/api/chats")
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(currentUser)
@@ -296,6 +296,7 @@ class ChatControllerSecurityTest {
                                 "/api/chats/{chatId}/messages",
                                 CHAT_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(currentUser)
@@ -349,6 +350,7 @@ class ChatControllerSecurityTest {
                                 "/api/chats/{chatId}/messages",
                                 CHAT_ID
                         )
+                                .with(csrf().asHeader())
                                 .with(
                                         authentication(
                                                 authToken(currentUser)

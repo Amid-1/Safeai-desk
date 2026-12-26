@@ -15,7 +15,6 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -46,6 +45,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -130,9 +130,6 @@ class UserControllerSecurityTest {
                 HttpSecurity http
         ) {
             return http
-                    .csrf(
-                            AbstractHttpConfigurer::disable
-                    )
                     .authorizeHttpRequests(auth -> auth
                             .anyRequest()
                             .authenticated()
@@ -348,6 +345,7 @@ class UserControllerSecurityTest {
 
         mockMvc.perform(
                 post("/api/users")
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(adminPrincipal())
                         ))
@@ -383,6 +381,7 @@ class UserControllerSecurityTest {
             throws Exception {
         mockMvc.perform(
                 post("/api/users")
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(adminPrincipal())
                         ))
@@ -418,6 +417,7 @@ class UserControllerSecurityTest {
 
         mockMvc.perform(
                 patch("/api/users/{id}", USER_ID)
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(adminPrincipal())
                         ))
@@ -454,6 +454,7 @@ class UserControllerSecurityTest {
 
         mockMvc.perform(
                 patch("/api/users/{id}/roles", USER_ID)
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(adminPrincipal())
                         ))
@@ -494,6 +495,7 @@ class UserControllerSecurityTest {
                         "/api/users/{id}/enabled",
                         USER_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(adminPrincipal())
                         ))
@@ -528,6 +530,7 @@ class UserControllerSecurityTest {
                         "/api/users/{id}/reset-password",
                         USER_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(adminPrincipal())
                         ))
@@ -561,6 +564,7 @@ class UserControllerSecurityTest {
                         "/api/users/{id}/permanent-deletion",
                         USER_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(adminPrincipal())
                         ))
@@ -595,6 +599,7 @@ class UserControllerSecurityTest {
                         "/api/users/{id}/permanent-deletion",
                         USER_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(superAdminPrincipal())
                         ))
@@ -628,6 +633,7 @@ class UserControllerSecurityTest {
                         "/api/users/{id}/permanent-deletion",
                         USER_ID
                 )
+                        .with(csrf().asHeader())
                         .with(authentication(
                                 authToken(superAdminPrincipal())
                         ))
