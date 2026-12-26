@@ -54,7 +54,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Краткоживущие AWS credentials по OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.SAFEAI_TEST_AWS_ROLE_ARN }}
           aws-region: ${{ vars.SAFEAI_TEST_AWS_REGION }}
