@@ -64,7 +64,7 @@ final class LabSigningOutcomeJournal {
         if (!attempt.equals(Attempt.from(result.reservation(), request))
             || !result.envelope().equals(request.envelope()) || !result.pin().equals(trust.pin())
             || store.verify(trust.snapshot(), trust.pin(), result.envelope(), result.proofs(),
-                request.envelope().binding()) != ChatExecutionPermitVerifier.Result.VERIFIED_ENVELOPE_ONLY)
+                request.envelope().binding(), request.profile()) != ChatExecutionPermitVerifier.Result.VERIFIED_ENVELOPE_ONLY)
             throw new GeneralSecurityException("Unverified signing outcome");
         var proof = result.proofs().getLast();
         if (proof.purpose() != ChatExecutionPermitVerifier.Purpose.PERMIT || !proof.keyId().equals(request.keyId())

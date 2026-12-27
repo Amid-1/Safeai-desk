@@ -271,16 +271,30 @@ class ChatExecutionPermitIssuerTest {
             l.order);
         assertEquals(1, f.signs.get());
         assertEquals(1, f.journal.commits.get());
+        assertEquals(Result.DENIED, f.store.verify(f.view.snapshot(), f.view.pin(),
+            candidate.envelope(), candidate.proofs(), candidate.envelope().binding()));
+        assertEquals(Result.VERIFIED_ENVELOPE_ONLY, f.store.verify(f.view.snapshot(), f.view.pin(),
+            candidate.envelope(), candidate.proofs(), candidate.envelope().binding(),
+            ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND));
         assertTrue(confirmed(f, new Confirmed()).isEmpty());
         assertEquals(1, f.signs.get());
     }
 
     @Test
+    void confirmedIssuerAuthenticatesOnlyV2ProofsAndRejectsLegacyReplay() throws Exception {
+        var f = new Fixture();
+        assertTrue(f.service().issueConfirmed(f.candidate, f.proofs(), NOW.plusSeconds(10), new Confirmed()).isEmpty());
+        assertTrue(f.service().issue(f.candidate, f.confirmedProofs()).isEmpty());
+        assertEquals(0, f.fetches.get());
+        f.noSign();
+    }
+
+    @Test
     void confirmedIssuerRefusesMissingLifecycleOrExpiredCeiling() throws Exception {
         var f = new Fixture();
-        assertTrue(f.service().issueConfirmed(f.candidate, f.proofs(), NOW.plusSeconds(10), null).isEmpty());
-        assertTrue(f.service().issueConfirmed(f.candidate, f.proofs(), null, new Confirmed()).isEmpty());
-        assertTrue(f.service().issueConfirmed(f.candidate, f.proofs(), NOW, new Confirmed()).isEmpty());
+        assertTrue(f.service().issueConfirmed(f.candidate, f.confirmedProofs(), NOW.plusSeconds(10), null).isEmpty());
+        assertTrue(f.service().issueConfirmed(f.candidate, f.confirmedProofs(), null, new Confirmed()).isEmpty());
+        assertTrue(f.service().issueConfirmed(f.candidate, f.confirmedProofs(), NOW, new Confirmed()).isEmpty());
         assertEquals(0, f.fetches.get());
         f.noSign();
     }
@@ -363,7 +377,7 @@ class ChatExecutionPermitIssuerTest {
     }
 
     private static Optional<IssuedCandidate> confirmed(Fixture f, Confirmed l) {
-        return f.service().issueConfirmed(f.candidate, f.proofs(), NOW.plusSeconds(10), l);
+        return f.service().issueConfirmed(f.candidate, f.confirmedProofs(), NOW.plusSeconds(10), l);
     }
 
     private static final class Confirmed implements ChatExecutionPermitIssuer.ConfirmedLifecycle {
@@ -475,13 +489,19 @@ class ChatExecutionPermitIssuerTest {
                 b.intakeDigest());
         }
         List<Proof> proofs() {
+            return proofs(ChatExecutionPermitVerifier.Profile.HISTORICAL, candidate.envelope().issuedAt());
+        }
+        List<Proof> confirmedProofs() {
+            return proofs(ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND, clock.instant());
+        }
+        List<Proof> proofs(ChatExecutionPermitVerifier.Profile profile, Instant issuedAt) {
             var result = new ArrayList<Proof>();
             var e = candidate.envelope();
             for (Purpose p : Purpose.values()) {
                 if (p == Purpose.PERMIT) continue;
                 UUID nonce = UUID.randomUUID();
-                result.add(new Proof(p, p.name(), nonce, e.issuedAt(), e.expiresAt(), sign(keys.get(p),
-                    ChatExecutionPermitVerifier.signingBytes(e, p, p.name(), nonce, e.issuedAt(), e.expiresAt()))));
+                result.add(new Proof(p, p.name(), nonce, issuedAt, e.expiresAt(), sign(keys.get(p),
+                    ChatExecutionPermitVerifier.signingBytes(e, p, p.name(), nonce, issuedAt, e.expiresAt(), profile))));
             }
             return result;
         }

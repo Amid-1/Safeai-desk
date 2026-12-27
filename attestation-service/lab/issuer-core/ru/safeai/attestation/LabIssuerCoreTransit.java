@@ -18,14 +18,25 @@ public final class LabIssuerCoreTransit {
     private static final int LIMIT = 8192;
     private final PublicKey pin;
     private final Transport transport;
+    private final boolean challengeBound;
     private final AtomicBoolean used = new AtomicBoolean();
 
     @FunctionalInterface
     public interface Transport { byte[] sign(byte[] bytes) throws Exception; }
 
     public LabIssuerCoreTransit(PublicKey pin, Transport transport) {
+        this(pin, transport, false);
+    }
+
+    /** Separate LAB profile, never fall back to the historical frame. */
+    public static LabIssuerCoreTransit challengeBound(PublicKey pin, Transport transport) {
+        return new LabIssuerCoreTransit(pin, transport, true);
+    }
+
+    private LabIssuerCoreTransit(PublicKey pin, Transport transport, boolean challengeBound) {
         this.pin = Objects.requireNonNull(pin);
         this.transport = Objects.requireNonNull(transport);
+        this.challengeBound = challengeBound;
     }
 
     public static PublicKey pinnedKey(String raw) throws Exception { return LabEd25519.pinnedKey(raw); }
@@ -35,7 +46,9 @@ public final class LabIssuerCoreTransit {
         try {
             byte[] canonical = Objects.requireNonNull(bytes).clone();
             if (canonical.length > LIMIT) throw new IOException("Statement limit");
-            if (!ru.safeai.gateway.erasure.LabCanonicalSigningFrame.valid(canonical))
+            if (!(challengeBound
+                ? ru.safeai.gateway.erasure.LabCanonicalSigningFrame.validChallengeBound(canonical)
+                : ru.safeai.gateway.erasure.LabCanonicalSigningFrame.valid(canonical)))
                 throw new IOException("Invalid canonical signing frame");
             byte[] response = transport.sign(canonical.clone());
             if (response == null || response.length > LIMIT) throw new IOException("Response limit");

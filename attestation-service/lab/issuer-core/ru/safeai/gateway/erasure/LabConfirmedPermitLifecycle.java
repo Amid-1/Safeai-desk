@@ -46,7 +46,9 @@ final class LabConfirmedPermitLifecycle implements ChatExecutionPermitIssuer.Con
         var query = context.source().query();
         var identity = context.source().response().identity();
         var authority = context.source().response().authority();
-        if (!admission.check(new LabCanonicalAdmission.SourceBinding(query.candidate().envelope(),
+        if (context.request().profile() != ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND
+            || !admission.proofsAfterReceipt(context.preProofs())
+            || !admission.check(new LabCanonicalAdmission.SourceBinding(query.candidate().envelope(),
             query.candidate().holdRevision(), query.pin(), context.trust().snapshot(), identity.ownerEvent(),
             identity.ownerAuthenticatedAt(), identity.approverEvent(), identity.approverAuthenticatedAt(),
             authority.grantId(), authority.grantRevision(), authority.grantExpiresAt(), query.issuedAt(), query.expiresAt()))) {

@@ -15,9 +15,17 @@ public final class LabCanonicalSigningFrame {
     private LabCanonicalSigningFrame() { }
 
     public static boolean valid(byte[] bytes) {
+        return valid(bytes, ChatExecutionPermitVerifier.Profile.HISTORICAL);
+    }
+
+    public static boolean validChallengeBound(byte[] bytes) {
+        return valid(bytes, ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND);
+    }
+
+    private static boolean valid(byte[] bytes, ChatExecutionPermitVerifier.Profile profile) {
         if (bytes == null || bytes.length > 8192) return false;
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            for (String expected : List.of("SAFEAI_CHAT_EXECUTION_PERMIT_CANDIDATE_V1","CHAT","REDACT_CONTENT",
+            for (String expected : List.of(profile.domain,"CHAT","REDACT_CONTENT",
                     "FULL_CHAT_CONTENT","PERMIT","lab-issuer-core")) {
                 if (!expected.equals(in.readUTF())) return false;
             }
@@ -33,7 +41,7 @@ public final class LabCanonicalSigningFrame {
                 in.readLong(),in.readLong(),in.readLong(),in.readLong(),in.readLong(),in.readLong(),
                 in.readLong(),in.readLong(),in.readLong(),in.readLong(),in.readUTF(),in.readUTF(),identity,manifest,decision);
             var parsed = new ChatExecutionPermitIssuer.SigningRequest(new Envelope(permit,binding,from,until),
-                "lab-issuer-core",nonce,issued,expires);
+                "lab-issuer-core",nonce,issued,expires,profile);
             // Reject trailing bytes and noncanonical modified UTF-8/time encoding.
             return in.read() == -1 && Arrays.equals(bytes,parsed.bytes());
         } catch (IOException | RuntimeException failure) { return false; }

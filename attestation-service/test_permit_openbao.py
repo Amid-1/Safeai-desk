@@ -1004,11 +1004,11 @@ def main():
         print(VERIFICATION_OFFLINE)
         for suite, marker in (
             ('ru.safeai.gateway.erasure.LabConfirmedIssuerTest',
-             'CONFIRMED ISSUER OFFLINE PASS: 23 checks; simulated sources and journal; no released PERMIT'),
+             'CONFIRMED ISSUER OFFLINE PASS: 27 checks; simulated sources and journal; no released PERMIT'),
             ('ru.safeai.attestation.LabDurableTrustFloorTest',
              'DURABLE TRUST FLOOR OFFLINE PASS: 12 checks; signed witness; fresh JVM; no released PERMIT'),
             ('ru.safeai.gateway.erasure.LabCanonicalBridgeTest',
-             'CANONICAL BRIDGE OFFLINE PASS: 5 checks; simulated identity and DB; signed sources; no released PERMIT'),
+             'CANONICAL BRIDGE OFFLINE PASS: 12 checks; simulated identity and DB; signed sources; no released PERMIT'),
         ):
             result = subprocess.run(['java', '-cp', core_classpath, suite],
                                     text=True, capture_output=True, env=java_env(), timeout=45)

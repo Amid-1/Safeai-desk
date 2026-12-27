@@ -1,6 +1,7 @@
 package ru.safeai.attestation;
 
 import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier.Envelope;
+import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier.Proof;
 import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier.Purpose;
 import ru.safeai.gateway.erasure.ChatExecutionTrustStore.ExternalPin;
 import ru.safeai.gateway.erasure.ChatExecutionTrustStore.SignedSnapshot;
@@ -10,6 +11,7 @@ import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -59,6 +61,16 @@ public final class LabCanonicalAdmission {
     public long holdRevision() { return prepared.intent().state().holdRevision(); }
     public Instant deadline() { return deadline; }
 
+    /** All canonical proof signatures must postdate the retained committed receipt. */
+    public boolean proofsAfterReceipt(List<Proof> proofs) {
+        try {
+            Instant floor = prepared.receipt().consumed().consumedAt();
+            return proofs.size() == 3 && proofs.stream().allMatch(p -> !p.issuedAt().isBefore(floor));
+        } catch (RuntimeException failure) {
+            return false;
+        }
+    }
+
     /** Exact already-verified Backend source fields; never manufacture a signed assertion here. */
     public record SourceBinding(Envelope envelope, long holdRevision, ExternalPin pin, SignedSnapshot snapshot,
                                 UUID ownerEvent, Instant ownerAuth, UUID approverEvent, Instant approverAuth,
@@ -106,7 +118,7 @@ public final class LabCanonicalAdmission {
             || !publicKeyHex.matches("302a300506032b6570032100[0-9a-f]{64}")) {
             throw new IllegalArgumentException("Invalid canonical witness scope");
         }
-        String input = "SAFEAI_CANONICAL_LAB_SIGNING_SCOPE_V1\n" + manifest + "\n" + keyId + "\n" + publicKeyHex;
+        String input = "SAFEAI_CANONICAL_CHALLENGE_BOUND_LAB_SIGNING_SCOPE_V2\n" + manifest + "\n" + keyId + "\n" + publicKeyHex;
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.US_ASCII)));
     }
 }

@@ -68,7 +68,7 @@ public final class LabConfirmedIssuerTest {
                     sig.update(req.bytes());
                     return HexFormat.of().formatHex(sig.sign());
                 } catch (java.security.GeneralSecurityException e) { throw new IllegalStateException(e); }
-            }).issueConfirmed(f.candidate, f.proofs(), ceiling, this);
+            }).issueConfirmed(f.candidate, f.confirmedProofs(), ceiling, this);
         }
     }
 
@@ -77,7 +77,9 @@ public final class LabConfirmedIssuerTest {
         var result = ok.run().orElseThrow();
         check(ok.calls.equals(List.of("RESERVATION", "reserve", "begin", "PRE_SIGN", "sign", "POST_SIGN",
             "verified", "OUTCOME_CONFIRMATION")) && ok.terminal == 1
-            && LabPermitIssuerCoreProbe.verified(ok.f, result)
+            && ok.f.store.verify(ok.f.view.snapshot(), ok.f.view.pin(), result.envelope(), result.proofs(),
+                result.envelope().binding(), ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND)
+                == ChatExecutionPermitVerifier.Result.VERIFIED_ENVELOPE_ONLY
             && result.reservation().deadline().equals(ok.f.base.plusSeconds(10)));
         check(ok.run().isEmpty() && ok.f.signs.get() == 1 && ok.terminal == 1);
         var pre = new Scenario(); pre.deny = Checkpoint.RESERVATION;
@@ -115,17 +117,41 @@ public final class LabConfirmedIssuerTest {
         check(rolled.run().isEmpty() && rolled.terminal == 1);
         // The KMS adapter must not become a generic chosen-message signer.
         var frame = new ChatExecutionPermitIssuer.SigningRequest(result.envelope(), "lab-issuer-core",
-            result.proofs().getLast().nonce(),result.proofs().getLast().issuedAt(),result.envelope().expiresAt()).bytes();
-        check(LabCanonicalSigningFrame.valid(frame));
-        check(!LabCanonicalSigningFrame.valid(java.util.Arrays.copyOf(frame,frame.length-1)));
-        check(!LabCanonicalSigningFrame.valid(java.util.Arrays.copyOf(frame,frame.length+1)));
+            result.proofs().getLast().nonce(),result.proofs().getLast().issuedAt(),result.envelope().expiresAt(),
+            ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND).bytes();
+        check(LabCanonicalSigningFrame.validChallengeBound(frame));
+        check(!LabCanonicalSigningFrame.valid(frame));
+        check(!LabCanonicalSigningFrame.validChallengeBound(java.util.Arrays.copyOf(frame,frame.length-1)));
+        check(!LabCanonicalSigningFrame.validChallengeBound(java.util.Arrays.copyOf(frame,frame.length+1)));
         byte[] altered=frame.clone(); altered[altered.length-1]=(byte)'G';
-        check(!LabCanonicalSigningFrame.valid(altered));
+        check(!LabCanonicalSigningFrame.validChallengeBound(altered));
         var transportCalls=new java.util.concurrent.atomic.AtomicInteger();
-        var transit=new ru.safeai.attestation.LabIssuerCoreTransit(ok.f.keys.get(Purpose.PERMIT).getPublic(),
+        var transit=ru.safeai.attestation.LabIssuerCoreTransit.challengeBound(ok.f.keys.get(Purpose.PERMIT).getPublic(),
             bytes->{transportCalls.incrementAndGet(); throw new java.io.IOException("unexpected");});
         try { transit.sign(java.util.Arrays.copyOf(frame,frame.length+1)); throw new AssertionError("Invalid frame signed"); }
         catch(IllegalStateException expected) { check(transportCalls.get()==0); }
+        // A valid V2 frame receives a signature only in the explicitly selected V2 adapter.
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var v2 = ru.safeai.attestation.LabIssuerCoreTransit.challengeBound(
+            ok.f.keys.get(Purpose.PERMIT).getPublic(), bytes -> {
+                calls.incrementAndGet();
+                var sig = Signature.getInstance("Ed25519");
+                sig.initSign(ok.f.keys.get(Purpose.PERMIT).getPrivate()); sig.update(bytes);
+                return ("{\"data\":{\"signature\":\"vault:v1:" +
+                    java.util.Base64.getEncoder().encodeToString(sig.sign()) + "\"}}")
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            });
+        check(v2.sign(frame).matches("[0-9a-f]{128}") && calls.get() == 1);
+        var historical = new ChatExecutionPermitIssuer.SigningRequest(result.envelope(), "lab-issuer-core",
+            result.proofs().getLast().nonce(),result.proofs().getLast().issuedAt(),result.envelope().expiresAt()).bytes();
+        var denyHistorical = ru.safeai.attestation.LabIssuerCoreTransit.challengeBound(
+            ok.f.keys.get(Purpose.PERMIT).getPublic(), bytes -> { calls.incrementAndGet(); return bytes; });
+        try { denyHistorical.sign(historical); throw new AssertionError("V1 frame signed in V2"); }
+        catch(IllegalStateException expected) { check(calls.get() == 1); }
+        var denyV2 = new ru.safeai.attestation.LabIssuerCoreTransit(ok.f.keys.get(Purpose.PERMIT).getPublic(),
+            bytes -> { calls.incrementAndGet(); return bytes; });
+        try { denyV2.sign(frame); throw new AssertionError("V2 frame signed in V1"); }
+        catch(IllegalStateException expected) { check(calls.get() == 1); }
         System.out.println("CONFIRMED ISSUER OFFLINE PASS: " + checks + " checks; simulated sources and journal; no released PERMIT");
     }
 }
