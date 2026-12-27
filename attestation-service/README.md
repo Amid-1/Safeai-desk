@@ -11,6 +11,10 @@
 завершённую production-приёмку. Исторические результаты и прежняя редакция документации сохранены в
 [ACCEPTANCE_HISTORY.md](ACCEPTANCE_HISTORY.md).
 
+Дополнение 27.12.2026 (кандидат, не принятый release):
+[Canonical independent PERMIT signer](../docs/erasure/R3a.1d.4b.3-Final-independent-permit-signer.md).
+Новые offline-проверки обязательны; реальная интеграционная и production-приёмка остаются открытыми.
+
 ## Содержание
 
 - [1. Быстрый старт](#1-быстрый-старт)

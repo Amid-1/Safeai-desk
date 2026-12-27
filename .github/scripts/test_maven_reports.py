@@ -29,7 +29,7 @@ STANDARD = BASE + [
 
 class MavenReportGateTest(unittest.TestCase):
     @staticmethod
-    def call(mode: str, skipped: set[tuple[str, str]], total: int):
+    def call(mode: str, skipped: set[tuple[str, str]], total: int) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as t:
             path = Path(t) / "TEST-case.xml"
             root = Element("testsuite")
@@ -43,8 +43,9 @@ class MavenReportGateTest(unittest.TestCase):
                 if (clazz, name) in skipped:
                     SubElement(case, "skipped", message="system property disabled")
             ElementTree(root).write(path, encoding="unicode")
-            return subprocess.run([sys.executable, str(CHECKER), mode, "--reports", t],
-                                  capture_output=True, text=True)
+            result = subprocess.run([sys.executable, str(CHECKER), mode, "--reports", t],
+                                    capture_output=True, text=True)
+        return result
 
     def test_missing_test_identity_blocks(self):
         for attrs in ({"classname": "test.Clazz"}, {"name": "without_class"},

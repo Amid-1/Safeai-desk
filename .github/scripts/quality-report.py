@@ -8,7 +8,7 @@ import html
 import json
 import os
 from pathlib import Path
-from typing import TypedDict
+from typing import Optional, TypedDict
 from xml.etree import ElementTree
 
 MODULES = ("ai", "audit", "auth", "chat", "common", "erasure", "identity", "knowledge",
@@ -31,8 +31,8 @@ KNOWLEDGE_CONTROLLER_PATHS = frozenset(
 
 
 class CoverageMetrics(TypedDict):
-    line: float | None
-    branch: float | None
+    line: Optional[float]
+    branch: Optional[float]
 
 
 class CoverageRowRequired(CoverageMetrics):
@@ -42,13 +42,13 @@ class CoverageRowRequired(CoverageMetrics):
 
 
 class CoverageRow(CoverageRowRequired, total=False):
-    baseline_line: float | None
-    baseline_branch: float | None
+    baseline_line: Optional[float]
+    baseline_branch: Optional[float]
 
 
 class CoverageOverall(CoverageMetrics):
-    baseline_line: float | None
-    baseline_branch: float | None
+    baseline_line: Optional[float]
+    baseline_branch: Optional[float]
 
 
 class JUnitCounts(TypedDict):
@@ -69,21 +69,21 @@ class CoverageReport(CoverageReportRequired, total=False):
     tests: JUnitCounts
 
 
-def ratio(covered: int, missed: int) -> float | None:
+def ratio(covered: int, missed: int) -> Optional[float]:
     count = covered + missed
     if covered < 0 or missed < 0:
         raise ValueError("Invalid negative coverage counter")
     return covered / count if count else None
 
 
-def bar(n: float | None, width: int = 16) -> str:
+def bar(n: Optional[float], width: int = 16) -> str:
     if n is None:
         return "нет данных"
     count = min(width, max(0, round(n * width)))
     return "▰" * count + "▱" * (width - count)
 
 
-def pct(n: float | None) -> str:
+def pct(n: Optional[float]) -> str:
     return f"{n:.1%}" if n is not None else "н/д"
 
 
@@ -154,7 +154,7 @@ def backend_stats(xml_path: Path, baseline_path: Path, reports_dir: Path) -> Cov
 
 
 def frontend_stats(
-    summary_path: Path, baseline_path: Path | None = None
+    summary_path: Path, baseline_path: Optional[Path] = None
 ) -> CoverageReport:
     if not summary_path.is_file():
         raise ValueError("Vitest coverage-summary.json отсутствует; npm run test:coverage не выполнен")
@@ -267,7 +267,7 @@ def markdown(data: CoverageReport) -> str:
 
 
 def html_page(data: CoverageReport) -> str:
-    def visual(n: float | None, cls: str) -> str:
+    def visual(n: Optional[float], cls: str) -> str:
         if n is None:
             return '<span class="muted">н/д</span>'
         width = max(0, min(100, n * 100))

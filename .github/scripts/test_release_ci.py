@@ -14,19 +14,24 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 
 class ReleaseGateTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         import importlib.util
         spec = importlib.util.spec_from_file_location("check_release_ci", CHECKER)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot load regression test target: {CHECKER}")
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
         self.sha = "a" * 40
 
-    def invoke(self, runs):
+    def invoke(self, runs) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp, "checks.json")
             output.write_text(json.dumps({"check_runs": runs}), encoding="utf-8")
-            return subprocess.run([sys.executable, str(CHECKER), str(output), self.sha],
-                                  capture_output=True, text=True)
+            result = subprocess.run([sys.executable, str(CHECKER), str(output), self.sha],
+                                    capture_output=True, text=True)
+        return result
 
     def valid(self):
         return [dict(id=i + 1, name=name, head_sha=self.sha, status="completed", conclusion="success")

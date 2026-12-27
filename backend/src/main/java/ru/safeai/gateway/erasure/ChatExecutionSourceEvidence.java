@@ -110,14 +110,24 @@ final class ChatExecutionSourceEvidence {
     Optional<VerifiedSource> verifyFresh(Candidate candidate, SignedSnapshot snapshot, ExternalPin pin,
                                          List<Proof> proofs, Source source,
                                          Supplier<ChatExecutionInventoryReader.Observation> currentInventory) {
+        return verifyFresh(candidate, snapshot, pin, proofs, source, currentInventory, Instant.MAX);
+    }
+
+    /** The independent issuer may narrow, never extend, the original source window. */
+    Optional<VerifiedSource> verifyFresh(Candidate candidate, SignedSnapshot snapshot, ExternalPin pin,
+                                         List<Proof> proofs, Source source,
+                                         Supplier<ChatExecutionInventoryReader.Observation> currentInventory,
+                                         Instant deadlineCeiling) {
         if (candidate == null || snapshot == null || pin == null || proofs == null
-            || source == null || currentInventory == null) return Optional.empty();
+            || source == null || currentInventory == null || deadlineCeiling == null) return Optional.empty();
         try {
             proofs = List.copyOf(proofs);
             var envelope = candidate.envelope();
             Instant now = clock.instant();
             Instant deadline = now.plus(QUERY_TTL);
             if (envelope.expiresAt().isBefore(deadline)) deadline = envelope.expiresAt();
+            if (deadlineCeiling.isBefore(deadline)) deadline = deadlineCeiling;
+            if (!now.isBefore(deadline)) return Optional.empty();
             Query query = new Query(candidate, pin, UUID.randomUUID(), now, deadline);
             Response response = source.fetch(query);
             var verified = new VerifiedSource(query, response);

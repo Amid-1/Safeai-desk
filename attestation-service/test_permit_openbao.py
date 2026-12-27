@@ -210,7 +210,15 @@ def compile_issuer(classes, build):
                     str(root / 'ru/safeai/gateway/erasure/LabPermitIssuerCoreProbe.java'),
                     str(root / 'ru/safeai/gateway/erasure/LabPermitDurableJournalProbe.java'),
                     str(root / 'ru/safeai/gateway/erasure/LabSigningOutcomeJournal.java'),
-                    str(root / 'ru/safeai/gateway/erasure/LabSigningJournalHardeningTest.java')],
+                    str(root / 'ru/safeai/gateway/erasure/LabSigningJournalHardeningTest.java'),
+                    str(root / 'ru/safeai/attestation/LabCanonicalAdmission.java'),
+                    str(root / 'ru/safeai/attestation/LabDurableTrustFloor.java'),
+                    str(root / 'ru/safeai/attestation/LabDurableTrustFloorTest.java'),
+                    str(root / 'ru/safeai/attestation/LabCanonicalAdmissionFixture.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabConfirmedPermitLifecycle.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabConfirmedIssuerTest.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabCanonicalSigningFrame.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabCanonicalBridgeTest.java')],
                    check=True, timeout=120, env=java_env())
     return cp
 
@@ -994,6 +1002,19 @@ def main():
                 and not result.stderr, 'Signing journal transaction hardening checks failed')
         print(HARDENING_OFFLINE)
         print(VERIFICATION_OFFLINE)
+        for suite, marker in (
+            ('ru.safeai.gateway.erasure.LabConfirmedIssuerTest',
+             'CONFIRMED ISSUER OFFLINE PASS: 23 checks; simulated sources and journal; no released PERMIT'),
+            ('ru.safeai.attestation.LabDurableTrustFloorTest',
+             'DURABLE TRUST FLOOR OFFLINE PASS: 12 checks; signed witness; fresh JVM; no released PERMIT'),
+            ('ru.safeai.gateway.erasure.LabCanonicalBridgeTest',
+             'CANONICAL BRIDGE OFFLINE PASS: 5 checks; simulated identity and DB; signed sources; no released PERMIT'),
+        ):
+            result = subprocess.run(['java', '-cp', core_classpath, suite],
+                                    text=True, capture_output=True, env=java_env(), timeout=45)
+            require(result.returncode == 0 and result.stdout.splitlines() == [marker]
+                    and not result.stderr, 'Confirmed canonical issuer offline checks failed: ' + suite)
+            print(marker)
         if args.live:
             live(classes, core_classpath)
 

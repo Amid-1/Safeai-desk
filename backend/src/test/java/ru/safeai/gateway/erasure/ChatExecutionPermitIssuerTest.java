@@ -261,6 +261,142 @@ class ChatExecutionPermitIssuerTest {
         f.noSign();
     }
 
+    @Test
+    void confirmedCandidateRequiresAllCheckpointsAndAConfirmedOutcome() throws Exception {
+        var f = new Fixture();
+        var l = new Confirmed();
+        var candidate = confirmed(f, l).orElseThrow();
+        assertEquals(NOW.plusSeconds(10), candidate.reservation().deadline());
+        assertEquals(List.of("RESERVATION", "begin", "PRE_SIGN", "POST_SIGN", "verified", "OUTCOME_CONFIRMATION"),
+            l.order);
+        assertEquals(1, f.signs.get());
+        assertEquals(1, f.journal.commits.get());
+        assertTrue(confirmed(f, new Confirmed()).isEmpty());
+        assertEquals(1, f.signs.get());
+    }
+
+    @Test
+    void confirmedIssuerRefusesMissingLifecycleOrExpiredCeiling() throws Exception {
+        var f = new Fixture();
+        assertTrue(f.service().issueConfirmed(f.candidate, f.proofs(), NOW.plusSeconds(10), null).isEmpty());
+        assertTrue(f.service().issueConfirmed(f.candidate, f.proofs(), null, new Confirmed()).isEmpty());
+        assertTrue(f.service().issueConfirmed(f.candidate, f.proofs(), NOW, new Confirmed()).isEmpty());
+        assertEquals(0, f.fetches.get());
+        f.noSign();
+    }
+
+    @Test
+    void confirmedIssuerNeverSignsWhenReservationOrStartIsUncertain() throws Exception {
+        var denied = new Fixture();
+        var l = new Confirmed();
+        l.denied = ChatExecutionPermitIssuer.Checkpoint.RESERVATION;
+        assertTrue(confirmed(denied, l).isEmpty());
+        denied.noSign();
+        var ambiguous = new Fixture();
+        l = new Confirmed();
+        l.loseStart = true;
+        assertTrue(confirmed(ambiguous, l).isEmpty());
+        assertEquals(List.of("RESERVATION", "begin"), l.order);
+        assertEquals(0, ambiguous.signs.get());
+    }
+
+    @Test
+    void confirmedIssuerRechecksAuthorityAfterStart() throws Exception {
+        var f = new Fixture();
+        var l = new Confirmed();
+        l.afterBegin = () -> f.authority = (a,b,c) -> Optional.empty();
+        assertTrue(confirmed(f, l).isEmpty());
+        assertEquals("unknown", l.order.getLast());
+        assertEquals(0, f.signs.get());
+    }
+
+    @Test
+    void confirmedIssuerDoesNotRetryUncertainSignatureOrTerminalWrite() throws Exception {
+        var f = new Fixture();
+        var l = new Confirmed();
+        f.signerFailure = true;
+        assertTrue(confirmed(f, l).isEmpty());
+        assertEquals("unknown", l.order.getLast());
+        var other = new Fixture();
+        l = new Confirmed();
+        l.loseEnd = true;
+        assertTrue(confirmed(other, l).isEmpty());
+        assertEquals("verified", l.order.getLast());
+        assertTrue(confirmed(other, new Confirmed()).isEmpty());
+        assertEquals(1, other.signs.get());
+    }
+
+    @Test
+    void confirmedIssuerRejectsDriftAfterSigningAndAfterTerminalConfirmation() throws Exception {
+        var f = new Fixture();
+        var l = new Confirmed();
+        f.afterSign = () -> f.changed = true;
+        assertTrue(confirmed(f, l).isEmpty());
+        assertEquals("denied", l.order.getLast());
+        var other = new Fixture();
+        l = new Confirmed();
+        l.afterVerified = () -> other.view = null;
+        assertTrue(confirmed(other, l).isEmpty());
+        assertEquals("OUTCOME_CONFIRMATION", l.order.getLast());
+    }
+
+    @Test
+    void confirmedIssuerPreservesDeadlineAndInterruption() throws Exception {
+        var f = new Fixture();
+        var l = new Confirmed();
+        l.afterVerified = () -> f.clock.now = NOW.plusSeconds(10);
+        assertTrue(confirmed(f, l).isEmpty());
+        assertEquals("verified", l.order.getLast());
+        var other = new Fixture();
+        l = new Confirmed();
+        l.afterVerified = () -> other.clock.now = NOW.minusNanos(1);
+        assertTrue(confirmed(other, l).isEmpty());
+        var interrupted = new Fixture();
+        Thread.currentThread().interrupt();
+        try {
+            assertTrue(confirmed(interrupted, new Confirmed()).isEmpty());
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        interrupted.noSign();
+    }
+
+    private static Optional<IssuedCandidate> confirmed(Fixture f, Confirmed l) {
+        return f.service().issueConfirmed(f.candidate, f.proofs(), NOW.plusSeconds(10), l);
+    }
+
+    private static final class Confirmed implements ChatExecutionPermitIssuer.ConfirmedLifecycle {
+        private final List<String> order = new ArrayList<>();
+        private Runnable afterBegin = () -> { };
+        private Runnable afterVerified = () -> { };
+        private ChatExecutionPermitIssuer.Checkpoint denied;
+        private boolean loseStart, loseEnd;
+
+        @Override public boolean check(ChatExecutionPermitIssuer.Checkpoint phase,
+                                       ChatExecutionPermitIssuer.SigningContext context) {
+            order.add(phase.name());
+            return phase != denied;
+        }
+
+        @Override public void begin(ChatExecutionPermitIssuer.SigningContext context) throws SQLException {
+            order.add("begin");
+            afterBegin.run();
+            if (loseStart) throw new SQLException("lost acknowledgement");
+        }
+
+        @Override public void verified(ChatExecutionPermitIssuer.SigningContext context, IssuedCandidate candidate)
+            throws SQLException {
+            order.add("verified");
+            afterVerified.run();
+            if (loseEnd) throw new SQLException("lost acknowledgement");
+        }
+
+        @Override public void rejected(ChatExecutionPermitIssuer.SigningContext context, boolean responseObserved) {
+            order.add(responseObserved ? "denied" : "unknown");
+        }
+    }
+
     private static final class MutableClock extends Clock {
         volatile Instant now = NOW;
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }

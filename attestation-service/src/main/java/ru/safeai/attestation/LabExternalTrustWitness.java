@@ -67,6 +67,11 @@ final class LabExternalTrustWitness {
         byte[] read(Challenge challenge) throws Exception;
     }
 
+    /** Separately provisioned restart floor. True only after durable monotonic comparison. */
+    @FunctionalInterface
+    interface DurableFloor { boolean retain(Head authenticatedHead) throws Exception; }
+
+    private final DurableFloor floor;
     private final UUID deployment;
     private final PublicKey key;
     private final Source source;
@@ -81,6 +86,12 @@ final class LabExternalTrustWitness {
 
     LabExternalTrustWitness(UUID deployment, String keyHex, String fingerprint, String trustRootHex,
                             Source source, Clock clock, LongSupplier ticks) throws Exception {
+        this(deployment, keyHex, fingerprint, trustRootHex, source, clock, ticks, null);
+    }
+
+    LabExternalTrustWitness(UUID deployment, String keyHex, String fingerprint, String trustRootHex,
+                            Source source, Clock clock, LongSupplier ticks, DurableFloor floor) throws Exception {
+        this.floor = floor;
         if (deployment == null || NIL.equals(deployment)) throw new IllegalArgumentException("Invalid deployment");
         requireHex(keyHex, 88);
         requireHex(trustRootHex, 88);
@@ -106,6 +117,11 @@ final class LabExternalTrustWitness {
      * Persistence and independence across JVM restart belong to the witness,
      * not to this in-memory defense.
      */
+    /** The canonical path cannot fall back to the historical in-memory-only witness. */
+    synchronized boolean matchesDurably(Head measured, Instant ceiling) {
+        return floor != null && matches(measured, ceiling);
+    }
+
     synchronized boolean matches(Head measured, Instant ceiling) {
         if (reading || poisoned || measured == null || ceiling == null || !deployment.equals(measured.trust().deploymentId())
             || Thread.currentThread().isInterrupted()) return false;
@@ -146,6 +162,24 @@ final class LabExternalTrustWitness {
                 || (current.trust().revision() == highest.trust().revision() && !current.trust().equals(highest.trust())))) {
                 poisoned = true;
                 return false;
+            }
+            if (floor != null) {
+                // Retain every authentic head, even a newer one that mismatches the
+                // measured candidate. Never bootstrap an absent floor in this path.
+                if (!floor.retain(current)) {
+                    poisoned = true;
+                    return false;
+                }
+                Instant retained = clock.instant();
+                long retainedTick = ticks.getAsLong();
+                if (retained.isBefore(end) || retainedTick - finished < 0
+                    || retainedTick - before < 0 || !retained.isBefore(deadline)
+                    || !retained.isBefore(reply.expiresAt())
+                    || !start.plusNanos(retainedTick - before).isBefore(deadline)
+                    || !start.plusNanos(retainedTick - before).isBefore(reply.expiresAt())
+                    || Thread.currentThread().isInterrupted()) return false;
+                end = retained;
+                finished = retainedTick;
             }
             lastWall = end;
             lastTick = finished;

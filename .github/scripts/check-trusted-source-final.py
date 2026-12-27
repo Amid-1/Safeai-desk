@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from typing import Optional
 
 MANIFEST = '.github/trusted-source-v3-lab.sha256.json'
 DIRECTORIES = (
@@ -97,8 +98,8 @@ def unique_object(items):
     return result
 
 
-def commands(scope: str, java_log: Path | None, psql_log: Path | None,
-             maven_log: Path | None) -> list[list[str]]:
+def commands(scope: str, java_log: Optional[Path], psql_log: Optional[Path],
+             maven_log: Optional[Path]) -> list[list[str]]:
     require(scope in ('backend', 'attestation', 'full'), 'Invalid gate scope')
     result = []
     if scope in ('backend', 'full'):
@@ -126,6 +127,9 @@ PERMIT_MARKERS = (
     'SIGNING OUTCOME OFFLINE PASS: 10 checks; simulated journal; no released PERMIT',
     'SIGNING JOURNAL HARDENING OFFLINE PASS: 8 checks; mocked JDBC boundaries; no PERMIT',
     'SIGNING JOURNAL VERIFICATION OFFLINE PASS: 4 checks; real Ed25519; post-commit confirmation; no PERMIT',
+    'CONFIRMED ISSUER OFFLINE PASS: 23 checks; simulated sources and journal; no released PERMIT',
+    'DURABLE TRUST FLOOR OFFLINE PASS: 12 checks; signed witness; fresh JVM; no released PERMIT',
+    'CANONICAL BRIDGE OFFLINE PASS: 5 checks; simulated identity and DB; signed sources; no released PERMIT',
     'OPENBAO ACL PASS: 17 denied operations; no key export, rotation, cross-purpose sign or token creation',
     'PERMIT BOUNDARY LIVE JAVA PASS: dedicated lab key; strict bundle; no PERMIT',
     'OPENBAO ISSUER CORE ACL PASS: 11 denied operations; separate key and token',
@@ -155,7 +159,7 @@ PERMIT_MARKERS = (
 )
 
 
-def verify_permit_log(path: Path | None) -> None:
+def verify_permit_log(path: Optional[Path]) -> None:
     if path is None:
         raise ValueError('OpenBao boundary acceptance log is required')
     require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 65536,

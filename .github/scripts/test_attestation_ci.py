@@ -68,7 +68,8 @@ class DockerMavenBootstrapTests(unittest.TestCase):
                        CALLS=str(log), FAILED_VERSIONS=str(failed_versions), PACKAGE_CODE=str(package_code))
             run = subprocess.run(['sh', '-c', ' '.join(body)], cwd=root, env=env,
                                  capture_output=True, text=True, timeout=10)
-            return run.returncode, log.read_text(encoding='utf-8').splitlines(), run.stderr
+            result = run.returncode, log.read_text(encoding='utf-8').splitlines(), run.stderr
+        return result
 
     def test_bootstrap_success_packages_once(self):
         code, calls, _ = self.run_build(0, 0)
@@ -90,7 +91,9 @@ class DockerMavenBootstrapTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -720,7 +723,9 @@ class ReportTests(unittest.TestCase):
 
 
 class V110AuthorityReportTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.gate = load('v110_authority_reports', 'check-v110-authority-reports.py')
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -774,8 +779,10 @@ class V110AuthorityReportTests(unittest.TestCase):
 
 
 class IsolatedSignerTests(unittest.TestCase):
+    # unittest class-fixture lifecycle.
+    # noinspection PyPep8Naming
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         import sys
         from unittest.mock import patch
         service = Path(__file__).resolve().parents[2] / 'attestation-service'
@@ -852,7 +859,9 @@ class IsolatedSignerTests(unittest.TestCase):
 
 
 class V111InventoryReportTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.gate = load('v111_inventory_reports', 'check-v111-inventory-reports.py')
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -1226,7 +1235,9 @@ class V111InventoryReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Missing historical migration cases'):
             self.gate.verify_full(self.root)
 
-    def prepare_full(self):
+    # Populates the additional full-report fixture only for full-mode tests.
+    # noinspection PyAttributeOutsideInit
+    def prepare_full(self) -> None:
         legacy_names: frozenset[str] = self.gate.LEGACY_CASES
         for name in sorted(legacy_names):
             ElementTree.SubElement(self.suite, 'testcase', name=name, classname=self.gate.CLASS)
@@ -1299,7 +1310,9 @@ class V111InventoryReportTests(unittest.TestCase):
 class CodeqlWrapperStartupTests(unittest.TestCase):
     """Run the actual workflow startup commands against a deterministic local stub.
     No network, real Maven download, or CodeQL success is implied by this test."""
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.workflow = (Path(__file__).resolve().parents[1] / 'workflows' / 'security-ci.yml').read_text()
         self.blocks = []
         for module, init in (('Backend', 'Инициализация CodeQL'),
@@ -1312,7 +1325,7 @@ class CodeqlWrapperStartupTests(unittest.TestCase):
             self.assertLess(match.start(), self.workflow.index('      - name: ' + init + '\n'))
 
     @staticmethod
-    def run_startup(script: str, success_on: int):
+    def run_startup(script: str, success_on: int) -> tuple[int, int]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             wrapper = root / 'mvnw'
@@ -1326,7 +1339,8 @@ class CodeqlWrapperStartupTests(unittest.TestCase):
             wrapper.chmod(0o700)
             result = subprocess.run(['bash', '-c', 'sleep() { :; }\n' + script],
                                     cwd=root, capture_output=True, text=True, timeout=10)
-            return result.returncode, int((root / 'attempts').read_text())
+            outcome = result.returncode, int((root / 'attempts').read_text())
+        return outcome
 
     def test_startup_recovers_two_transient_failures(self):
         for script in self.blocks:
@@ -1357,6 +1371,7 @@ class PostgresHarnessScopeTests(unittest.TestCase):
                 self.helpers = {}
                 self.rebindings = []
 
+            # noinspection PyPep8Naming
             def visit_FunctionDef(self, node):
                 if node.name in self.helpers:
                     self.rebindings.append((node.name, node.lineno))
@@ -1365,21 +1380,26 @@ class PostgresHarnessScopeTests(unittest.TestCase):
 
             visit_AsyncFunctionDef = visit_FunctionDef
 
+            # noinspection PyPep8Naming
             def visit_ClassDef(self, node):
                 self.rebindings.append((node.name, node.lineno))
 
+            # noinspection PyPep8Naming
             def visit_Name(self, node):
                 if isinstance(node.ctx, (ast.Store, ast.Del)):
                     self.rebindings.append((node.id, node.lineno))
 
+            # noinspection PyPep8Naming
             def visit_ExceptHandler(self, node):
                 if node.name is not None:
                     self.rebindings.append((node.name, node.lineno))
                 self.generic_visit(node)
 
+            # noinspection PyPep8Naming
             def visit_alias(self, node):
                 self.rebindings.append((node.asname or node.name.split('.')[0], node.lineno))
 
+            # noinspection PyPep8Naming
             def visit_Lambda(self, node):
                 pass
 
@@ -1392,7 +1412,9 @@ class PostgresHarnessScopeTests(unittest.TestCase):
 
 
 class RestoreFlywayTargetTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         from unittest.mock import patch
         path = Path(__file__).resolve().parents[2] / 'attestation-service/lab_migrations.py'
         spec = importlib.util.spec_from_file_location('restore_lab_migrations', path)
@@ -1402,9 +1424,18 @@ class RestoreFlywayTargetTests(unittest.TestCase):
         spec.loader.exec_module(self.lab)
         self.container = 'safeai-idbind-it-' + 'a'*12
         self.password = 'a'*43
-        self.port = patch.object(self.lab, 'loopback_port', return_value=54321).start()
-        self.addCleanup(patch.stopall)
-        self.run = patch.object(self.lab.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')).start()
+        port_patch = patch.object(self.lab, 'loopback_port', return_value=54321)
+        self.port = port_patch.start()
+        self.addCleanup(port_patch.stop)
+        run_patch = patch.object(self.lab.subprocess, 'run',
+                                 return_value=subprocess.CompletedProcess([], 0, '', ''))
+        self.run_mock = run_patch.start()
+        self.addCleanup(run_patch.stop)
+
+    def test_mock_does_not_replace_unittest_run(self):
+        self.assertNotIn("run", vars(self))
+        self.assertTrue(callable(self.run))
+        self.run_mock.assert_not_called()
 
     def test_local_image_id_is_exact_and_bounded(self):
         from unittest.mock import patch
@@ -1422,7 +1453,7 @@ class RestoreFlywayTargetTests(unittest.TestCase):
             with self.subTest(result=result), patch.object(self.lab.subprocess, 'check_output', return_value=result):
                 with self.assertRaises(RuntimeError):
                     self.lab.local_postgres_image_id('reviewed-image')
-        self.run.assert_not_called()
+        self.run_mock.assert_not_called()
 
     def test_local_image_inspection_timeout_fails_closed(self):
         from unittest.mock import patch
@@ -1430,7 +1461,7 @@ class RestoreFlywayTargetTests(unittest.TestCase):
                           side_effect=subprocess.TimeoutExpired('docker image inspect', 10)):
             with self.assertRaises(subprocess.TimeoutExpired):
                 self.lab.local_postgres_image_id('reviewed-image')
-        self.run.assert_not_called()
+        self.run_mock.assert_not_called()
 
     def test_exact_reviewed_history_required(self):
         self.lab.require_reviewed_history('1,2,3,4,5,6,7')
@@ -1438,17 +1469,17 @@ class RestoreFlywayTargetTests(unittest.TestCase):
                         '1,2,3,4,5,6,6', '1,2,3,4,5,6,7,7', '', None):
             with self.subTest(history=history), self.assertRaises(RuntimeError):
                 self.lab.require_reviewed_history(history)
-        self.run.assert_not_called()
+        self.run_mock.assert_not_called()
         self.port.assert_not_called()
 
     def test_only_exact_restored_database_validation(self):
         for name in ('safeai_attestation_restore_old', 'safeai_attestation_restore_latest'):
             self.lab.flyway(self.container, self.password, 'validate', restore_database=name)
-            args, kwargs = self.run.call_args
+            args, kwargs = self.run_mock.call_args
             self.assertEqual('flyway:validate', args[0][2])
             self.assertEqual('jdbc:postgresql://127.0.0.1:54321/'+name+'?sslmode=disable', kwargs['env']['FLYWAY_URL'])
         self.lab.flyway(self.container, self.password, 'validate')
-        self.assertIn('/safeai_attestation_lab?', self.run.call_args.kwargs['env']['FLYWAY_URL'])
+        self.assertIn('/safeai_attestation_lab?', self.run_mock.call_args.kwargs['env']['FLYWAY_URL'])
 
     def test_restore_target_cannot_migrate_clean_or_override_locations(self):
         cases = [('migrate', {'restore_database':'safeai_attestation_restore_old'}),
@@ -1462,12 +1493,14 @@ class RestoreFlywayTargetTests(unittest.TestCase):
             with self.subTest(goal=goal, options=options):
                 with self.assertRaises(ValueError):
                     self.lab.flyway(self.container, self.password, goal, **options)
-        self.run.assert_not_called()
+        self.run_mock.assert_not_called()
         self.port.assert_not_called()
 
 
 class MigrationTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name)
@@ -1529,8 +1562,10 @@ class MigrationTests(unittest.TestCase):
 
 
 class DurableIssuerHarnessTests(unittest.TestCase):
+    # unittest class-fixture lifecycle.
+    # noinspection PyPep8Naming
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         import sys
         path = Path(__file__).resolve().parents[2] / 'attestation-service/test_permit_openbao.py'
         spec = importlib.util.spec_from_file_location('durable_permit_harness', path)
@@ -1675,7 +1710,9 @@ class DurableIssuerHarnessTests(unittest.TestCase):
 
 
 class TrustedSourceFinalTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name)

@@ -2664,6 +2664,12 @@ production deployment/backup restore, external anti-rollback, полный JDBC 
 
 ### 25.3. Следующий функциональный gate
 
+[КАНДИДАТ 27.12.2026, база 56744b7d] Реализован новый подтверждаемый canonical
+issuer lifecycle и durable floor в LAB. Не является закрытием Final.
+Пакет, новые проверки, ограничения локального прогона и оставшиеся критерии:
+[R3a.1d.4b.3 Final — независимый signer](../erasure/R3a.1d.4b.3-Final-independent-permit-signer.md).
+Production HOLD / NO RELEASED PERMIT; exact-SHA CI для пакета ещё не получен.
+
 Завершить 3 Final: canonical issuer path, независимые основания и durable external floor,
 проверяемая изоляция signer и согласованная авторизация точного scope, policy и legal holds.
 Не преобразовывать LAB evidence в production proof и не включать destructive runtime.

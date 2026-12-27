@@ -10,6 +10,8 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'infra/scripts/audit-checkpoint.py'
 SPEC = importlib.util.spec_from_file_location('audit_checkpoint', SCRIPT)
+if SPEC is None or SPEC.loader is None:
+    raise ImportError(f"Cannot load regression test target: {SCRIPT}")
 audit = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(audit)
 DATASET = 'ac000000-0000-4000-8000-000000000001'
@@ -32,7 +34,9 @@ def csv_rows(rows, footer=True):
 
 
 class AuditCheckpointTest(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)

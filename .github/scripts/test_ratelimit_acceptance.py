@@ -5,6 +5,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from typing import Callable
 from xml.etree import ElementTree
 
 SPEC = importlib.util.spec_from_file_location(
@@ -17,7 +18,9 @@ SPEC.loader.exec_module(gate)
 
 
 class RateLimitReportGateTest(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
@@ -32,9 +35,10 @@ class RateLimitReportGateTest(unittest.TestCase):
 
     def verify(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            return gate.verify(self.directory)
+            result = gate.verify(self.directory)
+        return result
 
-    def mutate(self, action):
+    def mutate(self, action: Callable[[ElementTree.Element], object]) -> None:
         tree = ElementTree.parse(self.target)
         action(tree.getroot())
         tree.write(self.target)

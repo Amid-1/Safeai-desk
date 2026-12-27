@@ -1,7 +1,5 @@
 package ru.safeai.attestation;
 
-import java.io.ByteArrayInputStream;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
@@ -37,12 +35,8 @@ public final class LabIssuerCoreTransit {
         try {
             byte[] canonical = Objects.requireNonNull(bytes).clone();
             if (canonical.length > LIMIT) throw new IOException("Statement limit");
-            try (var in = new DataInputStream(new ByteArrayInputStream(canonical))) {
-                if (!in.readUTF().equals("SAFEAI_CHAT_EXECUTION_PERMIT_CANDIDATE_V1")
-                    || !in.readUTF().equals("CHAT") || !in.readUTF().equals("REDACT_CONTENT")
-                    || !in.readUTF().equals("FULL_CHAT_CONTENT") || !in.readUTF().equals("PERMIT")
-                    || !in.readUTF().equals("lab-issuer-core")) throw new IOException("Foreign signing domain");
-            }
+            if (!ru.safeai.gateway.erasure.LabCanonicalSigningFrame.valid(canonical))
+                throw new IOException("Invalid canonical signing frame");
             byte[] response = transport.sign(canonical.clone());
             if (response == null || response.length > LIMIT) throw new IOException("Response limit");
             var object = StrictJson.object(response);

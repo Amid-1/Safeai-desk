@@ -27,7 +27,7 @@ JAVA: dict[str, tuple[str, int]] = {
     'independentAdmission': ('INDEPENDENT ADMISSION JAVA PASS: 111 checks; simulated sources; no PERMIT', 111),
     'signingRevalidation': ('SIGNING REVALIDATION JAVA PASS: 68 checks; ordered fresh sources; no PERMIT', 68),
     'persistentWitness': ('PERSISTENT WITNESS JAVA PASS: 32 checks; separate JVMs; signed CAS; no PERMIT', 32),
-    'externalTrustWitness': ('EXTERNAL WITNESS JAVA PASS: 67 checks; signed fresh head; simulated witness; no PERMIT', 67),
+    'externalTrustWitness': ('EXTERNAL WITNESS JAVA PASS: 77 checks; signed fresh head; simulated witness; no PERMIT', 77),
     'trustedSemanticEvidence': ('TRUSTED SEMANTIC EVIDENCE JAVA PASS: 60 checks; verified lab commitments and independent sources; no PERMIT', 60),
 }
 SQL = {
@@ -296,7 +296,7 @@ def main() -> int:
                 '| Committed receipt JDBC live | PASS; exact receipt, role, revocation, unchanged ledgers |\n'
                 '| Independent authority / inventory admission | 111/111 (lab contract; V111 live gate separate) |\n'
                 '| Signing revalidation | 68/68 (four ordered fresh checkpoints; V111 live gate separate) |\n'
-                '| External trust witness | 67/67 (signed response contract; simulated head) |\n'
+                '| External trust witness | 77/77 (signed response and floor contract; simulated head) |\n'
                 '| Persistent witness | 32/32 (separate lab JVMs, signed CAS, synthetic digests) |\n'
                 '| Trusted semantic evidence | 60/60 (signed lab commitments + independent sources; V111 live gate separate) |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'

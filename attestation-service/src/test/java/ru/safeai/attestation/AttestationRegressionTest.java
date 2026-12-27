@@ -71,7 +71,7 @@ class AttestationRegressionTest {
     }
     @Test
     void externalTrustWitness() throws Exception {
-        assertEquals(67, LabExternalTrustWitnessTest.runChecks());
+        assertEquals(77, LabExternalTrustWitnessTest.runChecks());
     }
     @Test
     void persistentWitness() throws Exception {

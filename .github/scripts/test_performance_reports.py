@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from typing import Callable
 from xml.etree import ElementTree
 
 spec = importlib.util.spec_from_file_location(
@@ -14,7 +15,9 @@ spec.loader.exec_module(reports)
 
 
 class PerformanceReportsTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
@@ -35,7 +38,7 @@ class PerformanceReportsTests(unittest.TestCase):
     def path(self, suite):
         return self.directory / f'TEST-{suite}.xml'
 
-    def change(self, edit):
+    def change(self, edit: Callable[[ElementTree.Element], object]) -> None:
         path = self.path(self.suite)
         tree = ElementTree.parse(path)
         edit(tree.getroot())
