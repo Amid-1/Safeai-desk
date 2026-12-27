@@ -63,6 +63,8 @@ class ErasureCaseRulesTest {
                 "FULL_DOCUMENT",
                 "FULL_BASE",
                 "TENANT_CLOSURE",
+                "MESSAGE_CONTENT",
+                "AI_RESPONSE_CONTENT",
                 "DELETE_ALL",
                 "full_chat_content",
                 " FULL_CHAT_CONTENT",

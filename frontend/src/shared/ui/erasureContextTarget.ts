@@ -5,7 +5,12 @@ export function parseContextTarget(value: unknown): ContextTarget | null {
     if (!value || typeof value !== 'object') return null
     const v = value as Record<string, unknown>
     if (typeof v.id !== 'string' || !UUID.test(v.id)) return null
-    if (v.type === 'CHAT' || v.type === 'KNOWLEDGE_BASE') return { type: v.type, id: v.id }
+    if (v.type === 'CHAT') {
+        // A more specific intent must never become FULL_CHAT_CONTENT.
+        if (Object.keys(v).some(key => key !== 'type' && key !== 'id')) return null
+        return { type: 'CHAT', id: v.id }
+    }
+    if (v.type === 'KNOWLEDGE_BASE') return { type: v.type, id: v.id }
     if (v.type === 'KNOWLEDGE_DOCUMENT' && typeof v.baseId === 'string' && UUID.test(v.baseId)) {
         return { type: v.type, id: v.id, baseId: v.baseId }
     }

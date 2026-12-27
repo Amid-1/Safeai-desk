@@ -1,5 +1,5 @@
 // frontend/src/features/chat/controller/ChatArchiveModal.test.tsx
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../../shared/api/http'
 import { chat, userMessage, assistantMessage, IDS, AT } from '../../../test/fixtures/chatApiFixtures'
@@ -67,7 +67,7 @@ async function confirm() {
     expect(button).toBeDisabled()
     fireEvent.change(title, { target: { value: archived.title } })
     expect(button).toBeEnabled()
-    fireEvent.click(button)
+    await act(async () => { fireEvent.click(button) })
 }
 
 beforeEach(() => {
@@ -239,6 +239,68 @@ describe('ChatArchiveModal', () => {
         expect(requestChatContentErasure).toHaveBeenCalledTimes(1)
         expect(getChatErasureOperation).toHaveBeenCalledTimes(2)
         expect(screen.queryByText('hello')).not.toBeInTheDocument()
+    })
+
+    it('does not expose legacy erasure to a mixed super-admin role', async () => {
+        auth.roles = ['ADMIN', 'SUPER_ADMIN']
+        mount()
+        await open()
+        expect(screen.queryByRole('button', { name: /Удалить содержимое чата/ })).not.toBeInTheDocument()
+        expect(listChatErasureOperations).not.toHaveBeenCalled()
+    })
+
+    it('requires fresh confirmation after a lost response and repeated 404s', async () => {
+        vi.mocked(requestChatContentErasure).mockRejectedValueOnce(status(503))
+        mount()
+        await open()
+        await inspect()
+        await confirm()
+        fireEvent.click(await screen.findByRole('button', { name: 'Проверить статус стирания' }))
+        expect(await screen.findByLabelText('Введите точное название чата')).toHaveValue('')
+        expect(screen.getByLabelText('Введите УДАЛИТЬ НАВСЕГДА')).toHaveValue('')
+        expect(requestChatContentErasure).toHaveBeenCalledTimes(1)
+        expect(getChatErasureOperation).toHaveBeenCalledTimes(3)
+    })
+
+    it('requires a status check after losing both DELETE and reconciliation responses', async () => {
+        vi.mocked(requestChatContentErasure).mockRejectedValue(status(503))
+        vi.mocked(getChatErasureOperation).mockRejectedValueOnce(status(404))
+            .mockRejectedValueOnce(status(503)).mockResolvedValueOnce(operation)
+        mount()
+        await open()
+        await inspect()
+        await confirm()
+        const retry = await screen.findByRole('button', { name: 'Проверить статус стирания' })
+        expect(screen.queryByRole('button', { name: 'Подтвердить стирание' })).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Восстановить чат' })).toBeDisabled()
+        fireEvent.click(retry)
+        expect(await screen.findByRole('status')).toHaveTextContent('Удаление выполняется')
+        expect(requestChatContentErasure).toHaveBeenCalledTimes(1)
+        expect(getChatErasureOperation).toHaveBeenCalledTimes(3)
+    })
+
+    it('closes confirmation on failed revalidation without reporting a sent request', async () => {
+        vi.mocked(getChatErasureCapability).mockResolvedValueOnce(capability)
+            .mockRejectedValueOnce(status(403))
+        mount()
+        await open()
+        await inspect()
+        await confirm()
+        expect(await screen.findByRole('alert')).toHaveTextContent('Запрос на стирание не отправлен')
+        expect(getChatErasureOperation).toHaveBeenCalledTimes(1)
+        expect(requestChatContentErasure).not.toHaveBeenCalled()
+        expect(screen.queryByLabelText('Введите УДАЛИТЬ НАВСЕГДА')).not.toBeInTheDocument()
+    })
+
+    it('keeps accepted status when refreshing the archive fails', async () => {
+        mount()
+        await open()
+        await inspect()
+        vi.mocked(getArchivedChats).mockRejectedValueOnce(status(503))
+        await confirm()
+        expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось обновить архив')
+        expect(screen.getByRole('status')).toHaveTextContent('Удаление выполняется')
+        expect(getChatErasureOperation).toHaveBeenCalledTimes(1)
     })
 
     it('opens the explicitly archived chat directly, without submitting deletion', async () => {

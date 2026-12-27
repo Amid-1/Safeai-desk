@@ -268,7 +268,7 @@
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureCaseIntakeIT.java": "635d7c11fdc59d03dff732a7996abacef4da31c275a230b57d10a40fe26ecea4",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureCaseReadTransactionContractTest.java": "941a9eeca623a0768ca26dcb803117cba455306801a077b3ba21cade6637810f",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureCaseRefactorTest.java": "7d0d2a0734666d529e86a84b620c991fc765eb9f927a88309429be48c06be9ce",
-    "backend/src/test/java/ru/safeai/gateway/erasure/ErasureCaseRulesTest.java": "d63b3c9bbe8e35e3cdabc6c9dab8dd8145f777866438cb7b4c0ed8a8b23a642c",
+    "backend/src/test/java/ru/safeai/gateway/erasure/ErasureCaseRulesTest.java": "38ff36ab4de65da609e4f0d0303ad4f01221014490827c902cea58d2e843d49d",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureCaseServiceTest.java": "211714154e3221c95dd93bfca1b8bdbc24c586673fd16a07bf0cf6bead1d35f9",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureNotificationsTest.java": "2e24f3282710a9bae3d1ec80aaac0a019676642da0730995f6f22d4b382fe60f",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureOverviewControllerTest.java": "d4acdf22a9e671305cf3e7b2b5e073a9701f048b630285160001be297b7a2bdd",
