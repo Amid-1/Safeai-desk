@@ -1,6 +1,7 @@
 package ru.safeai.gateway.erasure;
 
 import ru.safeai.attestation.LabCanonicalAdmission;
+import ru.safeai.attestation.LabCanonicalMfaAdmission;
 import ru.safeai.gateway.erasure.ChatExecutionPermitIssuer.Checkpoint;
 import ru.safeai.gateway.erasure.ChatExecutionPermitIssuer.IssuedCandidate;
 import ru.safeai.gateway.erasure.ChatExecutionPermitIssuer.SigningContext;
@@ -16,6 +17,7 @@ import java.util.Optional;
 /** Internal, single-attempt bridge to V3/V7 journal and independently read admission. */
 final class LabConfirmedPermitLifecycle implements ChatExecutionPermitIssuer.ConfirmedLifecycle {
     private final LabCanonicalAdmission admission;
+    private final LabCanonicalMfaAdmission strictMfa;
     private final LabSigningOutcomeJournal.Sink journal;
     private final ChatExecutionTrustStore store;
     private final PublicKey permitKey;
@@ -26,7 +28,20 @@ final class LabConfirmedPermitLifecycle implements ChatExecutionPermitIssuer.Con
 
     LabConfirmedPermitLifecycle(LabCanonicalAdmission admission, LabSigningOutcomeJournal.Sink journal,
                                 ChatExecutionTrustStore store, PublicKey permitKey) {
+        this(admission, journal, store, permitKey, null);
+    }
+
+    /** Explicit strict LAB path: no fallback to diagnostic-only gate. */
+    static LabConfirmedPermitLifecycle strict(LabCanonicalAdmission admission, LabSigningOutcomeJournal.Sink journal,
+                                             ChatExecutionTrustStore store, PublicKey permitKey,
+                                             LabCanonicalMfaAdmission mfa) {
+        return new LabConfirmedPermitLifecycle(admission,journal,store,permitKey,Objects.requireNonNull(mfa));
+    }
+
+    private LabConfirmedPermitLifecycle(LabCanonicalAdmission admission, LabSigningOutcomeJournal.Sink journal,
+                                        ChatExecutionTrustStore store, PublicKey permitKey, LabCanonicalMfaAdmission mfa) {
         this.admission = Objects.requireNonNull(admission);
+        this.strictMfa = mfa;
         this.journal = Objects.requireNonNull(journal);
         this.store = Objects.requireNonNull(store);
         this.permitKey = Objects.requireNonNull(permitKey);
@@ -47,6 +62,7 @@ final class LabConfirmedPermitLifecycle implements ChatExecutionPermitIssuer.Con
         var identity = context.source().response().identity();
         var authority = context.source().response().authority();
         if (context.request().profile() != ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND
+            || !strictMfaMatches(query,identity)
             || !admission.proofsAfterReceipt(context.preProofs())
             || !admission.check(new LabCanonicalAdmission.SourceBinding(query.candidate().envelope(),
             query.candidate().holdRevision(), query.pin(), context.trust().snapshot(), identity.ownerEvent(),
@@ -62,6 +78,16 @@ final class LabConfirmedPermitLifecycle implements ChatExecutionPermitIssuer.Con
             case OUTCOME_CONFIRMATION -> null;
         };
         return true;
+    }
+
+    private boolean strictMfaMatches(ChatExecutionSourceEvidence.Query query,ChatExecutionSourceEvidence.Identity identity) {
+        // The historical constructor is retained solely for old LAB diagnostics.
+        if (strictMfa==null) return true;
+        return strictMfa.observe(query.candidate().envelope(),query.candidate().holdRevision(),query.pin(),query.expiresAt())
+            .filter(observed -> !observed.deadline().isBefore(query.expiresAt())
+                && observed.ownerEvent().equals(identity.ownerEvent()) && observed.ownerAuth().equals(identity.ownerAuthenticatedAt())
+                && observed.approverEvent().equals(identity.approverEvent()) && observed.approverAuth().equals(identity.approverAuthenticatedAt()))
+            .isPresent();
     }
 
     @Override public synchronized void begin(SigningContext context) throws SQLException {

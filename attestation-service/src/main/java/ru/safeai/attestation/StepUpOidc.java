@@ -24,16 +24,33 @@ final class StepUpOidc {
         private final String nonceDigest;
         private final Instant authenticatedAt;
         private final String tokenDigest;
-        private Verified(UUID subject, String nonceDigest, Instant authenticatedAt, String tokenDigest) {
+        private final String keyId;
+        private final String keySha256;
+        private final List<String> authenticationMethods;
+        private final Instant issuedAt;
+        private final Instant expiresAt;
+        private Verified(UUID subject, String nonceDigest, Instant authenticatedAt, String tokenDigest,
+                         String keyId, String keySha256, List<String> authenticationMethods,
+                         Instant issuedAt, Instant expiresAt) {
             this.subject = subject;
             this.nonceDigest = nonceDigest;
             this.authenticatedAt = authenticatedAt;
             this.tokenDigest = tokenDigest;
+            this.keyId = keyId;
+            this.keySha256 = keySha256;
+            this.authenticationMethods = List.copyOf(authenticationMethods);
+            this.issuedAt = issuedAt;
+            this.expiresAt = expiresAt;
         }
         UUID subject() { return subject; }
         String nonceDigest() { return nonceDigest; }
         Instant authenticatedAt() { return authenticatedAt; }
         String tokenDigest() { return tokenDigest; }
+        String keyId() { return keyId; }
+        String keySha256() { return keySha256; }
+        List<String> authenticationMethods() { return authenticationMethods; }
+        Instant issuedAt() { return issuedAt; }
+        Instant expiresAt() { return expiresAt; }
     }
 
     static Verified validate(String token, byte[] jwks, UUID subject, String nonce,
@@ -84,7 +101,11 @@ final class StepUpOidc {
             && current < expires && expires <= Math.addExact(issued, 300)
             && current - auth <= 120);
         if (claims.containsKey("nbf")) require(number(claims, "nbf") <= current);
-        return new Verified(subject, digest(nonce), Instant.ofEpochSecond(auth), digest(token));
+        // Preserve the historical diagnostic outcome. Only the V2 strict
+        // policy path interprets signed AMR and the actual verifying SPKI.
+        return new Verified(subject, digest(nonce), Instant.ofEpochSecond(auth), digest(token), kid,
+            java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(rsa.getEncoded())),
+            methods(claims.get("amr")), Instant.ofEpochSecond(issued), Instant.ofEpochSecond(expires));
     }
 
     static String digest(String text) throws Exception {
@@ -99,6 +120,16 @@ final class StepUpOidc {
         byte[] bytes = Base64.getUrlDecoder().decode(value);
         require(urlEncode(bytes).equals(value));
         return bytes;
+    }
+
+    private static List<String> methods(Object value) {
+        if (!(value instanceof List<?> list) || list.isEmpty() || list.size() > 8) return List.of();
+        var result = new java.util.TreeSet<String>();
+        for (Object method : list) {
+            if (!(method instanceof String text) || !text.matches("[A-Za-z0-9._-]{1,32}") || !result.add(text))
+                return List.of();
+        }
+        return List.copyOf(result);
     }
 
     private static long number(Map<?, ?> map, String name) {

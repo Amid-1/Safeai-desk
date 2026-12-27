@@ -50,6 +50,9 @@ def main() -> None:
         require(PACKAGE + 'LabCryptographicEvidenceV3.class' in entries, 'Missing V3 cryptographic lab verifier')
         require(PACKAGE + 'LabSourceAdmissionContract.class' in entries, 'Missing diagnostic admission contract')
         require(PACKAGE + 'JdbcCommittedReceiptReader.class' in entries, 'Missing independent receipt adapter')
+        require(PACKAGE + 'JdbcMfaEventReader.class' in entries, 'Missing independent MFA event adapter')
+        for name in ('LabCanonicalMfaPolicy', 'LabCanonicalMfaSession', 'LabCanonicalMfaAdmission'):
+            require(PACKAGE + name + '.class' in entries, 'Missing diagnostic MFA component: ' + name)
         require(PACKAGE + 'LabIndependentAdmission.class' in entries, 'Missing independent admission')
         require(PACKAGE + 'LabTrustedSemanticEvidence.class' in entries, 'Missing trusted semantic evidence verifier')
         require(PACKAGE + 'LabSigningRevalidation.class' in entries, 'Missing signing revalidation gate')
@@ -58,11 +61,15 @@ def main() -> None:
             n == c + '.class' or n.startswith(c + '$') for c in CONTRACTS)
             for n in entries if n.endswith('.class')), 'Unexpected executable class')
         require(not any(('Test' in n.rsplit('/', 1)[-1] or 'JdbcIT' in n.rsplit('/', 1)[-1]
+                         or 'JdbcMfaEventReaderIT' in n.rsplit('/', 1)[-1]
                          or 'LabLiveWitnessIT' in n.rsplit('/', 1)[-1]
                          or 'LabWitnessRestoreIT' in n.rsplit('/', 1)[-1]
                          or 'LabPersistentWitness' in n.rsplit('/', 1)[-1]
                          or 'LabIsolatedTransit' in n.rsplit('/', 1)[-1]
                          or 'LabFullLiveSigningIT' in n.rsplit('/', 1)[-1]
+                         or 'LabCanonical' in n.rsplit('/', 1)[-1] and 'Fixture' in n.rsplit('/', 1)[-1]
+                         or n.startswith(PACKAGE + 'LabCanonicalAdmission')
+                         or n.startswith(PACKAGE + 'LabDurableTrustFloor')
                          or 'LabTrustFixture' in n.rsplit('/', 1)[-1]
                          or 'LabEvidenceSignerFixture' in n.rsplit('/', 1)[-1])
                         for n in entries if n.endswith('.class')),

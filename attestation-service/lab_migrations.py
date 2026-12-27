@@ -12,7 +12,7 @@ MIGRATOR = 'safeai_attestation_migrator'
 MIGRATIONS = HERE / 'src/main/resources/db/migration'
 FILES = ('V1__identity_binding.sql', 'V2__step_up.sql', 'V3__permit_issuance.sql',
          'V4__persistent_intent.sql', 'V5__signing_outcome.sql', 'V6__persistent_receipt_reader.sql',
-         'V7__signing_confirmation_hardening.sql')
+         'V7__signing_confirmation_hardening.sql', 'V8__committed_mfa_event_reader.sql')
 BOOTSTRAP = HERE / 'sql/bootstrap/bootstrap-roles.sql'
 HISTORY_SQL = ("SELECT CASE WHEN bool_and(success) THEN string_agg(version, ',' ORDER BY installed_rank) END "
                "FROM attestation_history.flyway_schema_history WHERE version IS NOT NULL;")

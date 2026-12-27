@@ -7,7 +7,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 sources=("$here"/src/main/java/ru/safeai/attestation/*.java)
 if [[ "${1:-}" == test ]]; then
-  for suite in IdentityBindingServiceTest StepUpLabTest LabCandidateHandoffTest LabPersistentIntentTest LabSourceEvidenceV3Test LabIndependentInventoryTest IndependentTrustReaderTest LabTrustFixture LabEvidenceSignerFixture LabTrustedContextTest LabCryptographicEvidenceV3Test AttestationHardeningChecks LabSourceAdmissionContractTest JdbcCommittedReceiptReaderTest LabIndependentAdmissionTest LabTrustedSemanticEvidenceTest LabSigningRevalidationTest LabExternalTrustWitnessTest LabPersistentWitness LabPersistentWitnessTest; do
+  for suite in IdentityBindingServiceTest StepUpLabTest LabCandidateHandoffTest LabPersistentIntentTest LabSourceEvidenceV3Test LabIndependentInventoryTest IndependentTrustReaderTest LabTrustFixture LabEvidenceSignerFixture LabTrustedContextTest LabCryptographicEvidenceV3Test AttestationHardeningChecks LabSourceAdmissionContractTest JdbcCommittedReceiptReaderTest LabIndependentAdmissionTest LabTrustedSemanticEvidenceTest LabSigningRevalidationTest LabExternalTrustWitnessTest LabPersistentWitness LabPersistentWitnessTest JdbcMfaEventReaderTest LabCanonicalAdmission LabCanonicalAdmissionTest LabDurableTrustFloor LabDurableTrustFloorTest LabCanonicalAdmissionFixture LabCanonicalMfaFixture LabCanonicalMfaTest; do
     sources+=("$here/src/test/java/ru/safeai/attestation/$suite.java")
   done
 fi
@@ -34,6 +34,10 @@ if [[ "${1:-}" == test ]]; then
   java -cp "$work" ru.safeai.attestation.LabSigningRevalidationTest
   java -cp "$work" ru.safeai.attestation.LabExternalTrustWitnessTest
   java -cp "$work" ru.safeai.attestation.LabPersistentWitnessTest
+  java -cp "$work" ru.safeai.attestation.JdbcMfaEventReaderTest
+  java -cp "$work" ru.safeai.attestation.LabDurableTrustFloorTest
+  java -cp "$work" ru.safeai.attestation.LabCanonicalAdmissionTest
+  java -cp "$work" ru.safeai.attestation.LabCanonicalMfaTest
 elif [[ "${1:-}" == --help ]]; then
   java -cp "$work" ru.safeai.attestation.AttestationLabMain --help
 else

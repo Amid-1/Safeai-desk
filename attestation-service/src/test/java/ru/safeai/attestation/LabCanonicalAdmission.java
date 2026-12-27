@@ -1,3 +1,4 @@
+// SafeAI-Desk/attestation-service/src/test/java/ru/safeai/attestation/LabCanonicalAdmission.java
 package ru.safeai.attestation;
 
 import ru.safeai.gateway.erasure.ChatExecutionPermitVerifier.Envelope;
@@ -61,11 +62,12 @@ public final class LabCanonicalAdmission {
     public long holdRevision() { return prepared.intent().state().holdRevision(); }
     public Instant deadline() { return deadline; }
 
-    /** All canonical proof signatures must postdate the retained committed receipt. */
+    /** All three already-authenticated source proofs must be issued at or after the retained receipt. */
     public boolean proofsAfterReceipt(List<Proof> proofs) {
         try {
             Instant floor = prepared.receipt().consumed().consumedAt();
-            return proofs.size() == 3 && proofs.stream().allMatch(p -> !p.issuedAt().isBefore(floor));
+            return proofs != null && proofs.size() == 3
+                && proofs.stream().noneMatch(p -> p == null || p.issuedAt().isBefore(floor));
         } catch (RuntimeException failure) {
             return false;
         }

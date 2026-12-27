@@ -1,3 +1,4 @@
+// SafeAI-Desk/attestation-service/src/test/java/ru/safeai/attestation/LabDurableTrustFloor.java
 package ru.safeai.attestation;
 
 import ru.safeai.attestation.LabExternalTrustWitness.Head;
@@ -6,6 +7,7 @@ import ru.safeai.gateway.erasure.ChatExecutionTrustStore.ExternalPin;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -62,7 +64,7 @@ final class LabDurableTrustFloor implements LabExternalTrustWitness.DurableFloor
                 try {
                     try (var channel = FileChannel.open(pending, WRITE, NOFOLLOW_LINKS)) {
                         ByteBuffer data = ByteBuffer.wrap(encode(head));
-                        while (data.hasRemaining()) channel.write(data);
+                        writeFully(channel, data);
                         channel.force(true);
                     }
                     Files.move(pending, state, ATOMIC_MOVE, REPLACE_EXISTING);
@@ -73,6 +75,13 @@ final class LabDurableTrustFloor implements LabExternalTrustWitness.DurableFloor
                 channel.force(true);
             }
             return true;
+        }
+    }
+
+    /** Complete the staged write or fail before fsync and atomic replacement. */
+    static void writeFully(WritableByteChannel channel, ByteBuffer data) throws IOException {
+        while (data.hasRemaining()) {
+            if (channel.write(data) <= 0) throw new IOException("External floor write made no progress");
         }
     }
 

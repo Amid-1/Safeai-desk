@@ -84,7 +84,7 @@ MARKERS = (
     'V111 RESTORE FULL LIVE JOURNAL PASS: old empty; latest exact reservations, refs, starts and outcomes; no PERMIT',
     'V111 RESTORE ATTESTATION CORRUPTION PASS: truncated archive rejected; no restored history',
     'V111 RESTORE ACL NORMALIZATION PASS: null and empty ACL; explicit grant option; rollback mutation',
-    'V111 RESTORE ATTESTATION V7 HISTORY PASS: source, old and latest; exact reviewed versions V1-V7',
+    'V111 RESTORE ATTESTATION V8 HISTORY PASS: source, old and latest; exact reviewed versions V1-V8',
 )
 
 def need(ok: bool, message: str) -> None:

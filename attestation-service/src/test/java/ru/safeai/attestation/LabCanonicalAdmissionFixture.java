@@ -43,6 +43,11 @@ public final class LabCanonicalAdmissionFixture implements AutoCloseable {
     public final UUID ownerEvent = OWNER, approverEvent = APPROVER;
     public boolean drift;
     private final Path directory;
+    final LabSourceEvidenceV3.Prepared prepared;
+    final LabCryptographicEvidenceV3.Bundle bundle;
+    final LabTrustedSemanticEvidence semantic;
+    final IndependentTrustReader trust;
+    final java.time.Clock clock;
 
     public LabCanonicalAdmissionFixture() throws Exception {
         var crypto = new LabCryptographicEvidenceV3Test.Fixture();
@@ -57,7 +62,8 @@ public final class LabCanonicalAdmissionFixture implements AutoCloseable {
         signed = new SignedSnapshot(snap,HEX.formatHex(Arrays.copyOfRange(raw,raw.length-64,raw.length)));
         var root = crypto.root.getPublic().getEncoded();
         store = new ChatExecutionTrustStore(pin.deploymentId(),HEX.formatHex(root),sha(root),crypto.clock);
-        var trust = crypto.reader(()->raw,()->(pin.deploymentId()+"\n"+pin.revision()+"\n"+pin.snapshotSha256()+"\n").getBytes(StandardCharsets.US_ASCII));
+        clock = crypto.clock;
+        trust = crypto.reader(()->raw,()->(pin.deploymentId()+"\n"+pin.revision()+"\n"+pin.snapshotSha256()+"\n").getBytes(StandardCharsets.US_ASCII));
         var old = crypto.intent.state();
         var state = new LabCandidateHandoff.State(old.binding(),old.pair(),old.holdRevision(),old.grantId(),
             old.grantRevision(),old.grantExpiresAt(),pin.deploymentId(),pin.revision(),pin.snapshotSha256());
@@ -67,10 +73,10 @@ public final class LabCanonicalAdmissionFixture implements AutoCloseable {
         jdbc.fill(intent);
         jdbc.receipt.put("owner_authenticated_at",ownerAuth.atOffset(ZoneOffset.UTC));
         jdbc.receipt.put("approver_authenticated_at",approverAuth.atOffset(ZoneOffset.UTC));
-        var prepared = LabSourceEvidenceV3.prepareTrusted(intent,OWNER,APPROVER,(o,a)->Optional.of(state.pair()),
+        prepared = LabSourceEvidenceV3.prepareTrusted(intent,OWNER,APPROVER,(o,a)->Optional.of(state.pair()),
             (r,o,a)->Optional.of(authority),trust,(r,o)->Optional.of(inventory),
             new JdbcPersistentIntentLab(new LabPersistentIntentTest.Jdbc().source(),jdbc.source()),crypto.clock).orElseThrow();
-        var bundle = crypto.collect(prepared,trust).orElseThrow();
+        bundle = crypto.collect(prepared,trust).orElseThrow();
         var observation = new JdbcCommittedReceiptReader.Observation(prepared.receipt(),state.pair(),
             intent.createdAt(),NOW,NOW,NOW,prepared.expiresAt());
         var sources = new LabIndependentAdmission.Sources() {
@@ -83,7 +89,7 @@ public final class LabCanonicalAdmissionFixture implements AutoCloseable {
             @Override public Optional<JdbcInventorySource.Observation> inventory(Binding b) { return Optional.of(inventory); }
             @Override public Instant backendNow() { return NOW; }
         };
-        var semantic = new LabTrustedSemanticEvidence(new LabIndependentAdmission(sources,crypto.clock,()->0),
+        semantic = new LabTrustedSemanticEvidence(new LabIndependentAdmission(sources,crypto.clock,()->0),
             trust,crypto.clock,()->0);
         var key = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         var head = new LabExternalTrustWitness.Head(pin,1,LabCanonicalAdmission.signingScope(state.binding().manifestDigest(),

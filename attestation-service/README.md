@@ -69,7 +69,7 @@ JWT/RBAC. Сборка отдельная, без Spring Boot; исходные 
 flowchart TD
   B[Backend: V110 / V111] --> A[Independent admission]
   A --> I[Identity and step-up]
-  I --> R[(Attestation DB V1-V7)]
+  I --> R[(Attestation DB V1-V8)]
   R --> C[Intent and committed receipt]
   C --> E[Source Evidence V3]
   E --> S[Semantic checks and revalidation]
@@ -153,7 +153,8 @@ attestation-service/
 │   │           ├── V4__persistent_intent.sql
 │   │           ├── V5__signing_outcome.sql
 │   │           ├── V6__persistent_receipt_reader.sql
-│   │           └── V7__signing_confirmation_hardening.sql
+│   │           ├── V7__signing_confirmation_hardening.sql
+│   │           └── V8__committed_mfa_event_reader.sql
 │   └── test/
 │       └── java/
 │           └── ru.safeai.attestation/
@@ -382,15 +383,17 @@ V110/V111 относятся к backend и не входят в Flyway лабо�
 - **`V6__persistent_receipt_reader.sql`** — Read-only committed receipt API и отдельная роль reader.
 - **`V7__signing_confirmation_hardening.sql`** — Усиление ACL, дедлайнов, блокировок и подтверждения
   signing.
+- **`V8__committed_mfa_event_reader.sql`** — Независимая read-only проекция exact committed MFA events; отдельная роль.
 
 Bootstrap: `sql/bootstrap/bootstrap-roles.sql` для чистого disposable стенда;
 `upgrade-v5-receipt-reader.sql` для отдельного reviewed перехода существующего V5 lab перед V6. Не
-использовать bootstrap повторно как универсальный upgrade.
+использовать bootstrap повторно как универсальный upgrade. Для существующего V7 lab: отдельный
+`upgrade-v7-mfa-event-reader.sql` после backup и проверки истории Flyway V1–V7.
 
 Flyway 12.4.0, история `attestation_history.flyway_schema_history`. `cleanDisabled=true`,
 `baselineOnMigrate=false`, `createSchemas=false`, `validateOnMigrate=true`, `outOfOrder=false`,
-`mixed=false`. DDL не входит в runtime JAR. V1–V7 неизменяемы после применения; следующее изменение
-— новая миграция V8 после review. Не исправлять checksum вручную.
+`mixed=false`. DDL не входит в runtime JAR. V1–V8 неизменяемы после применения; следующее изменение
+— новая миграция V9 после review. Не исправлять checksum вручную.
 
 ### Таблицы
 
@@ -430,8 +433,9 @@ Flyway 12.4.0, история `attestation_history.flyway_schema_history`. `clea
 - **`safeai_permit_outcome_verifier`** — Независимое подтверждение результата.
 - **`safeai_permit_reconciler`** — Ограниченное reconciliation и discovery.
 - **`safeai_receipt_reader`** — Чтение committed receipt через V6.
+- **`safeai_mfa_event_reader`** — Чтение exact committed MFA pair через V8; без доступа к V6.
 
-Bootstrap создаёт 12 ролей NOLOGIN/NOINHERIT без административных привилегий. Runtime-доступ только
+Bootstrap создаёт 13 ролей NOLOGIN/NOINHERIT без административных привилегий. Runtime-доступ только
 через предусмотренные функции; временные LOGIN выдаются runner в disposable среде. Не объединять
 роли ради удобства. Точные GRANT и сигнатуры определяются SQL, а не этой таблицей.
 
@@ -483,6 +487,11 @@ Bootstrap создаёт 12 ролей NOLOGIN/NOINHERIT без админист
 - `permit_issuance_lab.confirm_signing_start`
 - `permit_issuance_lab.confirm_verified_outcome`
 
+**V8**
+
+- `persistent_intent_lab.read_committed_mfa_events`
+
+V8 не заменяет V6, проверку подписанного MFA policy, внешнего IdP или независимый KMS.
 В V7 переопределены существующие функции; использовать актуальное определение после всех миграций.
 V6 reader не заменяет запись Receipt и не является signer credential. V7 проверяет подтверждения с
 учётом живых блокировок и истечения окна. Не считать неопределённый commit разрешением повторить
@@ -493,7 +502,7 @@ signing.
 - **JDK** — 21; Maven Enforcer допускает диапазон `[21,22)`.
 - **Maven** — Wrapper backend; диапазон `[3.9,4)`.
 - **PostgreSQL JDBC** — Согласованная версия 42.7.15.
-- **Python** — Python 3, стандартная библиотека.
+- **Python** — Python 3.10+ (рекомендуется 3.12), стандартная библиотека; pip-зависимости для этих runner-скриптов не требуются.
 - **Docker** — Для SQL integration и проверки контейнерного образа.
 - **PostgreSQL** — 16; лабораторный образ pgvector 0.8.7.
 - **Keycloak / OpenBao** — Keycloak для интерактивного Step-up; OpenBao также для отдельных signing
@@ -506,6 +515,36 @@ java -version
 python3 --version
 bash attestation-service/maven.sh --version
 ```
+
+### Python SDK в IntelliJ IDEA (Java SDK остаётся 21)
+
+Если IDE не видит даже `os`, `pathlib` или `subprocess`, сначала проверьте
+локальный интерпретатор, а не изменяйте импорты:
+
+```bash
+python3 -c 'import sys, os, pathlib, subprocess, typing; print(sys.version); print(sys.executable)'
+python3 -m venv .venv
+.venv/bin/python -m compileall -q attestation-service
+.venv/bin/python -m unittest discover -s .github/scripts -p 'test_attestation_ci.py' -v
+```
+
+Включите Python plugin и добавьте существующий Python SDK из
+`.venv/bin/python` (File → Project Structure → SDKs). Назначьте его
+Python-модулю или Python facet/настройкам интерпретатора вашей версии IDE;
+не заменяйте JDK Java/Maven-модулей. Локальный путь и настройки IDE не
+коммитятся. Если весь проект уже имеет рабочий Python SDK, вместо создания
+нового окружения используйте его. `.venv/` исключён из Git.
+
+SQL dialect для лабораторных Python-строк — PostgreSQL. Источники данных
+настраивайте только на отдельную disposable БД с V1–V8 и Flyway history;
+не на production. Flyway создаёт `attestation_history.flyway_schema_history`
+при миграции, поэтому без схемы IDE не может разрешить историю и её колонки.
+В динамических SQL f-строках IDE не всегда может восстановить полный запрос.
+Отрицательные тесты намеренно содержат неправильные комбинации аргументов,
+запрещённые UPDATE/DELETE и мутации ACL: их корректность определяется
+точным SQLSTATE, проверкой неизменности данных и реальным PostgreSQL suite,
+а не отсутствием IDE-подсветки. Не отключайте инспекции глобально и не
+меняйте эти запросы ради устранения предупреждений.
 
 ### Автономная сборка
 
@@ -753,7 +792,7 @@ docker run --rm --network none --read-only --cap-drop ALL \
 в нём браузерный Step-up через host networking.
 
 CI должен проверять Java, SQL/Flyway, JDBC, упаковку, Docker smoke, запрет production режима,
-vulnerability scan, CodeQL, SBOM и неизменяемость V1–V7. Отдельно проверять обязательность OpenBao и
+vulnerability scan, CodeQL, SBOM и неизменяемость V1–V8. Отдельно проверять обязательность OpenBao и
 V111 E2E в release gate. Это требования к сверке, а не утверждение о текущем workflow:
 `.github/workflows` отсутствует в архиве. Прежняя конфигурация описана в истории. Требовать
 результаты на одном Git SHA, не считать локальный PASS подтверждением CI.
@@ -805,12 +844,55 @@ bash attestation-service/maven.sh clean verify
 а не ошибку Java. Проверять `git status`.
 
 Для SQL Resolution Scopes использовать отдельный DDL Data Source
-`SafeAI Attestation Lab DDL` с семью V1–V7 из `src/main/resources/db/migration/`, dialect
-PostgreSQL. Bootstrap ролей можно добавить отдельно.
-Назначать его JDBC-классам и соответствующим SQL-тестам (`test_postgres.py`,
-`LabPersistentIntentTest`, `AttestationHardeningChecks`, backend journal adapter).
-Не назначать lab DDL всему backend. Динамические SQL-строки и PL/pgSQL могут
-оставлять отдельные инспекции даже при корректной реальной SQL-приёмке.
+`SafeAI Attestation Lab DDL`, dialect PostgreSQL. V1–V8 находятся в
+`src/main/resources/db/migration/`, но таблица
+`attestation_history.flyway_schema_history` создаётся самим Flyway и в миграциях
+не объявлена. Для точной IDE-модели можно экспортировать **только структуру**
+свежей одноразовой лабораторной БД после успешной реальной проверки Flyway:
+
+```bash
+python3 attestation-service/test_postgres.py --flyway \
+  --ide-schema-only "$HOME/Downloads/SafeAI-Attestation-V8-IDE.sql"
+```
+
+Команда требует Docker, локального проверенного PostgreSQL-образа и Maven;
+создаёт отдельный одноразовый PostgreSQL 16, применяет V1–V8, запускает
+Flyway validate и проверяет точную историю, затем вызывает
+`pg_dump --schema-only` для пяти схем лаборатории. Контейнер удаляется.
+Не читает записи таблиц, не экспортирует роли/пароли, не меняет существующие
+файлы. Указать новый путь, если файл уже существует. Это **только модель для
+IDE**, не миграция и не файл восстановления. Не добавлять её в Flyway locations.
+Для экспорта после полной регрессии по-прежнему есть `--ide-schema <путь>`.
+Режим `--ide-schema-only` не является прохождением SQL/ACL/JDBC-тестов.
+
+В IntelliJ: Database → New → DDL Data Source → добавить сгенерированный SQL
+(не дублировать одновременно V1–V8 и снимок); Settings → Languages &
+Frameworks → SQL Dialects → PostgreSQL; SQL Resolution Scopes → назначить
+только `attestation-service` или отдельным лабораторным SQL-тестам и связанным
+JDBC-классам. Для SQL-литералов регрессии отдельно добавить файл
+`.github/scripts/test_attestation_ci.py` к тому же SQL Resolution Scope.
+Не назначать lab DDL всему backend или всему каталогу `.github`.
+В окне Database проверить, что в дереве источника действительно видна
+`attestation_history.flyway_schema_history` со столбцами `installed_rank`,
+`version`, `checksum` и `success`. Если таблица видна, но SQL-литерал
+не разрешается, проверить Resolution Scope именно этого Python-файла.
+Наличие SQL-файла на диске само по себе не означает, что IDE подключила модель.
+SQL-построители тестируются напрямую как обычные функции `test_postgres.py`;
+извлечение и выполнение AST-кода в тестах не требуется.
+В `test_permit_openbao.py` JSON-ответы OpenBao проверяются как объекты до
+обращения к полям; токен, число использований, TTL и список policy проверяются
+по фактическим типам. Проверка lookup переиспользуется V111-стендом. Журнальные
+словари типизированы, а маркеры сценариев сопоставлены с кейсами без индексирования
+по переменной. Эти проверки не заменяют реальный OpenBao/PostgreSQL acceptance.
+
+В SQL-матрице V8 используется типизированный `jsonb_to_recordset`: все
+прежние UUID, digest, NULL и живой положительный контроль сохраняются в
+одном SQL statement/MVCC snapshot. Массовые UPDATE/DELETE в
+`deny(..., '42501', ...)` намеренны: все десять негативных проверок массовых
+UPDATE/DELETE/TRUNCATE явно обёрнуты в BEGIN/ROLLBACK, чтобы даже неожиданно
+разрешённая операция не могла изменить журнал. Регрессионный тест проверяет
+наличие всех десяти сценариев, SQLSTATE 42501 и границы транзакции. Не добавлять WHERE и не убирать негативные
+проверки ради IDE. Здесь предупреждение о массовой операции корректно.
 
 Если IDEA не видит `argparse`, `pathlib`, `str` или другие стандартные объекты
 Python, проверить Python Facet. Не устанавливать стандартную библиотеку через pip.
@@ -843,10 +925,80 @@ deadline. Не использовать root/unseal credentials в прилож�
 
 ## 11. Границы готовности
 
-Реализованы лабораторные контракты V1–V7, независимые чтения, криптографические и семантические
+Реализованы лабораторные контракты V1–V8, независимые чтения, криптографические и семантические
 проверки, witness verifier, signing revalidation и probes durable journal. Production HOLD
 сохраняется. Не подтверждены текущим снимком: production provisioning, независимая инфраструктура и
 anti-rollback witness, production issuer/release, atomic execution gate/worker, подписанные receipts
 исполнения и obligations, CI на актуальном SHA. Полный backend и инфраструктура не входят в архив;
 их интеграцию необходимо проверять отдельно. Новые production полномочия не выдавать по
 диагностическому PASS.
+
+### R3a.1d.4b.3 — V2 MFA source wiring and Maven inspection
+
+LabCanonicalMfaPolicy, LabCanonicalMfaSession and LabCanonicalMfaAdmission
+are now standard Attestation Maven main sources. The diagnostic runtime remains
+lab-only: no new public CLI, deployment, backend dependency or PERMIT capability.
+The canonical admission/floor and offline fixtures needed by the isolated issuer
+harness are standard **test** sources, not in the diagnostic JAR. Import or reload
+attestation-service/pom.xml in IntelliJ; no suppression of unused inspections.
+Run the canonical MFA suite via both run.sh test and Maven JUnit.
+
+The disposable test_permit_openbao.py --live gate additionally launches
+LabCanonicalIdentityJdbcProbe using the actual canonical identity signer and
+LabCanonicalMfaAdmission.local(). It commits a fresh strict pair via real
+registry, challenge, step-up and intent JDBC writers; uses independent V6 and V8
+reader credentials; issues and verifies signed **identity evidence only**; checks
+wrong reader credentials and removal of reader login before expiry, and proves
+that the read/denial does not modify the event/receipt or permit signing ledgers.
+MFA tokens, realm observations, backend V110/V111 source observations and keys
+are disposable/simulated. This does not establish real WebAuthn, external KMS
+or a production runtime. The live gate is mandatory for final lab acceptance.
+
+### V8 reader acceptance audit
+
+Current V8 reader contract: 132 simulated JDBC checks, 61 SQL check groups,
+real pgJDBC IT and existing canonical identity probe. The previous 48/44
+reports are no longer sufficient. New checks include exact metadata and
+deadline, resource cleanup, failed clock reads, privilege and function
+configuration drift, shorter intent expiration, and a real two-session
+revocation barrier. V8 remains byte-identical. See
+docs/erasure/R3a.1d.4b.3-V8-reader-audit.md for limits and acceptance.
+
+### V8 post-audit test hygiene
+
+The MFA fixture's key material and policy construction are local variables;
+the existing public happy-path constructor is also exercised by the standard
+canonical MFA regression. The standalone `LabCanonicalMfaJdbcIT` in the
+Maven test source root is executed on the disposable PostgreSQL instance by
+`test_permit_openbao.py` before the existing actual issuer-side probe.
+It requires a fresh exact admission through real V6/V8, then denies wrong
+hold revision, trust pin and reader password before expiry. The actual signer
+probe still independently verifies the signature and checks reader revocation.
+The strict final gate requires both live markers.
+The durable floor regression (15 checks) also runs via Maven JUnit and
+`run.sh test`; partial writes are completed, zero or failed writes are denied
+before fsync and atomic replacement. Laboratory only, not production acceptance.
+V1–V8 and all 111 backend migrations are unchanged.
+
+### Canonical receipt chronology regression
+
+`LabCanonicalAdmission.proofsAfterReceipt` remains mandatory in the separate
+`LabConfirmedPermitLifecycle` at all four checkpoints. The standard test
+root now includes 16 direct boundary/invalid-list checks via JUnit and
+`run.sh test`; the report gate requires their marker. Equality with the
+retained consumed receipt is accepted; a proof even one nanosecond earlier
+denies. Null inputs/elements, wrong list cardinality or unavailable list
+deny. This gate checks chronology only; the actual issuer core independently
+checks signature authenticity, purpose uniqueness, validity and trust.
+No migration changes. Lab only.
+
+### Durable floor child process test lifecycle
+
+The 23-check floor regression now requires a bounded real restart check
+and eight deterministic process-control scenarios, including timeout,
+unresponsive termination, nonzero exit, interruption during either wait
+and cleanup failure. No exception is explicitly thrown from a finally
+block; the original interruption is propagated with its flag restored and
+any cleanup fault suppressed. Try-with-resources preserves the original
+exception when temporary-directory cleanup fails. Earlier 15-check reports
+are rejected. No migration or runtime permission change.

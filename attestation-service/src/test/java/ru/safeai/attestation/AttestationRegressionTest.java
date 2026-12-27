@@ -1,3 +1,4 @@
+// SafeAI-Desk/attestation-service/src/test/java/ru/safeai/attestation/AttestationRegressionTest.java
 package ru.safeai.attestation;
 
 import org.junit.jupiter.api.Test;
@@ -76,5 +77,21 @@ class AttestationRegressionTest {
     @Test
     void persistentWitness() throws Exception {
         assertEquals(32, LabPersistentWitnessTest.runChecks());
+    }
+    @Test
+    void durableTrustFloor() throws Exception {
+        assertEquals(23, LabDurableTrustFloorTest.runChecks());
+    }
+    @Test
+    void canonicalReceiptChronology() throws Exception {
+        assertEquals(16, LabCanonicalAdmissionTest.runChecks());
+    }
+    @Test
+    void canonicalMfaAdmission() throws Exception {
+        assertEquals(22, LabCanonicalMfaTest.runChecks());
+    }
+    @Test
+    void mfaEventReaderJdbc() {
+        assertEquals(132, JdbcMfaEventReaderTest.runChecks());
     }
 }
