@@ -129,7 +129,7 @@ class ErasureWorkspaceReadsTest {
         public <T extends @Nullable Object> List<T> query(
                 String sql,
                 RowMapper<T> mapper,
-                @Nullable Object @Nullable ... args
+                @Nullable Object @Nullable [] args
         ) {
             this.sql = sql;
             this.args = args;

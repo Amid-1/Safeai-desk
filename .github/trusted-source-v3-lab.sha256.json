@@ -301,7 +301,7 @@
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureCaseRefactorTest.java": "7d0d2a0734666d529e86a84b620c991fc765eb9f927a88309429be48c06be9ce",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureCaseRulesTest.java": "38ff36ab4de65da609e4f0d0303ad4f01221014490827c902cea58d2e843d49d",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureCaseServiceTest.java": "211714154e3221c95dd93bfca1b8bdbc24c586673fd16a07bf0cf6bead1d35f9",
-    "backend/src/test/java/ru/safeai/gateway/erasure/ErasureNotificationsTest.java": "2e24f3282710a9bae3d1ec80aaac0a019676642da0730995f6f22d4b382fe60f",
+    "backend/src/test/java/ru/safeai/gateway/erasure/ErasureNotificationsTest.java": "a7f5802d736e1ecf7de78df6abda358f76d702bfc872f374ac7fb4d026f29c8f",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureOverviewControllerTest.java": "d4acdf22a9e671305cf3e7b2b5e073a9701f048b630285160001be297b7a2bdd",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureRegistryHttpIT.java": "abad9bd8b3662851ccba68c4ae01d9ece1b7ca7f8e07292a0634aeca59eb3243",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureReviewAcceptanceHttpIT.java": "b06b7cbdf03a3be4a5019abd55d1aa484c3ffa66038c2ec269874f791cbbd7cc",
@@ -309,8 +309,8 @@
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureReviewIT.java": "a38bfed390b2121f295f49ca141a05298c3f48f7d819705402a6dc8110917974",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureWorkspaceCapabilitiesTest.java": "958e9eb61553ba931612398e44f4cf1908fd3ce99e8f0c59b1a54fed268c5091",
     "backend/src/test/java/ru/safeai/gateway/erasure/ErasureWorkspaceConsistencyIT.java": "7378d58a74cedbb7c75058d0b8dd0dc2960d269c68dac428d3794e0bc4232686",
-    "backend/src/test/java/ru/safeai/gateway/erasure/ErasureWorkspaceConsistencyTest.java": "d66c03587878c1b35f1207d2d8099ca0cd34f0f837747c54de141404688313bb",
-    "backend/src/test/java/ru/safeai/gateway/erasure/ErasureWorkspaceReadsTest.java": "4e859c90b75dc7ff45ce26f4337b3a75ce5540865caa4f87ff3e01624a0de348"
+    "backend/src/test/java/ru/safeai/gateway/erasure/ErasureWorkspaceConsistencyTest.java": "3e268e81c386b5cfa5a5f27dfbb243dab34aa9d4ad760b03c5c091252158c1bb",
+    "backend/src/test/java/ru/safeai/gateway/erasure/ErasureWorkspaceReadsTest.java": "d5572ad3cc37fbf6515001e3ceff0b94ea2af4d82146ef7540a7f882f9f332c3"
   },
   "schema": 1,
   "scope": "LAB_ONLY_NO_PERMIT"

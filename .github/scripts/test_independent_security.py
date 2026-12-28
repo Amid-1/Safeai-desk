@@ -254,6 +254,18 @@ class ReviewedFindingTests(unittest.TestCase):
         self.assertEqual('Timeout', result['error_diagnostics'][0]['type'])
         self.assertEqual(self.target, result['error_diagnostics'][0]['path'])
 
+    def test_tagged_semgrep_error_blocks_without_leaking_payload(self) -> None:
+        result = security.sast_report(self.raw(errors=[
+            {'type': ['PartialParsing', {'source': 'PRIVATE_EXAMPLE'}],
+             'level': 'warn', 'path': self.target},
+            {'type': ['PRIVATE_EXAMPLE', {}], 'level': 'warn'},
+        ]), [self.target], 0, self.root)
+        self.assertEqual('FAIL', result['status'])
+        self.assertNotIn('PRIVATE_EXAMPLE', json.dumps(result))
+        self.assertEqual('PartialParsing', result['error_diagnostics'][0]['type'])
+        self.assertEqual(self.target, result['error_diagnostics'][0]['path'])
+        self.assertEqual('other', result['error_diagnostics'][1]['type'])
+
     def test_gitleaks_exit_42_is_for_findings_not_runtime_error(self) -> None:
         self.write_ledger([{**self.entry, 'scanner': 'gitleaks', 'reason': 'pem_parser_marker'}])
         raw = [{'RuleID': 'example.rule', 'File': self.target, 'StartLine': 1}]

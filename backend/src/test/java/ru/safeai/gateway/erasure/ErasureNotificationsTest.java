@@ -39,7 +39,7 @@ class ErasureNotificationsTest {
 
         @Override
         public <T> @Nullable T queryForObject(String sql, Class<T> requiredType,
-                @Nullable Object @Nullable ... args) {
+                @Nullable Object @Nullable [] args) {
             calls.add(new SqlCall(sql, boundArgs(args), true));
             assertEquals(Long.class, requiredType);
             return count == null ? null : requiredType.cast(count);
@@ -47,7 +47,7 @@ class ErasureNotificationsTest {
 
         @Override
         public <T extends @Nullable Object> List<T> query(String sql, RowMapper<T> mapper,
-                @Nullable Object @Nullable ... args) {
+                @Nullable Object @Nullable [] args) {
             calls.add(new SqlCall(sql, boundArgs(args), false));
             assertNotNull(mapper);
             return List.of();

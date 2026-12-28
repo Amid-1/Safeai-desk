@@ -212,6 +212,8 @@ def error_diagnostics(errors: list[object], targets: set[str]) -> list[dict[str,
     for value in errors:
         row = json_object(value, 'Malformed scanner error')
         kind = row.get('type')
+        if isinstance(kind, list) and kind:
+            kind = kind[0]
         level = row.get('level')
         item = {'type': kind if isinstance(kind, str) and kind in ERROR_TYPES else 'other',
                 'level': level if isinstance(level, str) and level in ('error', 'warn', 'warning', 'info') else 'other'}
