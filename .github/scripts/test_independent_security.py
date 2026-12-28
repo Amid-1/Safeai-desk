@@ -1,5 +1,7 @@
 """Offline regression checks for independent report validation and CI gates."""
 import importlib.util
+import hashlib
+import re
 import json
 from pathlib import Path
 import subprocess
@@ -187,6 +189,99 @@ class ReportTests(unittest.TestCase):
                 security.load_json(raw)
 
 
+class ReviewedFindingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.target = 'backend/Example.java'
+        self.code = self.root / self.target
+        self.code.parent.mkdir()
+        self.code.write_text('reviewed fixture\n', encoding='utf-8')
+        self.ledger = self.root / '.github/security/reviewed-findings.json'
+        self.ledger.parent.mkdir(parents=True)
+        self.entry: dict[str, object] = {
+            'scanner': 'sast', 'rule': 'example.rule', 'path': self.target, 'line': 1,
+            'content_sha256': hashlib.sha256(self.code.read_bytes()).hexdigest(),
+            'reason': 'bound_prepared_statement',
+        }
+        self.write_ledger([self.entry])
+
+    def write_ledger(self, entries: list[dict[str, object]]) -> None:
+        self.ledger.write_text(json.dumps({'schema': 1, 'entries': entries}), encoding='utf-8')
+
+    def raw(self, findings: list[dict[str, object]] | None = None,
+            errors: list[dict[str, object]] | None = None) -> dict[str, object]:
+        return {'paths': {'scanned': [self.target]},
+                'results': findings if findings is not None else [
+                    {'check_id': 'example.rule', 'path': self.target, 'start': {'line': 1}}],
+                'errors': errors or []}
+
+    def test_exact_review_requires_consistent_scanner_exit(self) -> None:
+        result = security.sast_report(self.raw(), [self.target], 1, self.root)
+        self.assertEqual('PASS', result['status'])
+        self.assertEqual(1, len(result['reviewed_findings']))
+        self.assertEqual([], result['blocking_findings'])
+        for exit_code in (0, 2, 127):
+            self.assertEqual('FAIL', security.sast_report(
+                self.raw(), [self.target], exit_code, self.root)['status'])
+
+    def test_changed_contents_rule_location_or_duplicate_block(self) -> None:
+        for rule, line in (('other.rule', 1), ('example.rule', 2)):
+            result = security.sast_report(self.raw([
+                {'check_id': rule, 'path': self.target, 'start': {'line': line}}]),
+                [self.target], 1, self.root)
+            self.assertEqual('FAIL', result['status'])
+        duplicate = {'check_id': 'example.rule', 'path': self.target, 'start': {'line': 1}}
+        self.assertEqual('FAIL', security.sast_report(
+            self.raw([duplicate, duplicate]), [self.target], 1, self.root)['status'])
+        self.code.write_text('changed fixture\n', encoding='utf-8')
+        self.assertEqual('FAIL', security.sast_report(
+            self.raw(), [self.target], 1, self.root)['status'])
+
+    def test_duplicate_ledger_rejected(self) -> None:
+        self.write_ledger([self.entry, self.entry])
+        with self.assertRaises(ValueError):
+            security.sast_report(self.raw(), [self.target], 1, self.root)
+
+    def test_scanner_errors_block_even_reviewed_findings_and_are_redacted(self) -> None:
+        result = security.sast_report(self.raw(errors=[
+            {'type': 'Timeout', 'level': 'warn', 'path': self.target, 'message': 'PRIVATE_EXAMPLE'},
+            {'type': 'PRIVATE_EXAMPLE', 'path': '/else/PRIVATE_EXAMPLE'}]),
+            [self.target], 1, self.root)
+        self.assertEqual('FAIL', result['status'])
+        self.assertNotIn('PRIVATE_EXAMPLE', json.dumps(result))
+        self.assertEqual('Timeout', result['error_diagnostics'][0]['type'])
+        self.assertEqual(self.target, result['error_diagnostics'][0]['path'])
+
+    def test_gitleaks_exit_42_is_for_findings_not_runtime_error(self) -> None:
+        self.write_ledger([{**self.entry, 'scanner': 'gitleaks', 'reason': 'pem_parser_marker'}])
+        raw = [{'RuleID': 'example.rule', 'File': self.target, 'StartLine': 1}]
+        self.assertEqual('PASS', security.secrets_report(raw, 42, self.root)['status'])
+        for exit_code in (0, 1, 2, 127):
+            self.assertEqual('FAIL', security.secrets_report(raw, exit_code, self.root)['status'])
+        self.assertEqual('FAIL', security.secrets_report([], 42, self.root)['status'])
+
+    def test_manifest_digest_requires_actual_file_and_exact_location(self) -> None:
+        name = sorted(security.REVIEWED_MANIFEST_PATHS)[0]
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('SELECT 1;\n', encoding='utf-8')
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        manifest = self.root / '.github/trusted-source-v3-lab.sha256.json'
+        manifest.write_text(json.dumps({
+            'schema': 1, 'scope': 'LAB_ONLY_NO_PERMIT', 'files': {name: digest}
+        }, indent=2) + '\n', encoding='utf-8')
+        line = next(i for i, text in enumerate(manifest.read_text().splitlines(), 1) if digest in text)
+        finding = {'RuleID': 'generic-api-key', 'File': '.github/trusted-source-v3-lab.sha256.json',
+                   'StartLine': line}
+        self.assertEqual('PASS', security.secrets_report([finding], 42, self.root)['status'])
+        self.assertEqual('FAIL', security.secrets_report(
+            [{**finding, 'StartLine': line + 1}], 42, self.root)['status'])
+        path.write_text('SELECT 2;\n', encoding='utf-8')
+        self.assertEqual('FAIL', security.secrets_report([finding], 42, self.root)['status'])
+
+
 class SnapshotTests(unittest.TestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -286,7 +381,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_existing_trivy_gates_preserved(self):
         blocks = self.workflow.split('      - name: ')
-        trivy = [block for block in blocks if 'uses: aquasecurity/trivy-action@v0.36.0' in block]
+        trivy = [block for block in blocks if re.search(r'(?m)^\s+uses: aquasecurity/trivy-action@[0-9a-f]{40} # v0\.36\.0\s*$', block)]
         gates = [block for block in trivy if "exit-code: '1'" in block]
         self.assertEqual(3, len(gates))
         for gate in gates:

@@ -22,7 +22,7 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
   --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777 \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$work/source:/src:ro" -v "$work/raw:/out:rw" -w /src \
-  "$image" dir /src --redact=100 --ignore-gitleaks-allow --exit-code 1 \
+  "$image" dir /src --redact=100 --ignore-gitleaks-allow --exit-code 42 \
   --report-format json --report-path /out/findings.json > "$work/raw/scan.log" 2>&1 || status=$?
 python3 .github/scripts/independent-security.py secrets "$work/raw/findings.json" \
-  "$reports/findings.json" "$status"
+  "$reports/findings.json" "$status" --source-root "$work/source"

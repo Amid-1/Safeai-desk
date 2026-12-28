@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -69,6 +69,11 @@ jobs:
 
       - name: Регрессии независимого security pipeline
         run: python3 -m unittest discover -s .github/scripts -p 'test_independent_security.py' -v
+
+      - name: Проверка неизменяемых GitHub Actions
+        run: |
+          python3 .github/scripts/check-action-pins.py
+          python3 -m unittest discover -s .github/scripts -p 'test_action_pins.py' -v
 
       - name: Проверка инфраструктурного security policy
         run: python3 .github/scripts/check-infra-security-policy.py

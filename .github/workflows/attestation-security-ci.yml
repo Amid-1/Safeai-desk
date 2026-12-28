@@ -23,12 +23,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
@@ -110,7 +110,7 @@ jobs:
           test "$code" -eq 2
           grep -F 'DENIED:' <<< "$output"
       - name: SBOM CycloneDX диагностического образа
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -132,7 +132,7 @@ jobs:
               raise SystemExit('Invalid or empty Attestation image SBOM')
           PYTHON
       - name: Critical vulnerabilities including unfixed
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -142,7 +142,7 @@ jobs:
           ignore-unfixed: false
           exit-code: '1'
       - name: Fixable high and critical vulnerabilities
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -153,7 +153,7 @@ jobs:
           exit-code: '1'
       - name: Upload Maven test and coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: attestation-maven-reports
           path: |

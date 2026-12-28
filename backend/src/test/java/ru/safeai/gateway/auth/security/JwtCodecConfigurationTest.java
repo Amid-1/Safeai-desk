@@ -473,11 +473,10 @@ class JwtCodecConfigurationTest {
                     );
 
             /*
-             * Production может использовать 3072/4096.
-             * Для unit-теста 2048 достаточно и соответствует
-             * минимальному invariant JwtRsaKeyRing.
+             * Используем 3072-битный ключ для положительных сценариев.
+             * Минимальный production invariant остаётся неизменным.
              */
-            generator.initialize(2048);
+            generator.initialize(3072);
 
             return generator.generateKeyPair();
         } catch (NoSuchAlgorithmException exception) {

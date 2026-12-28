@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "scanner": "gitleaks",
+      "rule": "private-key",
+      "path": "backend/src/main/java/ru/safeai/gateway/auth/security/JwtRsaKeyRing.java",
+      "line": 43,
+      "content_sha256": "e2cde32044af5e48bee97677297e86b8b4039783ecd0586f2b24ecc3c28e527b",
+      "reason": "pem_parser_marker"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "generic-api-key",
+      "path": "backend/src/test/java/ru/safeai/gateway/common/db/ChatExecutionV106MigrationIT.java",
+      "line": 380,
+      "content_sha256": "65258309a08191ed4d6854a5aa2d332c9097fd71c2825d99cad882d840a71aa4",
+      "reason": "synthetic_idempotency_fixture"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "private-key",
+      "path": "backend/src/test/java/ru/safeai/gateway/common/security/JwtPropertiesTest.java",
+      "line": 29,
+      "content_sha256": "8524e0b2b16eb3d81c879e9ca7f60e72c1aecc958b196d72e28eeeb75d793adf",
+      "reason": "invalid_pem_fixture"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "private-key",
+      "path": "backend/src/test/java/ru/safeai/gateway/common/security/ProductionJwtConfigDataTest.java",
+      "line": 44,
+      "content_sha256": "20978d89fbee10e1ba75e32507ae2d899c0263972efd3a13a6da0fb8dc9e2fbb",
+      "reason": "invalid_pem_fixture"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "private-key",
+      "path": "backend/src/test/java/ru/safeai/gateway/common/security/ProductionSecurityInvariantValidatorTest.java",
+      "line": 39,
+      "content_sha256": "c99c36bd9492f32eece7118c734fec6c7c198a19dbbe04c9825e7b3e36342cc1",
+      "reason": "invalid_pem_fixture"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "generic-api-key",
+      "path": "backend/src/test/java/ru/safeai/gateway/erasure/ErasureReviewIT.java",
+      "line": 209,
+      "content_sha256": "a38bfed390b2121f295f49ca141a05298c3f48f7d819705402a6dc8110917974",
+      "reason": "synthetic_idempotency_fixture"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "curl-auth-header",
+      "path": "docs/03_AUTH_JWT_VERIFICATION.md",
+      "line": 111,
+      "content_sha256": "9ffa36101aeefb24d11a24a3b317c8a63f9c5d4bea71b2ff2aa9cc7bb8d430f5",
+      "reason": "deliberately_invalid_token_example"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "generic-api-key",
+      "path": "frontend/src/pages/ErasureReviewDetailsPage.test.tsx",
+      "line": 37,
+      "content_sha256": "7feff0a8b4cb2cbe0874462c94088c2583a3cf2ceebcffdf53742f5e0c20f32d",
+      "reason": "synthetic_uuid_fixture"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "generic-api-key",
+      "path": "infra/identity-lab/fixtures.json",
+      "line": 92,
+      "content_sha256": "16ee58ce355ec710399af5a6523485240073bf050a064701b222bb63d93782df",
+      "reason": "public_signature_verification_vector"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "private-key",
+      "path": "infra/secrets/jwt-keys.yml.example",
+      "line": 22,
+      "content_sha256": "080ff52970bb3184262d2e1134832fa2d843092c90d0b213c357ce0b252dceae",
+      "reason": "invalid_pem_template"
+    },
+    {
+      "scanner": "sast",
+      "rule": "rules.java.spring.security.audit.spring-sqli.spring-sqli",
+      "path": "backend/src/main/java/ru/safeai/gateway/knowledge/ingestion/KnowledgeChunkPersistenceService.java",
+      "line": 151,
+      "content_sha256": "860c20f1a7e8bf880d8c4bd01048976b5f9618e4ec7016f5f8744a1e51a2e02d",
+      "reason": "bound_prepared_statement"
+    },
+    {
+      "scanner": "sast",
+      "rule": "rules.java.lang.security.audit.crypto.unencrypted-socket.unencrypted-socket",
+      "path": "backend/src/test/java/ru/safeai/gateway/ai/provider/AiProviderEndpointSecurityTest.java",
+      "line": 74,
+      "content_sha256": "ccbbf1971d58d018f45654eb47847fb72a855c45414523afddedd75b6e770ad7",
+      "reason": "loopback_negative_test"
+    },
+    {
+      "scanner": "sast",
+      "rule": "rules.java.lang.security.audit.crypto.unencrypted-socket.unencrypted-socket",
+      "path": "backend/src/test/java/ru/safeai/gateway/common/security/ManagementSecurityIntegrationTest.java",
+      "line": 43,
+      "content_sha256": "76c8a0f5d2bbf35ea0bb85f9f49438515d6a051d161c9835fdf6392a1e3b86f9",
+      "reason": "loopback_port_reservation"
+    }
+  ]
+}

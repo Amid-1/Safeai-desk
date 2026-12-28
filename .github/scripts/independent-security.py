@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import sys
 from urllib.parse import unquote
@@ -90,7 +93,142 @@ def targets(root: Path, scope: str) -> list[str]:
     return sorted(selected)
 
 
-def sast_report(raw: object, expected: list[str], exit_code: int) -> dict[str, object]:
+# Reviewed findings are not hidden from the report. An exact whole-file SHA-256,
+# rule and location bind each disposition; new or changed findings remain blocking.
+REASONS = frozenset({
+    'pem_parser_marker', 'invalid_pem_fixture', 'synthetic_idempotency_fixture',
+    'synthetic_uuid_fixture', 'deliberately_invalid_token_example', 'invalid_pem_template',
+    'public_signature_verification_vector', 'bound_prepared_statement',
+    'loopback_negative_test', 'loopback_port_reservation',
+})
+REVIEWED_MANIFEST_PATHS = frozenset({
+    'backend/src/main/resources/db/migration/V12__enforce_tenant_and_refresh_token_integrity.sql',
+    'backend/src/main/resources/db/migration/V25__organization_auth_version.sql',
+})
+GITLEAKS_FINDINGS_EXIT = 42
+
+
+def checked_file(root: Path, relative: str) -> Path:
+    require(relative == relative_path(relative), 'Noncanonical reviewed path')
+    path = root
+    for part in PurePosixPath(relative).parts:
+        path = path / part
+        require(not path.is_symlink(), 'Symlink in reviewed evidence')
+    require(path.is_file() and path.resolve().is_relative_to(root.resolve()), 'Missing reviewed evidence')
+    return path
+
+
+def finding_key(row: Mapping[str, object]) -> tuple[str, str, int]:
+    location = finding_location(row['rule'], row['path'], row['line'])
+    return str(location['rule']), str(location['path']), int(location['line'])
+
+
+def reviewed_entries(root: Path, scanner: str) -> dict[tuple[str, str, int], tuple[str, str]]:
+    raw = json_object(load_json(checked_file(root, '.github/security/reviewed-findings.json')),
+                      'Invalid reviewed finding ledger')
+    require(set(raw) == {'schema', 'entries'} and type(raw['schema']) is int and raw['schema'] == 1,
+            'Unexpected reviewed finding schema')
+    entries: dict[tuple[str, str, int], tuple[str, str]] = {}
+    seen: set[tuple[str, str, str, int]] = set()
+    for value in json_array(raw['entries'], 'Invalid reviewed finding entries'):
+        row = json_object(value, 'Invalid reviewed finding entry')
+        require(set(row) == {'scanner', 'rule', 'path', 'line', 'content_sha256', 'reason'},
+                'Unexpected reviewed finding fields')
+        scan = json_text(row['scanner'], 'Invalid reviewed scanner')
+        require(scan in ('sast', 'gitleaks'), 'Unexpected reviewed scanner')
+        reason = json_text(row['reason'], 'Invalid reviewed reason')
+        require(reason in REASONS, 'Unknown reviewed reason')
+        digest = json_text(row['content_sha256'], 'Invalid reviewed SHA-256')
+        require(re.fullmatch(r'[0-9a-f]{64}', digest) is not None, 'Invalid reviewed SHA-256')
+        key = finding_key(row)
+        require(key[1] == row['path'] and (scan, *key) not in seen, 'Duplicate or noncanonical review')
+        seen.add((scan, *key))
+        if scan == scanner:
+            entries[key] = (digest, reason)
+    return entries
+
+
+def proven_manifest_digest(root: Path, finding: tuple[str, str, int]) -> bool:
+    rule, path, number = finding
+    if rule != 'generic-api-key' or path != '.github/trusted-source-v3-lab.sha256.json':
+        return False
+    try:
+        manifest = checked_file(root, path)
+        lines = manifest.read_text(encoding='utf-8').splitlines()
+        if number > len(lines):
+            return False
+        match = re.fullmatch(r'\s*"([A-Za-z0-9._/-]+)":\s*"([0-9a-f]{64})",?\s*', lines[number - 1])
+        if match is None or match[1] not in REVIEWED_MANIFEST_PATHS:
+            return False
+        raw = json_object(load_json(manifest), 'Invalid trusted source manifest')
+        if set(raw) != {'schema', 'scope', 'files'} or raw['schema'] != 1 or raw['scope'] != 'LAB_ONLY_NO_PERMIT':
+            return False
+        files = json_object(raw['files'], 'Invalid trusted source hashes')
+        return (files.get(match[1]) == match[2]
+                and hashlib.sha256(checked_file(root, match[1]).read_bytes()).hexdigest() == match[2])
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def classify_findings(findings: list[dict[str, str | int]], root: Path | None,
+                      scanner: str) -> tuple[list[dict[str, str | int]], list[dict[str, str | int]]]:
+    if root is None:
+        return [], list(findings)
+    entries = reviewed_entries(root, scanner)
+    approved: list[dict[str, str | int]] = []
+    blocking: list[dict[str, str | int]] = []
+    seen: set[tuple[str, str, int]] = set()
+    for row in findings:
+        key = finding_key(row)
+        if key in seen:
+            blocking.append(row)
+            continue
+        seen.add(key)
+        disposition = entries.get(key)
+        if disposition is not None:
+            digest, reason = disposition
+            try:
+                if hashlib.sha256(checked_file(root, key[1]).read_bytes()).hexdigest() == digest:
+                    approved.append({**row, 'reason': reason})
+                    continue
+            except (OSError, ValueError):
+                pass
+        if scanner == 'gitleaks' and proven_manifest_digest(root, key):
+            approved.append({**row, 'reason': 'verified_trusted_source_digest'})
+            continue
+        blocking.append(row)
+    return approved, blocking
+
+
+ERROR_TYPES = frozenset({
+    'Timeout', 'ParseError', 'PartialParsing', 'LexicalError', 'SyntaxError',
+    'InternalError', 'FatalError', 'InvalidRuleSchema', 'InvalidRule', 'MatchingError',
+    'RuleParseError', 'SemgrepError', 'OutOfMemory', 'TooManyMatches',
+})
+
+
+def error_diagnostics(errors: list[object], targets: set[str]) -> list[dict[str, str]]:
+    diagnostics: list[dict[str, str]] = []
+    for value in errors:
+        row = json_object(value, 'Malformed scanner error')
+        kind = row.get('type')
+        level = row.get('level')
+        item = {'type': kind if isinstance(kind, str) and kind in ERROR_TYPES else 'other',
+                'level': level if isinstance(level, str) and level in ('error', 'warn', 'warning', 'info') else 'other'}
+        path = row.get('path')
+        if isinstance(path, str) and path:
+            try:
+                relative = relative_path(path)
+                if relative in targets:
+                    item['path'] = relative
+            except ValueError:
+                pass
+        diagnostics.append(item)
+    return diagnostics
+
+
+def sast_report(raw: object, expected: list[str], exit_code: int,
+                source_root: Path | None = None) -> dict[str, object]:
     report = json_object(raw, 'Invalid Semgrep report')
     paths = json_object(report.get('paths'), 'Missing scanned path inventory')
     scanned_paths = json_array(paths.get('scanned'), 'Missing scanned path inventory')
@@ -108,10 +246,14 @@ def sast_report(raw: object, expected: list[str], exit_code: int) -> dict[str, o
         findings.append(finding_location(row['check_id'], path, start['line']))
     missing = sorted(target_set - scanned)
     unexpected = sorted(scanned - target_set)
-    passed = exit_code == 0 and not findings and not errors and not missing and not unexpected
+    approved, blocking = classify_findings(findings, source_root, 'sast')
+    consistent_exit = exit_code == (1 if findings else 0)
+    passed = consistent_exit and not blocking and not errors and not missing and not unexpected
     return {'status': 'PASS' if passed else 'FAIL', 'scanner_exit': exit_code,
             'targets': len(target_set), 'scanned': len(scanned), 'errors': len(errors),
-            'missing': missing, 'unexpected': unexpected, 'findings': findings}
+            'error_diagnostics': error_diagnostics(errors, target_set),
+            'missing': missing, 'unexpected': unexpected, 'findings': findings,
+            'reviewed_findings': approved, 'blocking_findings': blocking}
 
 
 def sbom_packages(raw: object) -> set[tuple[str, str, str]]:
@@ -172,15 +314,19 @@ def osv_report(raw: object, expected: set[tuple[str, str, str]], exit_code: int)
             'missing': missing, 'findings': findings}
 
 
-def secrets_report(raw: object, exit_code: int) -> dict[str, object]:
+def secrets_report(raw: object, exit_code: int,
+                   source_root: Path | None = None) -> dict[str, object]:
     results = json_array(raw, 'Missing Gitleaks finding list')
     findings = []
     for value in results:
         row = json_object(value, 'Malformed Gitleaks finding')
         # Never pass matched text, secret, author, email, message or raw scanner output.
         findings.append(finding_location(row['RuleID'], row['File'], row['StartLine']))
-    return {'status': 'PASS' if exit_code == 0 and not findings else 'FAIL',
-            'scanner_exit': exit_code, 'findings': findings}
+    approved, blocking = classify_findings(findings, source_root, 'gitleaks')
+    consistent_exit = exit_code == (GITLEAKS_FINDINGS_EXIT if findings else 0)
+    passed = consistent_exit and not blocking
+    return {'status': 'PASS' if passed else 'FAIL', 'scanner_exit': exit_code,
+            'findings': findings, 'reviewed_findings': approved, 'blocking_findings': blocking}
 
 
 def main() -> int:
@@ -196,6 +342,8 @@ def main() -> int:
         p.add_argument('exit_code', type=int)
         if command in ('sast', 'osv'):
             p.add_argument('inventory', type=Path)
+        if command in ('sast', 'secrets'):
+            p.add_argument('--source-root', type=Path)
     args = parser.parse_args()
     try:
         if args.command == 'targets':
@@ -205,11 +353,11 @@ def main() -> int:
         if args.command == 'sast':
             entries = json_array(load_json(args.inventory), 'Invalid target inventory')
             inventory = [json_text(entry, 'Invalid target inventory') for entry in entries]
-            report = sast_report(raw, inventory, args.exit_code)
+            report = sast_report(raw, inventory, args.exit_code, args.source_root)
         elif args.command == 'osv':
             report = osv_report(raw, sbom_packages(load_json(args.inventory)), args.exit_code)
         else:
-            report = secrets_report(raw, args.exit_code)
+            report = secrets_report(raw, args.exit_code, args.source_root)
         status = json_text(report['status'], 'Invalid report status')
         require(status in ('PASS', 'FAIL'), 'Invalid report status')
         args.output.write_text(json.dumps(report, indent=2, ensure_ascii=True) + '\n', encoding='utf-8')

@@ -25,7 +25,7 @@ def must(ok: bool, message: str):
 
 def check_trivy(name: str, text: str, min_critical: int, min_high: int):
     blocks = re.split(r'(?m)^\s+- name: ', text)
-    scans = [b for b in blocks if 'uses: aquasecurity/trivy-action@v0.36.0' in b]
+    scans = [b for b in blocks if re.search(r'(?m)^\s+uses: aquasecurity/trivy-action@[0-9a-f]{40} # v0\.36\.0\s*$', b)]
     must(bool(scans), name + ': отсутствуют Trivy checks')
     for block in scans:
         must(f'version: {VERSION}' in block, name + ': версия Trivy изменена')

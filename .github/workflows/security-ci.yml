@@ -32,7 +32,7 @@ jobs:
         scope: [backend-java, attestation-java, frontend-and-workflows]
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -45,7 +45,7 @@ jobs:
 
       - name: Сохранение проверяемого отчёта SAST
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sast-${{ matrix.scope }}-${{ github.sha }}
           path: ${{ runner.temp }}/safeai-sast-report/
@@ -61,14 +61,14 @@ jobs:
 
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       # Maven Central rate-limits Trivy when transitive POMs are absent.
       # Prime ~/.m2 and restore it across CI runs. Scan still fails closed.
       - name: Java 21 и кеш Maven для Trivy
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
@@ -115,7 +115,7 @@ jobs:
           test -s "$RUNNER_TEMP/safeai-attestation-dependency-tree.txt"
 
       - name: Формирование SARIF отчёта Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: fs
@@ -128,7 +128,7 @@ jobs:
           exit-code: '0'
 
       - name: Обязательный gate по исправимым HIGH/CRITICAL уязвимостям
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: fs
@@ -140,7 +140,7 @@ jobs:
           exit-code: '1'
 
       - name: Блокирующая проверка обнаруженных секретов
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: fs
@@ -149,7 +149,7 @@ jobs:
           exit-code: '1'
 
       - name: Блокирующая проверка всех CRITICAL, включая необновляемые
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: fs
@@ -161,7 +161,7 @@ jobs:
 
       - name: Сохранение отчёта Trivy без секретов
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: trivy-filesystem-${{ github.sha }}
           path: trivy-results.sarif
@@ -176,12 +176,12 @@ jobs:
       contents: read
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Установка Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
@@ -191,7 +191,7 @@ jobs:
             attestation-service/pom.xml
 
       - name: Установка Node.js 24
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
 
@@ -222,7 +222,7 @@ jobs:
 
       - name: Сохранение отчётов OSV
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: osv-${{ github.sha }}
           path: ${{ runner.temp }}/safeai-osv-report/
@@ -237,7 +237,7 @@ jobs:
       contents: read
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -248,7 +248,7 @@ jobs:
 
       - name: Сохранение отчёта без секретных значений
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gitleaks-${{ github.sha }}
           path: ${{ runner.temp }}/safeai-gitleaks-report/
