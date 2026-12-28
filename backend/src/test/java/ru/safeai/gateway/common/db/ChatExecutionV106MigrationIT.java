@@ -3098,6 +3098,13 @@ class ChatExecutionV106MigrationIT {
                 resource_version bigint NOT NULL, UNIQUE(organization_id,request_id),
                 UNIQUE(organization_id,chat_id,resource_version))
             """);
+        execute(owner, """
+            CREATE TABLE public.lab_receipt_obligations (
+                permit_id uuid PRIMARY KEY REFERENCES public.lab_replay_slot(permit_id),
+                request_id uuid UNIQUE NOT NULL,
+                obligations text NOT NULL CHECK (obligations='ORIGINAL_RETAINED,BACKUP_UNKNOWN,HOLD_UNKNOWN,PROVIDER_UNKNOWN'),
+                signature bytea CHECK (octet_length(signature)=64))
+            """);
         // Only a disposable projection may be redacted. Keep the actual V86 data untouched.
         execute(owner, """
             CREATE TABLE public.lab_execution_target (
@@ -3166,9 +3173,86 @@ class ChatExecutionV106MigrationIT {
               AND l.chat_id=t.chat_id AND l.resource_version=t.resource_version
             WHERE t.content='[СОДЕРЖИМОЕ УДАЛЕНО]'
             """));
+        checkCommittedLabReceipt(url);
     }
 
+    // Sign only the committed LAB projection. No user text or production credential in the payload.
+    private static String labReceiptPayload(Connection c) throws SQLException {
+        try (var statement = c.prepareStatement("""
+            SELECT l.permit_id,l.organization_id,l.request_id,l.chat_id,l.resource_version,
+                   p.manifest_digest,p.evidence_digest,r.obligations
+            FROM public.lab_receipt_obligations r
+            JOIN public.lab_replay_slot l ON l.permit_id=r.permit_id
+            JOIN public.lab_execution_target t ON t.applied_permit=l.permit_id
+              AND t.chat_id=l.chat_id AND t.organization_id=l.organization_id
+              AND t.resource_version=l.resource_version
+            JOIN public.erasure_execution_permits_v106 p ON p.permit_id=l.permit_id
+              AND p.request_id=l.request_id AND p.organization_id=l.organization_id
+              AND p.chat_id=l.chat_id AND p.resource_version=l.resource_version AND p.owner_id=t.owner_id
+            WHERE l.organization_id=? AND l.request_id=? AND l.chat_id=?
+              AND t.content='[СОДЕРЖИМОЕ УДАЛЕНО]'
+            """)) {
+            statement.setObject(1, ORG);
+            statement.setObject(2, REQUEST);
+            statement.setObject(3, CHAT);
+            try (var rows = statement.executeQuery()) {
+                assertTrue(rows.next());
+                var result = new StringBuilder("SAFEAI/LAB/RECEIPT/V1|PROJECTION_ONLY|ONE_ROW");
+                for (int i = 1; i <= 8; i++) result.append('|').append(rows.getString(i));
+                assertFalse(rows.next());
+                return result.toString();
+            }
+        }
+    }
+
+    private static boolean verifyLabReceipt(java.security.PublicKey key, String payload, byte[] signature)
+        throws java.security.GeneralSecurityException {
+        var verifier = java.security.Signature.getInstance("Ed25519");
+        verifier.initVerify(key);
+        verifier.update(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return verifier.verify(signature);
+    }
+
+    private static void checkCommittedLabReceipt(String url) throws Exception {
+        var generator = java.security.KeyPairGenerator.getInstance("Ed25519");
+        var key = generator.generateKeyPair();
+        try (var signerConnection = connect(url, MIGRATOR)) {
+            var signer = java.security.Signature.getInstance("Ed25519");
+            signer.initSign(key.getPrivate());
+            signer.update(labReceiptPayload(signerConnection).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            try (var save = signerConnection.prepareStatement("""
+                UPDATE public.lab_receipt_obligations SET signature=?
+                WHERE request_id=? AND signature IS NULL
+                """)) {
+                save.setBytes(1, signer.sign());
+                save.setObject(2, REQUEST);
+                assertEquals(1, save.executeUpdate());
+                assertEquals(0, save.executeUpdate());
+            }
+        }
+        try (var reader = connect(url, MIGRATOR)) {
+            String payload = labReceiptPayload(reader);
+            assertTrue(payload.endsWith("|ORIGINAL_RETAINED,BACKUP_UNKNOWN,HOLD_UNKNOWN,PROVIDER_UNKNOWN"));
+            try (var query = reader.prepareStatement("""
+                SELECT signature FROM public.lab_receipt_obligations WHERE request_id=?
+                """)) {
+                query.setObject(1, REQUEST);
+                try (var rows = query.executeQuery()) {
+                    assertTrue(rows.next());
+                    byte[] signature = rows.getBytes(1);
+                    assertFalse(rows.next());
+                    assertTrue(verifyLabReceipt(key.getPublic(), payload, signature));
+                    assertFalse(verifyLabReceipt(generator.generateKeyPair().getPublic(), payload, signature));
+                    assertFalse(verifyLabReceipt(key.getPublic(), payload.replace("BACKUP_UNKNOWN", "CLEARED"), signature));
+                    assertFalse(verifyLabReceipt(key.getPublic(), payload.replace(CHAT.toString(), ORG.toString()), signature));
+                }
+            }
+        }
+    }
+
+
     private static void assertUnchangedLabTarget(Connection owner) throws SQLException {
+        assertEquals(0L, number(owner, "SELECT count(*) FROM public.lab_receipt_obligations"));
         assertEquals(0L, number(owner, "SELECT count(*) FROM public.lab_replay_slot"));
         assertEquals(1L, number(owner, """
             SELECT count(*) FROM public.lab_execution_target
@@ -3216,6 +3300,16 @@ class ChatExecutionV106MigrationIT {
                 statement.setObject(3, REQUEST);
                 statement.setObject(4, CHAT);
                 boolean inserted = statement.executeUpdate() == 1 && applyLabTarget(c, id);
+                if (inserted) {
+                    try (var pending = c.prepareStatement("""
+                        INSERT INTO public.lab_receipt_obligations(permit_id,request_id,obligations)
+                        VALUES (?,?,'ORIGINAL_RETAINED,BACKUP_UNKNOWN,HOLD_UNKNOWN,PROVIDER_UNKNOWN')
+                        """)) {
+                        pending.setObject(1, id);
+                        pending.setObject(2, REQUEST);
+                        if (pending.executeUpdate() != 1) throw new SQLException("Missing LAB receipt obligation");
+                    }
+                }
                 if (commit && inserted) c.commit();
                 else c.rollback();
                 return inserted;
