@@ -36,6 +36,12 @@ public final class LabCanonicalAdmission {
     LabCanonicalAdmission(LabSourceEvidenceV3.Prepared prepared, LabCryptographicEvidenceV3.Bundle bundle,
                           LabTrustedSemanticEvidence semantic, LabExternalTrustWitness witness,
                           long sequence, Clock clock) {
+        this(prepared, bundle, semantic, witness, sequence, clock, Instant.MAX);
+    }
+
+    LabCanonicalAdmission(LabSourceEvidenceV3.Prepared prepared, LabCryptographicEvidenceV3.Bundle bundle,
+                          LabTrustedSemanticEvidence semantic, LabExternalTrustWitness witness,
+                          long sequence, Clock clock, Instant ceiling) {
         this.prepared = Objects.requireNonNull(prepared);
         this.bundle = Objects.requireNonNull(bundle);
         this.semantic = Objects.requireNonNull(semantic);
@@ -55,7 +61,7 @@ public final class LabCanonicalAdmission {
         for (var proof : bundle.proofs()) {
             if (proof.statement().expiresAt().isBefore(end)) end = proof.statement().expiresAt();
         }
-        this.deadline = end;
+        this.deadline = ceiling.isBefore(end) ? ceiling : end;
     }
 
     public Envelope envelope() { return envelope; }

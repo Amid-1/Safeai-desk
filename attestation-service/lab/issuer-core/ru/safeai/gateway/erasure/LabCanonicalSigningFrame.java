@@ -40,10 +40,15 @@ public final class LabCanonicalSigningFrame {
             var binding = new Binding(request,org,owner,chat,reviewer,approver,
                 in.readLong(),in.readLong(),in.readLong(),in.readLong(),in.readLong(),in.readLong(),
                 in.readLong(),in.readLong(),in.readLong(),in.readLong(),in.readUTF(),in.readUTF(),identity,manifest,decision);
-            var parsed = new ChatExecutionPermitIssuer.SigningRequest(new Envelope(permit,binding,from,until),
-                "lab-issuer-core",nonce,issued,expires,profile);
+            // Match SigningRequest invariants without loading the issuer, Spring or JDBC in the worker.
+            var envelope = new Envelope(permit, binding, from, until);
+            var purpose = ChatExecutionPermitVerifier.Purpose.PERMIT;
+            new ChatExecutionPermitVerifier.Proof(purpose, "lab-issuer-core", nonce, issued, expires, "00".repeat(64));
+            if (issued.isBefore(from)) return false;
+            byte[] canonical = ChatExecutionPermitVerifier.signingBytes(envelope, purpose, "lab-issuer-core",
+                nonce, issued, expires, profile);
             // Reject trailing bytes and noncanonical modified UTF-8/time encoding.
-            return in.read() == -1 && Arrays.equals(bytes,parsed.bytes());
+            return in.read() == -1 && Arrays.equals(bytes, canonical);
         } catch (IOException | RuntimeException failure) { return false; }
     }
 

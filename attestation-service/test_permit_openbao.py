@@ -360,6 +360,11 @@ def compile_issuer(classes, build):
                     str(root / 'ru/safeai/gateway/erasure/LabCanonicalBridgeTest.java'),
                     str(root / 'ru/safeai/gateway/erasure/LabCanonicalIdentitySource.java'),
                     str(root / 'ru/safeai/gateway/erasure/LabCanonicalIdentitySourceTest.java'),
+                    str(root / 'ru/safeai/attestation/LabCanonicalBrowserEvidence.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabCanonicalAttempt.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabCanonicalAttemptTest.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabCanonicalProcessTest.java'),
+                    str(root / 'ru/safeai/gateway/erasure/LabCanonicalProcessTransit.java'),
                     str(root / 'ru/safeai/gateway/erasure/LabCanonicalIdentityJdbcProbe.java')],
                    check=True, timeout=120, env=java_env())
     return cp
@@ -1247,6 +1252,16 @@ def live(classes, core_classpath):
         issuer_java(core_classpath, ['live', str(port), pins[CORE_KEY]], CORE_JAVA_MARKER, core_token)
         request(port, '/v1/transit/sign/' + CORE_KEY, core_token,
                 {'input': base64.b64encode(b'SAFEAI_LAB_CORE_REPLAY_DENIAL').decode('ascii'), 'key_version': '1'}, expected=403)
+        process_token = scoped_token(port, root, 1, CORE_POLICY)
+        process_marker = "CANONICAL TRANSIT LIVE PASS: V2; separate JVM; OpenBao; synthetic frame; no released PERMIT"
+        result = subprocess.run(['java', '-cp', core_classpath, 'ru.safeai.gateway.erasure.LabCanonicalProcessTest',
+                                 str(port), pins[CORE_KEY]], input=process_token, text=True, capture_output=True,
+                                env=java_env(), timeout=25)
+        require(result.returncode == 0 and result.stdout.splitlines() == [process_marker] and not result.stderr,
+                'Canonical V2 Transit process failed')
+        request(port, '/v1/transit/sign/' + CORE_KEY, process_token,
+                {'input': base64.b64encode(b'SAFEAI_LAB_CORE_REPLAY_DENIAL').decode('ascii'), 'key_version': '1'}, expected=403)
+        print(process_marker)
         durable_live(core_classpath, port, root, pins[CORE_KEY])
     finally:
         # Random unique names; no production volume or existing lab network is touched.
@@ -1303,6 +1318,10 @@ def main():
              'CANONICAL MFA ADMISSION PASS: 22 checks; signed RSA/Ed25519, simulated realm and event rows; no PERMIT'),
             ('ru.safeai.gateway.erasure.LabCanonicalIdentitySourceTest',
              'CANONICAL IDENTITY SOURCE PASS: 14 checks; signed V2 source, simulated event rows and signer; no PERMIT'),
+            ('ru.safeai.gateway.erasure.LabCanonicalAttemptTest',
+             'CANONICAL ATTEMPT PASS: 9 scenarios including 8 concurrent callers; simulated MFA, KMS and journal; no released PERMIT'),
+            ('ru.safeai.gateway.erasure.LabCanonicalProcessTest',
+             'CANONICAL PROCESS PASS: V2; separate JVM; simulated Transit; no released PERMIT'),
         ):
             timeout = 120 if suite in (
                 'ru.safeai.attestation.LabCanonicalWitnessPublisherTest',

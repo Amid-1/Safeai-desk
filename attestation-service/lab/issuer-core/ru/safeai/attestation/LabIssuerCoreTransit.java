@@ -63,6 +63,19 @@ public final class LabIssuerCoreTransit {
         }
     }
 
+    /** Never forward KMS response metadata or unchecked strings over the worker pipe. */
+    public static byte[] signatureOnly(byte[] response) throws Exception {
+        var object = StrictJson.object(response);
+        if (!(object.get("data") instanceof Map<?, ?> data)
+            || !(data.get("signature") instanceof String value)
+            || !value.matches("vault:v1:[A-Za-z0-9+/]{86}=="))
+            throw new IOException("Malformed Transit response");
+        var raw = Base64.getDecoder().decode(value.substring("vault:v1:".length()));
+        if (raw.length != 64 || !value.equals("vault:v1:" + Base64.getEncoder().encodeToString(raw)))
+            throw new IOException("Noncanonical Transit signature");
+        return ("{\"data\":{\"signature\":\"" + value + "\"}}").getBytes(StandardCharsets.US_ASCII);
+    }
+
     public static Transport loopback(int port, String token) {
         if (port < 1 || port > 65535 || token == null || !token.matches("[A-Za-z0-9._-]{8,1024}")) {
             throw new IllegalArgumentException("Invalid disposable lab configuration");
