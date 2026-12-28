@@ -167,6 +167,35 @@ class InfraPolicyTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             policy.assert_policy(self.repo)
 
+    def test_promtool_missing_scratch_in_any_test_fails(self):
+        path = self.repo / '.github/workflows/performance-ci.yml'
+        original = path.read_text(encoding='utf-8')
+        matches = list(re.finditer(r'(?m)^ +--tmpfs /tmp:[^\n]+\n', original))
+        self.assertEqual(len(matches), 3)
+        for match in matches:
+            with self.subTest(offset=match.start()):
+                path.write_text(original[:match.start()] + original[match.end():],
+                                encoding='utf-8')
+                with self.assertRaisesRegex(AssertionError, 'Promtool'):
+                    policy.assert_policy(self.repo)
+
+    def test_promtool_weakened_isolation_or_skipped_suite_fails(self):
+        path = self.repo / '.github/workflows/performance-ci.yml'
+        original = path.read_text(encoding='utf-8')
+        for old, new in (
+            ('--network none', '--network bridge'),
+            ('--read-only', ''),
+            ('/config:ro', '/config:rw'),
+            ('nosuid,nodev,noexec', 'nosuid,nodev,exec'),
+            ('test rules tests/model-ai.test.yml', 'check rules rules/safeai-model-ai.yml'),
+            ('test rules tests/ratelimit.test.yml', 'test rules tests/ratelimit.test.yml || true'),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, new, 1), encoding='utf-8')
+                with self.assertRaisesRegex(AssertionError, 'Promtool'):
+                    policy.assert_policy(self.repo)
+
     def test_missing_restore_approval_fails(self):
         self.alter('.github/workflows/production-deploy.yml',
                    '"$APPROVED_IMAGE" == "$POSTGRES_IMAGE"',

@@ -6,6 +6,7 @@ Pure read-only checks. No Docker, registry, database, secrets or deploy access.
 """
 from pathlib import Path
 import re
+import shlex
 import sys
 
 UBUNTU = 'ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852'
@@ -40,6 +41,30 @@ def check_trivy(name: str, text: str, min_critical: int, min_high: int):
     blocking_high = [b for b in high if "exit-code: '1'" in b]
     must(len(blocking_high) >= min_high,
          name + ': уменьшено число блокирующих HIGH/CRITICAL gates')
+
+
+def check_promtool_isolation(workflow: str) -> None:
+    """Check all six approved commands, including writable scratch for rule tests."""
+    commands = re.findall(r"(?m)^ {10}(docker run [^\n]+)$",
+                          workflow.replace("\\\n", " "))
+    common = [
+        "docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+    ]
+    scratch = ["--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777"]
+    config = [
+        "--entrypoint", "/bin/promtool", "-v", "$PWD/infra/prometheus:/config:ro",
+        "-w", "/config", "prom/prometheus:v3.5.0",
+    ]
+    expected = []
+    for stem in ("usage", "model-ai", "ratelimit"):
+        expected.append(common + config + ["check", "rules", f"rules/safeai-{stem}.yml"])
+        expected.append(common + scratch + config + ["test", "rules", f"tests/{stem}.test.yml"])
+    try:
+        actual = [shlex.split(command) for command in commands]
+    except ValueError as error:
+        raise AssertionError("Promtool: invalid command quoting") from error
+    must(actual == expected, "Promtool: missing or changed isolation, scratch or rule checks")
 
 
 def assert_policy(repo: Path) -> None:
@@ -89,6 +114,7 @@ def assert_policy(repo: Path) -> None:
                   'run: python3 .github/scripts/check-performance-reports.py backend/target/surefire-reports',
                   'check rules rules/safeai-usage.yml', 'test rules tests/usage.test.yml'):
         must(field in performance, 'Performance CI: отсутствует ' + field)
+    check_promtool_isolation(performance)
     must('continue-on-error:' not in performance, 'Performance CI: ошибки не блокируют релиз')
     release_gate = re.search(r'(?ms)^ {2}performance:\n(.*?)(?=^ {2}\w[\w-]*:|\Z)', prod)
     if release_gate is None:

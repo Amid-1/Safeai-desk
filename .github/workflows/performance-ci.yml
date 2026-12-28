@@ -47,26 +47,37 @@ jobs:
 
       - name: Проверка правил оповещения Usage
         run: |
-          docker run --rm --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 check rules rules/safeai-usage.yml
-          docker run --rm --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 test rules tests/usage.test.yml
 
       - name: Проверка правил оповещения Models и AI
         run: |
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
             --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 check rules rules/safeai-model-ai.yml
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
             --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 test rules tests/model-ai.test.yml
 
       - name: Проверка правил оповещения RateLimit
         run: |
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
             --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 check rules rules/safeai-ratelimit.yml
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
             --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 test rules tests/ratelimit.test.yml
 
