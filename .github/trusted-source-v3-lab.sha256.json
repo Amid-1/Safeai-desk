@@ -8,7 +8,7 @@
     ".github/scripts/check-trusted-source-final.py": "f68864e5f95624307311d0cf5fa938c4dcd48d7b75c2d0ec726e41026ac3aca3",
     ".github/scripts/check-v110-authority-reports.py": "df996b5ebdf0d882441c79fd9fa56e8965256a96b86f20e15eb0e78df47c2e33",
     ".github/scripts/check-v111-inventory-reports.py": "f5e4e78edff34ee4f59473a93f865919f4f961a3dfe61489d755417247ddcca9",
-    ".github/scripts/test_attestation_ci.py": "903bbf04add01d1b208ec7c8a37977acc82ca6be884afabd2f95cd58ffcdbd07",
+    ".github/scripts/test_attestation_ci.py": "e94061734c087354033eb03a64d551390859896710f5d60731c49224bb3e3f81",
     ".github/workflows/attestation-security-ci.yml": "f31895fc29741df1b1db7081c304e738a8443380a1159b5e9dc452f3adc559f2",
     ".github/workflows/backend-ci.yml": "35c465260100cf1f2f42a55fb80869b881124d983bb842135f1e6cf0fd62b0c1",
     "attestation-service/Dockerfile": "fb65ca721d4673952f7f8b38b60c9785a338341778352cfbe262d87ca5c75baa",

@@ -1542,16 +1542,16 @@ class V111InventoryReportTests(unittest.TestCase):
                 self.other.set(field, previous)
 
 
-class CodeqlWrapperStartupTests(unittest.TestCase):
+class SecurityMavenWrapperStartupTests(unittest.TestCase):
     """Run the actual workflow startup commands against a deterministic local stub.
-    No network, real Maven download, or CodeQL success is implied by this test."""
+    No network, real Maven download, or scanner success is implied by this test."""
     # unittest fixture lifecycle; not a constructor or a user-defined name.
     # noinspection PyPep8Naming,PyAttributeOutsideInit
     def setUp(self) -> None:
         self.workflow = (Path(__file__).resolve().parents[1] / 'workflows' / 'security-ci.yml').read_text()
         self.blocks = []
-        for module, init in (('Backend', 'Инициализация CodeQL'),
-                             ('Attestation', 'Инициализация CodeQL Attestation')):
+        for module, init in (('Backend', 'Предварительное разрешение Maven-зависимостей'),
+                             ('Attestation', 'Разрешение зависимостей Attestation и Maven-плагинов')):
             pattern = (r'(?m)^      - name: Инициализация Maven Wrapper для ' + module
                        + r'\n(?:(?!^      - name:)[\s\S])*?^        run: \|\n((?:^          .*\n)+)')
             match = re.search(pattern, self.workflow)

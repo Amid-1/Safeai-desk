@@ -49,6 +49,15 @@ class ReleaseGateTests(unittest.TestCase):
                 next(r for r in runs if r["name"] == name)["conclusion"] = "skipped"
                 self.assertNotEqual(self.invoke(runs).returncode, 0)
 
+    def test_independent_security_checks_are_required_and_no_legacy_bypass(self):
+        required = ("SAST / backend-java", "SAST / attestation-java", "SAST / frontend-and-workflows",
+                    "Dependencies / all advisories (OSV)", "Secrets / Gitleaks",
+                    "CodeQL / java-kotlin", "CodeQL / attestation-java", "CodeQL / javascript-typescript")
+        for name in required:
+            with self.subTest(name=name):
+                self.assertIn(name, self.module.REQUIRED)
+                self.assertNotEqual(self.invoke([r for r in self.valid() if r["name"] != name]).returncode, 0)
+
     def test_missing_check_blocks_release(self):
         self.assertNotEqual(self.invoke(self.valid()[:-1]).returncode, 0)
 

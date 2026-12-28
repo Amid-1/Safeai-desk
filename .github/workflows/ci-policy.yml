@@ -67,6 +67,9 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p 'test_attestation_ci.py' -v
           python3 -m unittest discover -s .github/scripts -p 'test_validation_gates.py' -v
 
+      - name: Регрессии независимого security pipeline
+        run: python3 -m unittest discover -s .github/scripts -p 'test_independent_security.py' -v
+
       - name: Проверка инфраструктурного security policy
         run: python3 .github/scripts/check-infra-security-policy.py
 
