@@ -187,6 +187,90 @@ class ReportTests(unittest.TestCase):
                 security.load_json(raw)
 
 
+class SnapshotTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
+        self.git('init', '-q')
+
+    def git(self, *args: str) -> bytes:
+        return subprocess.check_output(['git', *args], cwd=self.repo, stderr=subprocess.PIPE)
+
+    def commit(self) -> None:
+        self.git('add', '--all')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Snapshot fixture')
+
+    def snapshot(self, destination: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, '-B', str(SCRIPTS / 'create-security-snapshot.py'), str(destination)],
+            cwd=self.repo, capture_output=True, text=True, timeout=30,
+        )
+
+    def test_exact_blobs_ignore_archive_and_checkout_transforms(self) -> None:
+        (self.repo / '.gitattributes').write_bytes(
+            b'*.cmd text eol=crlf\nexcluded.txt export-ignore\nversion.txt export-subst\n',
+        )
+        (self.repo / 'launch.cmd').write_bytes(b'@echo off\r\nexit /b 0\r\n')
+        (self.repo / 'excluded.txt').write_bytes(b'fixture included despite export-ignore\n')
+        (self.repo / 'version.txt').write_bytes(b'$Format:%H$\n')
+        (self.repo / 'empty.bin').write_bytes(b'')
+        (self.repo / 'binary.dat').write_bytes(b'\x00\xff\r\n')
+        (self.repo / 'space name.txt').write_bytes(b'first\n')
+        self.commit()
+        tracked = self.git('ls-files', '-z').decode('utf-8').split('\0')
+        expected = {name: self.git('show', 'HEAD:' + name) for name in tracked if name}
+        self.assertIn(b'\n', expected['launch.cmd'])
+        self.assertNotIn(b'\r\n', expected['launch.cmd'])
+        (self.repo / 'launch.cmd').write_bytes(b'changed working tree')
+        (self.repo / 'untracked.txt').write_bytes(b'not in commit')
+        destination = self.root / 'scan'
+        result = self.snapshot(destination)
+        self.assertEqual(0, result.returncode, result.stderr)
+        actual = {p.relative_to(destination).as_posix(): p.read_bytes()
+                  for p in destination.rglob('*') if p.is_file()}
+        self.assertEqual(expected, actual)
+        self.assertFalse((destination / '.git').exists())
+
+    def test_existing_destination_rejected_without_overwrite(self) -> None:
+        (self.repo / 'file.txt').write_bytes(b'tracked')
+        self.commit()
+        destination = self.root / 'scan'
+        destination.mkdir()
+        prior = destination / 'file.txt'
+        prior.write_bytes(b'preserve me')
+        result = self.snapshot(destination)
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(b'preserve me', prior.read_bytes())
+
+    def test_symlink_rejected(self) -> None:
+        (self.repo / 'file.txt').write_bytes(b'tracked')
+        try:
+            (self.repo / 'link.txt').symlink_to('file.txt')
+        except OSError:
+            self.skipTest('symlinks unavailable')
+        self.commit()
+        destination = self.root / 'scan'
+        result = self.snapshot(destination)
+        self.assertEqual(1, result.returncode)
+        self.assertFalse(destination.exists())
+
+    def test_submodule_entry_rejected(self) -> None:
+        (self.repo / 'file.txt').write_bytes(b'tracked')
+        self.commit()
+        commit = self.git('rev-parse', 'HEAD').decode('ascii').strip()
+        self.git('update-index', '--add', '--cacheinfo', '160000,' + commit + ',module')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Gitlink fixture')
+        destination = self.root / 'scan'
+        result = self.snapshot(destination)
+        self.assertEqual(1, result.returncode)
+        self.assertFalse(destination.exists())
+
+
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = WORKFLOW.read_text(encoding='utf-8')

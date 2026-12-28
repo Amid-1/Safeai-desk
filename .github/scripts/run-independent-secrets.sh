@@ -7,30 +7,9 @@ image='ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9
 printf '%s\n' "$image" > "$reports/image.txt"
 docker pull "$image"
 # Use stock detection config, not an ignore file from the untrusted target branch.
-# /scan contains a Git archive of the checked-out SHA, without .git, credentials or ignored files.
-mkdir -p "$work/source" "$work/raw"
-git archive --format=tar HEAD | tar -xf - -C "$work/source"
-# A Git archive may omit export-ignore entries or apply export-subst.
-# Require the snapshot to contain every regular tracked blob, byte for byte.
-python3 - "$work/source" <<'PY_CHECK'
-import hashlib
-from pathlib import Path
-import subprocess
-import sys
-root = Path(sys.argv[1])
-algorithm = subprocess.check_output(['git', 'rev-parse', '--show-object-format'], text=True).strip()
-entries = subprocess.check_output(['git', 'ls-tree', '-r', '-z', 'HEAD']).split(b'\0')
-for entry in filter(None, entries):
-    metadata, name = entry.split(b'\t', 1)
-    mode, kind, oid = metadata.split()
-    path = root / name.decode('utf-8')
-    if mode not in (b'100644', b'100755') or kind != b'blob' or path.is_symlink() or not path.is_file():
-        raise SystemExit('FAIL: incomplete or non-regular Gitleaks snapshot')
-    data = path.read_bytes()
-    blob = b'blob ' + str(len(data)).encode() + b'\0' + data
-    if hashlib.new(algorithm, blob).hexdigest().encode() != oid:
-        raise SystemExit('FAIL: Gitleaks snapshot differs from tracked blob')
-PY_CHECK
+# Materialize raw committed blobs: archive/checkout may apply CRLF and export attributes.
+mkdir "$work/raw"
+python3 .github/scripts/create-security-snapshot.py "$work/source"
 # Prevent repository-side suppression files. Fail rather than silently skip them.
 for name in .gitleaks.toml .gitleaksignore; do
   if [[ -e "$work/source/$name" || -L "$work/source/$name" ]]; then
