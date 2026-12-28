@@ -3,7 +3,9 @@ import importlib.util
 import hashlib
 import re
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -376,6 +378,191 @@ class SnapshotTests(unittest.TestCase):
         result = self.snapshot(destination)
         self.assertEqual(1, result.returncode)
         self.assertFalse(destination.exists())
+
+
+@unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'POSIX Bash required')
+class GitleaksLauncherTests(unittest.TestCase):
+    IMAGES = {
+        'linux/amd64': 'ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb',
+        'linux/arm64': 'ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:6b2d52241f9d176fc59e6e3b026ea52c98f390070587d9475d6ee2bc64941815',
+    }
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        self.git('init', '-q')
+        (self.repo / 'example.txt').write_text('fixture only\n', encoding='utf-8')
+        ledger = self.repo / '.github/security/reviewed-findings.json'
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text(json.dumps({'schema': 1, 'entries': []}), encoding='utf-8')
+        self.git('add', '--all')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Fixture')
+        scripts = self.repo / '.github/scripts'
+        scripts.mkdir()
+        for name in ('create-security-snapshot.py', 'independent-security.py'):
+            shutil.copyfile(SCRIPTS / name, scripts / name)
+        docker = self.bin / 'docker'
+        docker.write_text('''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+args = sys.argv[1:]
+with Path(os.environ['FAKE_DOCKER_TRACE']).open('a', encoding='utf-8') as trace:
+    trace.write(json.dumps(args) + '\\n')
+if args[0] == 'version':
+    print(os.environ['FAKE_DOCKER_PLATFORM'])
+    sys.exit(int(os.environ['FAKE_DOCKER_VERSION_EXIT']))
+if args[0] == 'pull':
+    sys.exit(int(os.environ['FAKE_DOCKER_PULL_EXIT']))
+if args[0] == 'run':
+    payload = os.environ.get('FAKE_DOCKER_REPORT')
+    if payload is not None:
+        mount = next(arg for arg in args if arg.endswith(':/out:rw'))
+        (Path(mount[:-len(':/out:rw')]) / 'findings.json').write_text(payload, encoding='utf-8')
+    print('PRIVATE_EXAMPLE', file=sys.stderr)
+    sys.exit(int(os.environ['FAKE_DOCKER_RUN_EXIT']))
+sys.exit(99)
+''', encoding='utf-8')
+        docker.chmod(0o755)
+
+    def git(self, *args: str) -> bytes:
+        return subprocess.check_output(['git', *args], cwd=self.repo, stderr=subprocess.PIPE)
+
+    def launch(self, platform: str, *, scanner_exit: int = 0, raw: str | None = '[]',
+               version_exit: int = 0, pull_exit: int = 0) -> tuple[
+                   subprocess.CompletedProcess[str], Path, Path, list[list[str]]]:
+        case = Path(tempfile.mkdtemp(dir=self.root))
+        trace = case / 'docker.jsonl'
+        work, reports = case / 'work', case / 'report'
+        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
+                   DOCKER_DEFAULT_PLATFORM='linux/386', FAKE_DOCKER_PLATFORM=platform,
+                   FAKE_DOCKER_TRACE=str(trace), FAKE_DOCKER_RUN_EXIT=str(scanner_exit),
+                   FAKE_DOCKER_VERSION_EXIT=str(version_exit), FAKE_DOCKER_PULL_EXIT=str(pull_exit))
+        env.pop('FAKE_DOCKER_REPORT', None)
+        if raw is not None:
+            env['FAKE_DOCKER_REPORT'] = raw
+        result = subprocess.run(
+            ['bash', str(SCRIPTS / 'run-independent-secrets.sh'), str(work), str(reports)],
+            env=env, cwd=self.repo, capture_output=True, text=True, timeout=30,
+        )
+        calls = [json.loads(line) for line in trace.read_text(encoding='utf-8').splitlines()]
+        self.assertNotIn('PRIVATE_EXAMPLE', result.stdout + result.stderr)
+        return result, work, reports, calls
+
+    def test_native_platform_is_pinned_for_pull_and_run(self) -> None:
+        for platform, image in self.IMAGES.items():
+            with self.subTest(platform=platform):
+                result, work, reports, calls = self.launch(platform)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(['version', '--format', '{{.Server.Os}}/{{.Server.Arch}}'], calls[0])
+                self.assertEqual(['pull', '--platform', platform, image], calls[1])
+                self.assertEqual([
+                    'run', '--platform', platform, '--rm', '--network', 'none', '--read-only',
+                    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+                    '--tmpfs', '/tmp:rw,nosuid,nodev,size=128m,mode=1777',
+                    '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp',
+                    '-v', str(work / 'source') + ':/src:ro',
+                    '-v', str(work / 'raw') + ':/out:rw', '-w', '/src',
+                    image, 'dir', '/src', '--redact=100', '--ignore-gitleaks-allow',
+                    '--exit-code', '42', '--report-format', 'json', '--report-path', '/out/findings.json',
+                ], calls[2])
+                self.assertEqual(3, len(calls))
+                self.assertEqual(platform, (reports / 'platform.txt').read_text().strip())
+                self.assertEqual(image, (reports / 'image.txt').read_text().strip())
+                self.assertEqual('0', (reports / 'scanner-exit.txt').read_text().strip())
+                self.assertEqual('PASS', json.loads((reports / 'findings.json').read_text())['status'])
+                self.assertEqual({'platform.txt', 'image.txt', 'scanner-exit.txt', 'findings.json'},
+                                 {p.name for p in reports.iterdir()})
+
+    def test_unsupported_or_malformed_platform_stops_before_pull(self) -> None:
+        for platform in ('', 'linux/386', 'windows/amd64', 'linux/arm64/v8', 'linux/amd64\nlinux/arm64'):
+            with self.subTest(platform=platform):
+                result, work, reports, calls = self.launch(platform)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn('unsupported Docker Engine platform', result.stderr)
+                self.assertEqual(['version'], [call[0] for call in calls])
+                self.assertFalse((work / 'source').exists())
+                self.assertFalse((reports / 'findings.json').exists())
+
+    def test_engine_query_failure_stops_before_pull(self) -> None:
+        result, work, reports, calls = self.launch('linux/arm64', version_exit=1)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('cannot determine Docker Engine platform', result.stderr)
+        self.assertEqual(['version'], [call[0] for call in calls])
+        self.assertFalse((work / 'source').exists())
+        self.assertFalse((reports / 'findings.json').exists())
+
+    def test_pull_failure_never_runs_scanner(self) -> None:
+        result, work, reports, calls = self.launch('linux/amd64', pull_exit=1)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(['version', 'pull'], [call[0] for call in calls])
+        self.assertFalse((work / 'source').exists())
+        self.assertFalse((reports / 'scanner-exit.txt').exists())
+        self.assertFalse((reports / 'findings.json').exists())
+
+    def test_runtime_failure_without_report_is_blocking_and_retains_exit(self) -> None:
+        result, work, reports, calls = self.launch('linux/arm64', scanner_exit=2, raw=None)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual('2', (reports / 'scanner-exit.txt').read_text().strip())
+        self.assertIn('Gitleaks scanner exit: 2', result.stdout)
+        self.assertIn('missing, incomplete or malformed scanner evidence', result.stderr)
+        self.assertFalse((reports / 'findings.json').exists())
+        self.assertIn('PRIVATE_EXAMPLE', (work / 'raw/scan.log').read_text())
+        self.assertFalse((reports / 'scan.log').exists())
+        self.assertEqual(['version', 'pull', 'run'], [call[0] for call in calls])
+
+    def test_runtime_failure_with_empty_report_is_not_success(self) -> None:
+        result, _, reports, _ = self.launch('linux/amd64', scanner_exit=2)
+        self.assertNotEqual(0, result.returncode)
+        report = json.loads((reports / 'findings.json').read_text())
+        self.assertEqual('FAIL', report['status'])
+        self.assertEqual(2, report['scanner_exit'])
+
+    def test_missing_or_malformed_report_with_zero_exit_is_blocking(self) -> None:
+        for raw in (None, '{broken'):
+            with self.subTest(raw=raw):
+                result, _, reports, _ = self.launch('linux/arm64', raw=raw)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual('0', (reports / 'scanner-exit.txt').read_text().strip())
+                self.assertFalse((reports / 'findings.json').exists())
+
+    def test_exit_42_with_exact_reviewed_finding_is_accepted(self) -> None:
+        fixture = self.repo / 'example.txt'
+        ledger = self.repo / '.github/security/reviewed-findings.json'
+        ledger.write_text(json.dumps({'schema': 1, 'entries': [{
+            'scanner': 'gitleaks', 'rule': 'example.rule', 'path': 'example.txt', 'line': 1,
+            'content_sha256': hashlib.sha256(fixture.read_bytes()).hexdigest(),
+            'reason': 'synthetic_idempotency_fixture',
+        }]}), encoding='utf-8')
+        self.git('add', '--', '.github/security/reviewed-findings.json')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Reviewed fixture')
+        raw = json.dumps([{'RuleID': 'example.rule', 'File': '/src/example.txt', 'StartLine': 1}])
+        result, _, reports, _ = self.launch('linux/arm64', scanner_exit=42, raw=raw)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        report = json.loads((reports / 'findings.json').read_text())
+        self.assertEqual('PASS', report['status'])
+        self.assertEqual(42, report['scanner_exit'])
+        self.assertEqual(1, len(report['reviewed_findings']))
+        self.assertEqual([], report['blocking_findings'])
+
+    def test_exit_42_with_unknown_finding_is_blocking(self) -> None:
+        raw = json.dumps([{'RuleID': 'example.rule', 'File': '/src/example.txt',
+                           'StartLine': 1, 'Secret': 'PRIVATE_EXAMPLE'}])
+        result, _, reports, _ = self.launch('linux/arm64', scanner_exit=42, raw=raw)
+        self.assertNotEqual(0, result.returncode)
+        report = json.loads((reports / 'findings.json').read_text())
+        self.assertEqual('FAIL', report['status'])
+        self.assertEqual(42, report['scanner_exit'])
+        self.assertEqual(1, len(report['blocking_findings']))
+        self.assertNotIn('PRIVATE_EXAMPLE', json.dumps(report))
 
 
 class WorkflowTests(unittest.TestCase):
