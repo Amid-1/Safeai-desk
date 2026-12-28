@@ -120,6 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
+      actions: read
       contents: read
       security-events: write
 
@@ -173,12 +174,6 @@ jobs:
           output: trivy-results.sarif
           exit-code: '0'
 
-      - name: Загрузка отчёта Trivy в GitHub Code Scanning
-        uses: github/codeql-action/upload-sarif@v4
-        if: ${{ always() && hashFiles('trivy-results.sarif') != '' }}
-        with:
-          sarif_file: trivy-results.sarif
-
       - name: Обязательный gate по исправимым HIGH/CRITICAL уязвимостям
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -210,6 +205,12 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: false
           exit-code: '1'
+
+      - name: Загрузка отчёта Trivy в GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v4
+        if: ${{ always() && hashFiles('trivy-results.sarif') != '' }}
+        with:
+          sarif_file: trivy-results.sarif
 
   dependency-review:
     name: Проверка новых зависимостей в PR

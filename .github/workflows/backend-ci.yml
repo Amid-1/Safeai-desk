@@ -31,6 +31,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Установка Java 21
         uses: actions/setup-java@v6
@@ -81,9 +82,23 @@ jobs:
 
       - name: Проверка неизменности истории Flyway
         working-directory: .
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        shell: bash
         run: |
-          git fetch --no-tags origin main:refs/remotes/origin/main
-          python3 .github/scripts/check-flyway-migrations.py --base origin/main
+          set -Eeuo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$PR_BASE" ;;
+            push) base="$PUSH_BASE" ;;
+            *) echo "Unsupported event for Flyway history" >&2; exit 1 ;;
+          esac
+          if [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Missing or invalid Flyway base commit" >&2
+            exit 1
+          fi
+          git rev-parse --verify "$base^{commit}" >/dev/null
+          python3 .github/scripts/check-flyway-migrations.py --base "$base"
 
       - name: Проверка baseline покрытия каждого backend-модуля
         working-directory: .
