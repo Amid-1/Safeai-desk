@@ -141,8 +141,9 @@ def reviewed_entries(root: Path, scanner: str) -> dict[tuple[str, str, int], tup
         digest = json_text(row['content_sha256'], 'Invalid reviewed SHA-256')
         require(re.fullmatch(r'[0-9a-f]{64}', digest) is not None, 'Invalid reviewed SHA-256')
         key = finding_key(row)
-        require(key[1] == row['path'] and (scan, *key) not in seen, 'Duplicate or noncanonical review')
-        seen.add((scan, *key))
+        review_key: tuple[str, str, str, int] = (scan, key[0], key[1], key[2])
+        require(key[1] == row['path'] and review_key not in seen, 'Duplicate or noncanonical review')
+        seen.add(review_key)
         if scan == scanner:
             entries[key] = (digest, reason)
     return entries
@@ -207,7 +208,7 @@ ERROR_TYPES = frozenset({
 })
 
 
-def error_diagnostics(errors: list[object], targets: set[str]) -> list[dict[str, str]]:
+def error_diagnostics(errors: list[object], expected_targets: set[str]) -> list[dict[str, str]]:
     diagnostics: list[dict[str, str]] = []
     for value in errors:
         row = json_object(value, 'Malformed scanner error')
@@ -221,7 +222,7 @@ def error_diagnostics(errors: list[object], targets: set[str]) -> list[dict[str,
         if isinstance(path, str) and path:
             try:
                 relative = relative_path(path)
-                if relative in targets:
+                if relative in expected_targets:
                     item['path'] = relative
             except ValueError:
                 pass

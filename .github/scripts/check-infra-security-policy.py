@@ -62,8 +62,8 @@ def check_promtool_isolation(workflow: str) -> None:
         expected.append(common + scratch + config + ["test", "rules", f"tests/{stem}.test.yml"])
     try:
         actual = [shlex.split(command) for command in commands]
-    except ValueError as error:
-        raise AssertionError("Promtool: invalid command quoting") from error
+    except ValueError as quote_error:
+        raise AssertionError("Promtool: invalid command quoting") from quote_error
     must(actual == expected, "Promtool: missing or changed isolation, scratch or rule checks")
 
 

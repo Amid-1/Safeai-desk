@@ -277,7 +277,8 @@ class ReviewedFindingTests(unittest.TestCase):
         self.assertEqual('FAIL', security.secrets_report([], 42, self.root)['status'])
 
     def test_manifest_digest_requires_actual_file_and_exact_location(self) -> None:
-        name = sorted(security.REVIEWED_MANIFEST_PATHS)[0]
+        reviewed_paths: frozenset[str] = security.REVIEWED_MANIFEST_PATHS
+        name = sorted(reviewed_paths)[0]
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('SELECT 1;\n', encoding='utf-8')
@@ -306,7 +307,7 @@ class SnapshotTests(unittest.TestCase):
         self.git('init', '-q')
 
     def git(self, *args: str) -> bytes:
-        return subprocess.check_output(['git', *args], cwd=self.repo, stderr=subprocess.PIPE)
+        return subprocess.check_output(['git', *args], cwd=str(self.repo), stderr=subprocess.PIPE)
 
     def commit(self) -> None:
         self.git('add', '--all')
@@ -316,7 +317,7 @@ class SnapshotTests(unittest.TestCase):
     def snapshot(self, destination: Path) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, '-B', str(SCRIPTS / 'create-security-snapshot.py'), str(destination)],
-            cwd=self.repo, capture_output=True, text=True, timeout=30,
+            cwd=str(self.repo), capture_output=True, text=True, timeout=30,
         )
 
     def test_exact_blobs_ignore_archive_and_checkout_transforms(self) -> None:
@@ -433,7 +434,7 @@ sys.exit(99)
         docker.chmod(0o755)
 
     def git(self, *args: str) -> bytes:
-        return subprocess.check_output(['git', *args], cwd=self.repo, stderr=subprocess.PIPE)
+        return subprocess.check_output(['git', *args], cwd=str(self.repo), stderr=subprocess.PIPE)
 
     def launch(self, platform: str, *, scanner_exit: int = 0, raw: str | None = '[]',
                version_exit: int = 0, pull_exit: int = 0) -> tuple[
@@ -450,7 +451,7 @@ sys.exit(99)
             env['FAKE_DOCKER_REPORT'] = raw
         result = subprocess.run(
             ['bash', str(SCRIPTS / 'run-independent-secrets.sh'), str(work), str(reports)],
-            env=env, cwd=self.repo, capture_output=True, text=True, timeout=30,
+            env=env, cwd=str(self.repo), capture_output=True, text=True, timeout=30,
         )
         calls = [json.loads(line) for line in trace.read_text(encoding='utf-8').splitlines()]
         self.assertNotIn('PRIVATE_EXAMPLE', result.stdout + result.stderr)

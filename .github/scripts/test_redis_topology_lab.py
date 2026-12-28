@@ -119,11 +119,13 @@ class LabTests(unittest.TestCase):
         for required in ("pull_request:", "persist-credentials: false", "if-no-files-found: error",
                          "summary.json", "infra/redis-tls-lab/run.py"):
             self.assertIn(required, workflow)
-        java = (ROOT / lab.HELPER).read_text(encoding="utf-8")
+        helper = Path(ROOT, lab.HELPER)
+        java = helper.read_text(encoding="utf-8")
         self.assertIn("verifyPeer(SslVerifyMode.FULL)", java)
         self.assertIn(".withVerifyPeer(SslVerifyMode.FULL)", java)
         self.assertNotIn("disablePeerVerification", java)
-        sentinel = (ROOT / lab.HELPER).with_name("RedisSentinelFailoverIT.java").read_text(encoding="utf-8")
+        sentinel_path = Path(helper.parent, "RedisSentinelFailoverIT.java")
+        sentinel = sentinel_path.read_text(encoding="utf-8")
         self.assertNotIn("new Socket(", sentinel)
         self.assertIn("connectSentinel()", sentinel)
 
@@ -206,7 +208,8 @@ class ReportTests(unittest.TestCase):
         self.root = Path(directory.name)
 
     def fixture(self):
-        for cls, methods in reports.EXPECTED.items():
+        expected: dict[str, set[str]] = reports.EXPECTED
+        for cls, methods in expected.items():
             suite = ElementTree.Element("testsuite", name=cls, tests=str(len(methods)),
                                         failures="0", errors="0", skipped="0")
             for name in sorted(methods):
