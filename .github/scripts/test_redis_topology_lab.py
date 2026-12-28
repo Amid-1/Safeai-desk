@@ -1,8 +1,10 @@
 """Offline checks for the disposable Redis TLS lab and its evidence gate."""
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -124,6 +126,69 @@ class LabTests(unittest.TestCase):
         sentinel = (ROOT / lab.HELPER).with_name("RedisSentinelFailoverIT.java").read_text(encoding="utf-8")
         self.assertNotIn("new Socket(", sentinel)
         self.assertIn("connectSentinel()", sentinel)
+
+    def test_static_cli_preserves_tls_and_unauthenticated_plaintext_probe(self):
+        container = "a" * 64
+        completed = subprocess.CompletedProcess([], 0, "PONG\n", "")
+        with patch.object(lab.subprocess, "run", return_value=completed) as run:
+            self.assertIs(completed, lab.Docker.cli(container, lab.SENTINELS[0], "PING"))
+            args = run.call_args.args[0]
+            self.assertEqual([
+                "docker", "exec", container, "sh", "-euc", lab.AUTH,
+                "sh", "/lab-server/sentinel-auth", "-h", "127.0.0.1", "-p",
+                str(lab.SENTINELS[0]), "--raw", "--tls", "--cacert", "/lab-server/ca.crt",
+                "--cert", "/lab-server/client.crt", "--key", "/lab-server/client.key", "PING",
+            ], args)
+            self.assertEqual(8, run.call_args.kwargs["timeout"])
+            lab.Docker(ROOT).cli(container, lab.DATA[0], "PING", tls=False, authenticated=False)
+            args = run.call_args.args[0]
+            self.assertEqual([
+                "docker", "exec", container, "sh", "-euc",
+                'unset REDISCLI_AUTH; shift; exec redis-cli "$@"', "sh",
+                "/lab-server/data-auth", "-h", "127.0.0.1", "-p", str(lab.DATA[0]), "--raw", "PING",
+            ], args)
+
+    def test_main_accepts_resolved_report_and_optional_private_logs(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            repository = root / "repository"
+            repository.mkdir()
+            report = root / "report"
+            for logs in (None, root / "private-logs"):
+                args = ["run.py", "--report-dir", str(report)]
+                if logs is not None:
+                    args += ["--local-logs", str(logs)]
+                with self.subTest(logs=logs), patch.object(lab, "ROOT", repository), patch.dict(
+                    lab.os.environ, {"GITHUB_ACTIONS": ""},
+                ), patch.object(sys, "argv", args), patch.object(
+                    lab.signal, "signal",
+                ), patch.object(lab, "launch", return_value=0) as launch:
+                    self.assertEqual(0, lab.main())
+                    launch.assert_called_once_with(report, logs)
+
+    def test_main_rejects_existing_logs_or_paths_inside_report_or_repository(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            repository = root / "repository"
+            repository.mkdir()
+            report = root / "report"
+            existing = root / "existing"
+            existing.mkdir()
+            for destination, logs in ((report, existing), (report, report / "raw"),
+                                      (report, repository / "raw"), (repository / "report", None)):
+                args = ["run.py", "--report-dir", str(destination)]
+                if logs is not None:
+                    args += ["--local-logs", str(logs)]
+                with self.subTest(destination=destination, logs=logs), patch.object(
+                    lab, "ROOT", repository,
+                ), patch.dict(lab.os.environ, {"GITHUB_ACTIONS": ""}), patch.object(
+                    sys, "argv", args,
+                ), patch.object(lab.signal, "signal"), patch.object(
+                    lab, "launch",
+                ) as launch, patch.object(sys, "stderr", io.StringIO()) as stderr:
+                    self.assertEqual(1, lab.main())
+                    launch.assert_not_called()
+                    self.assertIn("FAIL: Redis TLS lab:", stderr.getvalue())
 
     def test_preflight_failure_still_writes_failed_evidence(self):
         with tempfile.TemporaryDirectory() as name:

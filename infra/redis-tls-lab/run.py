@@ -273,7 +273,8 @@ class Docker:
                               "Checking lab cleanup", 20)
         require(not failed and not remaining, "Lab cleanup incomplete (only owned resources)")
 
-    def cli(self, container: str, port: int, *args: str, tls: bool = True,
+    @staticmethod
+    def cli(container: str, port: int, *args: str, tls: bool = True,
             ca: str = "ca.crt", client_cert: bool = True, authenticated: bool = True,
             timeout: int = 8) -> subprocess.CompletedProcess[str]:
         command = ["docker", "exec", container, "sh", "-euc", AUTH if authenticated else
@@ -316,8 +317,9 @@ def rejected_transport(result: subprocess.CompletedProcess[str]) -> bool:
 
 
 def topology(docker: Docker, container: str) -> list[str]:
-    for port in DATA + CLUSTER + SENTINELS + (WRONG,):
-        eventually(lambda: ok(docker.cli(container, port, "PING"), "PONG"), "Redis TLS startup failed")
+    for startup_port in DATA + CLUSTER + SENTINELS + (WRONG,):
+        eventually(lambda: ok(docker.cli(container, startup_port, "PING"), "PONG"),
+                   "Redis TLS startup failed")
     out = docker.cli(container, CLUSTER[0], "--cluster", "create",
                      *[f"127.0.0.1:{port}" for port in CLUSTER],
                      "--cluster-replicas", "1", "--cluster-yes", timeout=90)
@@ -349,7 +351,7 @@ def topology(docker: Docker, container: str) -> list[str]:
     # Test the actual transport on both data and control ports. Never send
     # credentials over the negative plaintext connection.
     results = []
-    for port in (DATA[0], CLUSTER[0], SENTINELS[0]):
+    for probe_port in (DATA[0], CLUSTER[0], SENTINELS[0]):
         checks = (
             ("plaintext", {"tls": False, "authenticated": False}),
             ("untrusted-ca", {"ca": "rogue.crt", "authenticated": False}),
@@ -357,14 +359,14 @@ def topology(docker: Docker, container: str) -> list[str]:
         )
         for name, kwargs in checks:
             try:
-                result = docker.cli(container, port, "PING", **kwargs)
+                result = docker.cli(container, probe_port, "PING", **kwargs)
             except subprocess.TimeoutExpired:
                 # A hang is not positive proof of a security rejection.
                 raise LabError("Negative TLS probe timed out: " + name) from None
             # A NOAUTH reply would prove the session succeeded; reject that too.
             require(rejected_transport(result), "TLS negative probe did not fail as required: " + name)
-            results.append(f"{port}:{name}")
-        require(ok(docker.cli(container, port, "PING"), "PONG"), "TLS positive control failed")
+            results.append(f"{probe_port}:{name}")
+        require(ok(docker.cli(container, probe_port, "PING"), "PONG"), "TLS positive control failed")
     return results
 
 
@@ -411,12 +413,12 @@ def launch(report: Path, local_logs: Path | None) -> int:
     evidence = {"status": "FAIL", "scope": "disposable TLS topology only",
                 "images": {}, "stage": "preflight", "negative_checks": [], "cases": []}
     try:
-        return execute_lab(report, local_logs, evidence)
+        return execute_lab(local_logs, evidence)
     finally:
         write(report / "summary.json", json.dumps(evidence, indent=2, ensure_ascii=True) + "\n")
 
 
-def execute_lab(report: Path, local_logs: Path | None, evidence: dict) -> int:
+def execute_lab(local_logs: Path | None, evidence: dict) -> int:
     require(os.name == "posix" and os.getuid() != 0, "Run lab as a non-root macOS/Linux user")
     require(not os.environ.get("DOCKER_HOST"), "Unset custom DOCKER_HOST before running lab")
     endpoint = run_quiet(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
@@ -493,10 +495,11 @@ def main() -> int:
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
-        report = args.report_dir.resolve()
-        logs = args.local_logs.resolve() if args.local_logs is not None else None
-        require(logs is None or (not logs.exists() and not logs.is_relative_to(report)
-                                and not logs.is_relative_to(ROOT)), "Raw log directory must be new and private")
+        report = Path(args.report_dir).resolve()
+        logs = Path(args.local_logs).resolve() if args.local_logs is not None else None
+        if logs is not None:
+            require(not logs.exists() and not logs.is_relative_to(report)
+                    and not logs.is_relative_to(ROOT), "Raw log directory must be new and private")
         require(not report.is_relative_to(ROOT), "Reports must be outside the repository")
         return launch(report, logs)
     except (LabError, OSError, ValueError, KeyError, ElementTree.ParseError, subprocess.SubprocessError) as error:

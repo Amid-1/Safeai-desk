@@ -152,25 +152,21 @@ class RedisSentinelFailoverIT {
     }
 
     private static void requestFailover() {
-        var client = RedisTlsLab.directClient(RedisTlsLab.SENTINELS.getFirst(), true);
-        try (var connection = client.connectSentinel()) {
+        try (var client = RedisTlsLab.directClient(RedisTlsLab.SENTINELS.getFirst(), true);
+             var connection = client.connectSentinel()) {
             assertThat(connection.sync().failover(RedisTlsLab.MASTER)).isEqualTo("OK");
-        } finally {
-            client.shutdown();
         }
     }
 
     private static void awaitReplicas(Map<String, String> values) {
         for (int port : RedisTlsLab.REPLICAS) {
-            var client = RedisTlsLab.directClient(port, false);
-            try (var connection = client.connect()) {
+            try (var client = RedisTlsLab.directClient(port, false);
+                 var connection = client.connect()) {
                 await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
                     for (var entry : values.entrySet()) {
                         assertThat(connection.sync().get(entry.getKey())).isEqualTo(entry.getValue());
                     }
                 });
-            } finally {
-                client.shutdown();
             }
         }
     }
@@ -178,8 +174,7 @@ class RedisSentinelFailoverIT {
     @Test
     @Timeout(20)
     void rejectsTrustedCertificateWithWrongServerIdentity() {
-        var client = RedisTlsLab.directClient(RedisTlsLab.WRONG_IDENTITY_PORT, false);
-        try {
+        try (var client = RedisTlsLab.directClient(RedisTlsLab.WRONG_IDENTITY_PORT, false)) {
             assertThatThrownBy(() -> {
                 try (var connection = client.connect()) {
                     connection.sync().ping();
@@ -196,8 +191,6 @@ class RedisSentinelFailoverIT {
                 }
                 assertThat(handshakeFailure).as("TLS handshake must reject the server identity").isTrue();
             });
-        } finally {
-            client.shutdown();
         }
     }
 }
