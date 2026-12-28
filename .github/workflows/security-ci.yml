@@ -45,7 +45,7 @@ jobs:
 
       - name: Сохранение проверяемого отчёта SAST
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sast-${{ matrix.scope }}-${{ github.sha }}
           path: ${{ runner.temp }}/safeai-sast-report/
@@ -161,7 +161,7 @@ jobs:
 
       - name: Сохранение отчёта Trivy без секретов
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trivy-filesystem-${{ github.sha }}
           path: trivy-results.sarif
@@ -222,7 +222,7 @@ jobs:
 
       - name: Сохранение отчётов OSV
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: osv-${{ github.sha }}
           path: ${{ runner.temp }}/safeai-osv-report/
@@ -248,7 +248,7 @@ jobs:
 
       - name: Сохранение отчёта без секретных значений
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gitleaks-${{ github.sha }}
           path: ${{ runner.temp }}/safeai-gitleaks-report/

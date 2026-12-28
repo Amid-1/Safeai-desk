@@ -1,15 +1,11 @@
 package ru.safeai.gateway.ratelimit.external;
 
+import io.lettuce.core.RedisConnectionException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
-
-import org.springframework.data.redis.connection.RedisPassword;
 import org.springframework.data.redis.connection.RedisSentinelConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
-import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.core.io.ClassPathResource;
@@ -19,39 +15,19 @@ import ru.safeai.gateway.ratelimit.RateLimitKeyFactory;
 import ru.safeai.gateway.ratelimit.RateLimitRedisKeyProperties;
 import ru.safeai.gateway.ratelimit.RedisFixedWindowRateLimiter;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import javax.net.ssl.SSLHandshakeException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
-@EnabledIfEnvironmentVariable(
-        named = "SAFEAI_TEST_REDIS_SENTINELS",
-        matches = ".+"
-)
-@EnabledIfEnvironmentVariable(
-        named = "SAFEAI_TEST_REDIS_SENTINEL_MASTER",
-        matches = ".+"
-)
+@EnabledIfEnvironmentVariable(named = "SAFEAI_REDIS_TLS_LAB", matches = "true")
 class RedisSentinelFailoverIT {
-
-    private static final String REDIS_SENTINELS_ENV =
-            "SAFEAI_TEST_REDIS_SENTINELS";
-
-    private static final String REDIS_SENTINEL_MASTER_ENV =
-            "SAFEAI_TEST_REDIS_SENTINEL_MASTER";
-
-    private static final String REDIS_PASSWORD_ENV =
-            "SAFEAI_TEST_REDIS_PASSWORD";
 
     private static final Duration RATE_LIMIT_WINDOW =
             Duration.ofMinutes(10);
@@ -62,55 +38,20 @@ class RedisSentinelFailoverIT {
     private static final Duration FAILOVER_POLL_INTERVAL =
             Duration.ofMillis(500);
 
-    private static final int SOCKET_TIMEOUT_MILLIS =
-            5_000;
-
     @Test
     @Timeout(120)
     void rateLimiterRecoversAfterSentinelFailover()
             throws Exception {
-        List<HostPort> sentinels = Arrays.stream(
-                        requiredEnv(
-                                REDIS_SENTINELS_ENV
-                        ).split(",")
-                )
-                .map(String::trim)
-                .filter(value -> !value.isBlank())
-                .map(HostPort::parse)
-                .toList();
-
-        String masterName =
-                requiredEnv(
-                        REDIS_SENTINEL_MASTER_ENV
-                );
-
         RedisSentinelConfiguration configuration =
-                new RedisSentinelConfiguration()
-                        .master(masterName);
-
-        for (HostPort sentinel : sentinels) {
-            configuration.sentinel(
-                    sentinel.host(),
-                    sentinel.port()
-            );
+                new RedisSentinelConfiguration().master(RedisTlsLab.MASTER);
+        for (int port : RedisTlsLab.SENTINELS) {
+            configuration.sentinel(RedisTlsLab.HOST, port);
         }
-
-        String password =
-                System.getenv(
-                        REDIS_PASSWORD_ENV
-                );
-
-        if (password != null && !password.isBlank()) {
-            configuration.setPassword(
-                    RedisPassword.of(password)
-            );
-        }
+        configuration.setPassword(RedisTlsLab.dataPassword());
+        configuration.setSentinelPassword(RedisTlsLab.sentinelPassword());
 
         LettuceConnectionFactory factory =
-                new LettuceConnectionFactory(
-                        configuration, LettuceClientConfiguration.builder()
-                        .commandTimeout(Duration.ofSeconds(3)).build()
-                );
+                new LettuceConnectionFactory(configuration, RedisTlsLab.clientConfiguration(false));
 
         factory.afterPropertiesSet();
         factory.start();
@@ -144,10 +85,11 @@ class RedisSentinelFailoverIT {
             String priorFence = template.opsForValue().get(fence);
             long priorTtl = Objects.requireNonNull(template.getExpire(email));
 
-            requestFailover(
-                    sentinels.getFirst(),
-                    masterName
-            );
+            // Confirm both possible promotion candidates have the exact values before
+            // this planned failover. Do not retry writes to manufacture preservation.
+            awaitReplicas(Map.of(fence, Objects.requireNonNull(priorFence),
+                    email, "2", ip, "2", refresh, "1"));
+            requestFailover();
 
             await()
                     .alias(
@@ -209,151 +151,53 @@ class RedisSentinelFailoverIT {
         );
     }
 
-    private void requestFailover(
-            HostPort sentinel,
-            String masterName
-    ) throws Exception {
-        try (Socket socket = new Socket()) {
-            socket.connect(
-                    new InetSocketAddress(
-                            sentinel.host(),
-                            sentinel.port()
-                    ),
-                    SOCKET_TIMEOUT_MILLIS
-            );
+    private static void requestFailover() {
+        var client = RedisTlsLab.directClient(RedisTlsLab.SENTINELS.getFirst(), true);
+        try (var connection = client.connectSentinel()) {
+            assertThat(connection.sync().failover(RedisTlsLab.MASTER)).isEqualTo("OK");
+        } finally {
+            client.shutdown();
+        }
+    }
 
-            socket.setSoTimeout(
-                    SOCKET_TIMEOUT_MILLIS
-            );
-
-            OutputStream output =
-                    socket.getOutputStream();
-
-            byte[] masterBytes =
-                    masterName.getBytes(
-                            StandardCharsets.UTF_8
-                    );
-
-            String request =
-                    "*3\r\n"
-                            + "$8\r\nSENTINEL\r\n"
-                            + "$8\r\nFAILOVER\r\n"
-                            + "$"
-                            + masterBytes.length
-                            + "\r\n"
-                            + masterName
-                            + "\r\n";
-
-            output.write(
-                    request.getBytes(
-                            StandardCharsets.UTF_8
-                    )
-            );
-
-            output.flush();
-
-            BufferedReader reader =
-                    new BufferedReader(
-                            new InputStreamReader(
-                                    socket.getInputStream(),
-                                    StandardCharsets.UTF_8
-                            )
-                    );
-
-            String response =
-                    reader.readLine();
-
-            if (response == null
-                    || !response.startsWith("+OK")) {
-                throw new IllegalStateException(
-                        "Sentinel FAILOVER rejected: "
-                                + response
-                );
+    private static void awaitReplicas(Map<String, String> values) {
+        for (int port : RedisTlsLab.REPLICAS) {
+            var client = RedisTlsLab.directClient(port, false);
+            try (var connection = client.connect()) {
+                await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                    for (var entry : values.entrySet()) {
+                        assertThat(connection.sync().get(entry.getKey())).isEqualTo(entry.getValue());
+                    }
+                });
+            } finally {
+                client.shutdown();
             }
         }
     }
 
-    private static String requiredEnv(
-            String name
-    ) {
-        String value =
-                System.getenv(name);
-
-        assumeTrue(
-                value != null && !value.isBlank(),
-                "External Redis Sentinel test skipped: "
-                        + "missing environment variable "
-                        + name
-        );
-
-        return value;
-    }
-
-    private record HostPort(
-            String host,
-            int port
-    ) {
-
-        private static HostPort parse(
-                String value
-        ) {
-            int separator =
-                    value.lastIndexOf(':');
-
-            if (separator <= 0
-                    || separator == value.length() - 1) {
-                throw new IllegalArgumentException(
-                        "Invalid host:port: "
-                                + value
-                );
-            }
-
-            String host =
-                    value.substring(
-                            0,
-                            separator
-                    );
-
-            int port =
-                    parsePort(
-                            value,
-                            separator
-                    );
-
-            return new HostPort(
-                    host,
-                    port
-            );
-        }
-
-        private static int parsePort(
-                String value,
-                int separator
-        ) {
-            int port;
-
-            try {
-                port = Integer.parseInt(
-                        value.substring(
-                                separator + 1
-                        )
-                );
-            } catch (NumberFormatException exception) {
-                throw new IllegalArgumentException(
-                        "Invalid Sentinel port: "
-                                + value,
-                        exception
-                );
-            }
-
-            if (port < 1 || port > 65_535) {
-                throw new IllegalArgumentException(
-                        "Sentinel port is out of range: "
-                                + value
-                );
-            }
-
-            return port;
+    @Test
+    @Timeout(20)
+    void rejectsTrustedCertificateWithWrongServerIdentity() {
+        var client = RedisTlsLab.directClient(RedisTlsLab.WRONG_IDENTITY_PORT, false);
+        try {
+            assertThatThrownBy(() -> {
+                try (var connection = client.connect()) {
+                    connection.sync().ping();
+                }
+            }).isInstanceOf(RedisConnectionException.class).satisfies(failure -> {
+                Throwable cause = failure;
+                boolean handshakeFailure = false;
+                while (cause != null) {
+                    if (cause instanceof SSLHandshakeException) {
+                        handshakeFailure = true;
+                        break;
+                    }
+                    cause = cause.getCause();
+                }
+                assertThat(handshakeFailure).as("TLS handshake must reject the server identity").isTrue();
+            });
+        } finally {
+            client.shutdown();
         }
     }
 }

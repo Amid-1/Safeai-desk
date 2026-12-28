@@ -53,7 +53,8 @@ jobs:
           python3 - <<'PY'
           import ast
           from pathlib import Path
-          roots = [Path('.github/scripts'), Path('infra/scripts'), Path('attestation-service')]
+          roots = [Path('.github/scripts'), Path('infra/scripts'), Path('infra/redis-tls-lab'),
+                   Path('attestation-service')]
           paths = [p for root in roots for p in root.rglob('*.py')]
           if not paths:
               raise SystemExit('Нет Python файлов для проверки')
@@ -69,6 +70,9 @@ jobs:
 
       - name: Регрессии независимого security pipeline
         run: python3 -m unittest discover -s .github/scripts -p 'test_independent_security.py' -v
+
+      - name: Регрессии изолированной Redis TLS лаборатории
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_redis_topology_lab.py' -v
 
       - name: Проверка неизменяемых GitHub Actions
         run: |

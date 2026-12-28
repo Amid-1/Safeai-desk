@@ -14,7 +14,7 @@
       "rule": "generic-api-key",
       "path": "backend/src/test/java/ru/safeai/gateway/common/db/ChatExecutionV106MigrationIT.java",
       "line": 380,
-      "content_sha256": "65258309a08191ed4d6854a5aa2d332c9097fd71c2825d99cad882d840a71aa4",
+      "content_sha256": "ed2af43faeb7a5dae22ef94f0f5ccde8b07936328fa6a0604dbd37f451250c7c",
       "reason": "synthetic_idempotency_fixture"
     },
     {

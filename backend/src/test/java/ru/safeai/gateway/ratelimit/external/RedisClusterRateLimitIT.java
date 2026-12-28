@@ -2,9 +2,7 @@ package ru.safeai.gateway.ratelimit.external;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import org.springframework.data.redis.connection.RedisClusterConfiguration;
-import org.springframework.data.redis.connection.RedisPassword;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import ru.safeai.gateway.ratelimit.DualRateLimitResult;
@@ -13,55 +11,27 @@ import ru.safeai.gateway.ratelimit.RateLimitRedisKeyProperties;
 import ru.safeai.gateway.ratelimit.RedisFixedWindowRateLimiter;
 
 import java.time.Duration;
-import java.util.Arrays;
-import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @EnabledIfEnvironmentVariable(
-        named = "SAFEAI_TEST_REDIS_CLUSTER_NODES",
-        matches = ".+"
+        named = "SAFEAI_REDIS_TLS_LAB",
+        matches = "true"
 )
 class RedisClusterRateLimitIT {
-
-    private static final String REDIS_CLUSTER_NODES_ENV =
-            "SAFEAI_TEST_REDIS_CLUSTER_NODES";
-
-    private static final String REDIS_PASSWORD_ENV =
-            "SAFEAI_TEST_REDIS_PASSWORD";
 
     private static final String TEST_HMAC_SECRET =
             "0123456789abcdef0123456789abcdef";
 
     @Test
     void luaScriptsExecuteWithoutCrossSlot() {
-        List<String> nodes = Arrays.stream(
-                        requiredClusterNodes()
-                                .split(",")
-                )
-                .map(String::trim)
-                .filter(value -> !value.isBlank())
-                .toList();
-
         RedisClusterConfiguration configuration =
-                new RedisClusterConfiguration(nodes);
-
-        String password =
-                System.getenv(
-                        REDIS_PASSWORD_ENV
-                );
-
-        if (password != null && !password.isBlank()) {
-            configuration.setPassword(
-                    RedisPassword.of(password)
-            );
-        }
+                new RedisClusterConfiguration(RedisTlsLab.CLUSTER_NODES);
+        configuration.setPassword(RedisTlsLab.dataPassword());
 
         LettuceConnectionFactory factory =
-                new LettuceConnectionFactory(
-                        configuration
-                );
+                new LettuceConnectionFactory(configuration, RedisTlsLab.clientConfiguration(true));
 
         factory.afterPropertiesSet();
         factory.start();
@@ -157,20 +127,4 @@ class RedisClusterRateLimitIT {
             factory.destroy();
         }
     }
-
-    private static String requiredClusterNodes() {
-    String value =
-            System.getenv(
-                    REDIS_CLUSTER_NODES_ENV
-            );
-
-    assumeTrue(
-            value != null && !value.isBlank(),
-            "External Redis Cluster test skipped: "
-                    + "missing environment variable "
-                    + REDIS_CLUSTER_NODES_ENV
-    );
-
-    return value;
-}
 }
