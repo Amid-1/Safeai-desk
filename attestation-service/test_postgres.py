@@ -451,6 +451,8 @@ def main() -> None:
         deny(R, 'SELECT * FROM identity_binding.bindings;', '42501', 'reader cannot read raw table')
         deny(P, 'SELECT * FROM identity_binding.proposals;', '42501', 'proposer cannot read raw proposals')
         # Deliberately unqualified UPDATE: the test must prove bulk mutation is denied.
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
         deny(A, rollback_probe_sql('UPDATE identity_binding.bindings SET enrolled_epoch=99;'), '42501', 'approver cannot mutate history')
         deny(R, 'CREATE TEMP TABLE forbidden(id int);', '42501', 'reader has no TEMP')
         deny(R, 'CREATE TABLE identity_binding.forbidden(id int);', '42501', 'reader has no CREATE')
@@ -495,6 +497,8 @@ def main() -> None:
         ok('postgres', 'SELECT count(*) FROM identity_binding.bindings;', '4', 'history preserved')
         ok('postgres', 'SELECT count(*) FROM identity_binding.revocations;', '1', 'revocation preserved')
         # Deliberate bulk DELETE under the owner role: append-only trigger must reject it.
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
         deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'DELETE FROM identity_binding.bindings;'), '42501', 'append-only trigger')
         ok('postgres', f'ALTER ROLE {R} INHERIT;', '', 'simulate role drift')
         deny(R, pair(4, 2), '42501', 'unsafe reader role rejected')
@@ -504,6 +508,8 @@ def main() -> None:
            "SHOW synchronous_commit;"), '5\non', 'proposal forces synchronous commit')
         ok('postgres', "SELECT count(*) FROM identity_binding.proposals WHERE id='" + ident(99) + "';",
            '0', 'proposal rollback leaves no row')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
         deny('postgres', rollback_probe_sql('SET LOCAL session_replication_role=replica;', 'SET ROLE safeai_idbind_owner;',
              'DELETE FROM identity_binding.bindings;'), '42501', 'identity history protected in replica mode')
         ok('postgres', "SELECT count(*) FROM pg_trigger WHERE tgrelid IN ("
@@ -566,6 +572,8 @@ def main() -> None:
         print('PASS concurrent consumption: exactly one winner', flush=True)
         deny(stepup_role, consume(701,601,602), '23505', 'consumption replay')
         ok('postgres','SELECT count(*) FROM step_up_lab.consumptions;', '1', 'durable consumption')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
         deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'DELETE FROM step_up_lab.events;'), '42501', 'append-only events')
         # A disposable admin fixture simulates an expired immutable challenge without sleeping.
         ok('postgres', "INSERT INTO step_up_lab.challenges VALUES ("
@@ -573,6 +581,8 @@ def main() -> None:
            "5,statement_timestamp()-interval '121 seconds',statement_timestamp()-interval '1 second');",
            '', 'expired challenge fixture')
         deny(stepup_role, event(606,104,806,906), '23514', 'expired challenge denied')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
         deny(stepup_role, rollback_probe_sql('DELETE FROM step_up_lab.consumptions;'), '42501', 'step-up cannot delete consumption')
         ok(stepup_role, start(604,704,'OWNER',804), case_label='second operation challenge')
         ok(stepup_role, event(604,104,804,904), '', 'second operation owner event')
@@ -627,6 +637,8 @@ def main() -> None:
         count += 1
         print('PASS concurrent reservation: exactly one winner', flush=True)
         ok('postgres', 'SELECT count(*) FROM permit_issuance_lab.used_refs;', '22', 'concurrent loser no partial references')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
         deny(issuer_role, rollback_probe_sql('DELETE FROM permit_issuance_lab.reservations;'), '42501', 'issuer cannot release reservation')
         deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'TRUNCATE permit_issuance_lab.used_refs;'), '42501', 'append-only refs')
         ok('postgres',f'ALTER ROLE {issuer_role} INHERIT;', '', 'simulate unsafe issuer role')
@@ -754,6 +766,8 @@ def main() -> None:
         deny(stepup_role, consume_intent(intent_fixture,1800,1801), '23505', 'receipt replay denied')
         deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'TRUNCATE persistent_intent_lab.receipts;'), '42501', 'immutable receipt')
         # Even a no-op bulk UPDATE must be rejected by the immutable-history guard.
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
         deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'UPDATE persistent_intent_lab.intents SET digest=digest;'), '42501', 'immutable intent')
         late = fixture(1610,1710)
         ok(stepup_role, start_intent(late,1810,'OWNER',1870), case_label='legacy challenge before registration')

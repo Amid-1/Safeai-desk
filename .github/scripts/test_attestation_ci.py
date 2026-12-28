@@ -1837,6 +1837,8 @@ class PostgresSqlTemplateTests(unittest.TestCase):
     def test_bulk_mutation_denials_keep_transactional_rollback_and_sqlstate(self):
         h = self.harness
         tree = ast.parse(self.path.read_text(encoding='utf-8'))
+        # Exact whole-table denial probes, not ordinary application SQL.
+        # noinspection SqlWithoutWhere
         expected = {
             'approver cannot mutate history': 'UPDATE identity_binding.bindings SET enrolled_epoch=99;',
             'append-only trigger': 'DELETE FROM identity_binding.bindings;',
@@ -1874,7 +1876,8 @@ class PostgresSqlTemplateTests(unittest.TestCase):
                 self.assertEqual(expected[label], statements[-1])
                 if 'replica mode' in label:
                     self.assertIn('SET LOCAL session_replication_role=replica;', statements)
-                self.assertEqual(h.rollback_probe_sql(*statements), 'BEGIN; ' + ' '.join(statements) + ' ROLLBACK;')
+                expected_sql = ' '.join(('BEGIN;', *statements, 'ROLLBACK;'))
+                self.assertEqual(h.rollback_probe_sql(*statements), expected_sql)
                 seen.add(label)
         self.assertEqual(set(expected), seen)
 
