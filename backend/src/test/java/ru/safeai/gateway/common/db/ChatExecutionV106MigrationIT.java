@@ -2002,15 +2002,8 @@ class ChatExecutionV106MigrationIT {
             values.setProperty("manifestDigest", manifest.digest());
             // The launcher derives each expected manifest from the frozen Backend inventory.
             // The coordinator independently recomputes it through the V111 source login.
-            var original = manifest.scope();
             for (int scenario : List.of(10, 11, 12)) {
-                var ref = new UUID(0, 50000L + 100L * scenario + 6);
-                var scope = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest.Scope(ref,
-                    original.requestId(), original.organizationId(), original.ownerId(), original.chatId(),
-                    original.caseVersion(), original.resourceVersion(), original.intakeDigest());
-                var frozen = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest(scope,
-                    manifest.messageIds(), manifest.retrievalRunIds());
-                values.setProperty("liveManifest" + scenario, frozen.digest());
+                values.setProperty("liveManifest" + scenario, freezeLiveManifest(manifest, scenario).digest());
             }
             values.setProperty("manifestRef", manifest.scope().manifestRef().toString());
             values.setProperty("grant", grant.toString());
@@ -2135,6 +2128,17 @@ class ChatExecutionV106MigrationIT {
                 for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
         }
+    }
+
+    private static ru.safeai.gateway.erasure.ChatExecutionFrozenManifest freezeLiveManifest(
+            ru.safeai.gateway.erasure.ChatExecutionFrozenManifest manifest, int scenario) {
+        var original = manifest.scope();
+        var ref = new UUID(0, 50000L + 100L * scenario + 6);
+        var scope = new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest.Scope(ref,
+            original.requestId(), original.organizationId(), original.ownerId(), original.chatId(),
+            original.caseVersion(), original.resourceVersion(), original.intakeDigest());
+        return new ru.safeai.gateway.erasure.ChatExecutionFrozenManifest(scope,
+            manifest.messageIds(), manifest.retrievalRunIds());
     }
 
     private static String restoreWitness(java.nio.file.Path fixture, String action, String oldBackend,
