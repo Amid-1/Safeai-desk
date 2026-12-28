@@ -3098,6 +3098,24 @@ class ChatExecutionV106MigrationIT {
                 resource_version bigint NOT NULL, UNIQUE(organization_id,request_id),
                 UNIQUE(organization_id,chat_id,resource_version))
             """);
+        // Only a disposable projection may be redacted. Keep the actual V86 data untouched.
+        execute(owner, """
+            CREATE TABLE public.lab_execution_target (
+                chat_id uuid PRIMARY KEY, organization_id uuid NOT NULL, owner_id uuid NOT NULL,
+                resource_version bigint NOT NULL, content text NOT NULL,
+                applied_permit uuid UNIQUE REFERENCES public.lab_replay_slot(permit_id))
+            """);
+        try (var copy = owner.prepareStatement("""
+            INSERT INTO public.lab_execution_target(chat_id,organization_id,owner_id,resource_version,content)
+            SELECT s.id,s.organization_id,s.user_id,s.version,m.content
+            FROM public.chat_sessions s JOIN public.chat_messages m
+              ON m.session_id=s.id AND m.organization_id=s.organization_id
+            WHERE s.id=? AND m.id=? AND s.archived_at IS NOT NULL AND s.erasure_state='AVAILABLE'
+            """)) {
+            copy.setObject(1, CHAT);
+            copy.setObject(2, MESSAGE);
+            assertEquals(1, copy.executeUpdate());
+        }
         UUID first = UUID.randomUUID(), second = UUID.randomUUID(), revoked = UUID.randomUUID();
         for (UUID id : List.of(first, second, revoked)) execute(owner, record(id, UUID.randomUUID(), 0));
         execute(owner, "UPDATE public.erasure_execution_permits_v106 SET state='REVOKED' WHERE permit_id=" + lit(revoked));
@@ -3105,6 +3123,18 @@ class ChatExecutionV106MigrationIT {
         assertFalse(tryLabSlot(url, first, UUID.randomUUID(), true));
         assertTrue(tryLabSlot(url, first, ORG, false));
         assertEquals(0L, number(owner, "SELECT count(*) FROM public.lab_replay_slot"));
+
+        assertUnchangedLabTarget(owner);
+        execute(owner, "UPDATE public.lab_execution_target SET resource_version=2 WHERE resource_version=1");
+        assertFalse(tryLabSlot(url, first, ORG, true));
+        assertUnchangedLabTarget(owner);
+        execute(owner, "UPDATE public.lab_execution_target SET resource_version=1 WHERE resource_version=2");
+        // Force a real PostgreSQL error after reservation. Neither write may survive.
+        execute(owner, "ALTER TABLE public.lab_execution_target ADD CONSTRAINT lab_fault CHECK (applied_permit IS NULL)");
+        var failed = assertThrows(SQLException.class, () -> tryLabSlot(url, first, ORG, true));
+        assertEquals("23514", failed.getSQLState());
+        assertUnchangedLabTarget(owner);
+        execute(owner, "ALTER TABLE public.lab_execution_target DROP CONSTRAINT lab_fault");
 
         var ready = new CountDownLatch(8);
         var start = new CountDownLatch(1);
@@ -3130,6 +3160,35 @@ class ChatExecutionV106MigrationIT {
         assertFalse(tryLabSlot(url, second, ORG, true));
         assertEquals(1L, number(owner, "SELECT count(*) FROM public.lab_replay_slot"));
         assertEquals(24L, number(owner, "SELECT count(*) FROM public.erasure_execution_identifiers_v106"));
+        assertEquals(1L, number(owner, """
+            SELECT count(*) FROM public.lab_execution_target t JOIN public.lab_replay_slot l
+              ON l.permit_id=t.applied_permit AND l.organization_id=t.organization_id
+              AND l.chat_id=t.chat_id AND l.resource_version=t.resource_version
+            WHERE t.content='[СОДЕРЖИМОЕ УДАЛЕНО]'
+            """));
+    }
+
+    private static void assertUnchangedLabTarget(Connection owner) throws SQLException {
+        assertEquals(0L, number(owner, "SELECT count(*) FROM public.lab_replay_slot"));
+        assertEquals(1L, number(owner, """
+            SELECT count(*) FROM public.lab_execution_target
+            WHERE content='V106 test content' AND applied_permit IS NULL
+            """));
+    }
+
+    private static boolean applyLabTarget(Connection c, UUID permit) throws SQLException {
+        try (var update = c.prepareStatement("""
+            UPDATE public.lab_execution_target t
+            SET applied_permit=p.permit_id,content='[СОДЕРЖИМОЕ УДАЛЕНО]'
+            FROM public.erasure_execution_permits_v106 p
+            WHERE p.permit_id=? AND p.chat_id=t.chat_id AND p.organization_id=t.organization_id
+              AND p.owner_id=t.owner_id AND p.resource_version=t.resource_version
+              AND t.applied_permit IS NULL AND p.expires_at>clock_timestamp()
+            """)) {
+            update.setQueryTimeout(8);
+            update.setObject(1, permit);
+            return update.executeUpdate() == 1;
+        }
     }
 
     private static boolean tryLabSlot(String url, UUID id, UUID tenant, boolean commit) throws SQLException {
@@ -3156,7 +3215,7 @@ class ChatExecutionV106MigrationIT {
                 statement.setObject(2, tenant);
                 statement.setObject(3, REQUEST);
                 statement.setObject(4, CHAT);
-                boolean inserted = statement.executeUpdate() == 1;
+                boolean inserted = statement.executeUpdate() == 1 && applyLabTarget(c, id);
                 if (commit && inserted) c.commit();
                 else c.rollback();
                 return inserted;
