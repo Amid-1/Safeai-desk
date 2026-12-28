@@ -283,7 +283,7 @@
     "backend/src/test/java/ru/safeai/gateway/chat/integration/ChatContentErasureV86IntegrationTest.java": "16d0eb87573bfc3481253d4bcfdefdbe0d70999638752df849b2d5062dce650f",
     "backend/src/test/java/ru/safeai/gateway/chat/integration/ChatErasureBatchBoundaryV86IntegrationTest.java": "3fbe3e52df9a4daba0631598a105ceed5e3b939b07be0ce35b3bf92036ebe319",
     "backend/src/test/java/ru/safeai/gateway/chat/integration/ChatErasureOperatorV86IntegrationTest.java": "405c3697172b53dd941c9c5a41d98497f403a79ac7f766601a526b11a66b6526",
-    "backend/src/test/java/ru/safeai/gateway/common/db/ChatExecutionV106MigrationIT.java": "65258309a08191ed4d6854a5aa2d332c9097fd71c2825d99cad882d840a71aa4",
+    "backend/src/test/java/ru/safeai/gateway/common/db/ChatExecutionV106MigrationIT.java": "b70c881305d71525a327af2ec1cab1feb54b9f58a29460723cd374f91b3b5a1a",
     "backend/src/test/java/ru/safeai/gateway/erasure/ChatExecutionAssessmentIT.java": "02d79460d393403ab1f4e2c2bab9dc1f811fab5a162100f8978c5edd178e7e38",
     "backend/src/test/java/ru/safeai/gateway/erasure/ChatExecutionAssessmentTest.java": "bf86666d4f78f59cc21df473d655acd14c4d6dd19e83b705521cf97af997db40",
     "backend/src/test/java/ru/safeai/gateway/erasure/ChatExecutionFrozenManifestTest.java": "4a28ca6cedf82112c84c830933684e796b6e26b4d9133d7adf36f56bc9758c20",

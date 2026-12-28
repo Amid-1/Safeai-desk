@@ -3071,6 +3071,102 @@ class ChatExecutionV106MigrationIT {
     /**
      * Fixture records synthetic evidence only, not an approval or a real signed permit.
      */
+    @Test
+    void sealedCandidatesCompeteForOneDurableLabSlotWithoutExecution() throws Exception {
+        try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
+            .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)) {
+            pg.start();
+            String url = pg.getJdbcUrl();
+            bootstrap(url, pg.getUsername());
+            migrate(url);
+            try (var owner = connect(url, MIGRATOR)) {
+                seed(owner);
+                execute(owner, "UPDATE public.chat_execution_cutover_v106 SET mode='SEALED'");
+                exerciseReplayFence(url, owner);
+                assertEquals("V106 test content", text(owner, "SELECT content FROM public.chat_messages WHERE id=" + lit(MESSAGE)));
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.chat_erasure_operations_v86"));
+            }
+        }
+    }
+
+    // Disposable database only. A recorded candidate is never an execution credential.
+    private static void exerciseReplayFence(String url, Connection owner) throws Exception {
+        execute(owner, """
+            CREATE TABLE public.lab_replay_slot (
+                permit_id uuid PRIMARY KEY REFERENCES public.erasure_execution_permits_v106(permit_id),
+                organization_id uuid NOT NULL, request_id uuid NOT NULL, chat_id uuid NOT NULL,
+                resource_version bigint NOT NULL, UNIQUE(organization_id,request_id),
+                UNIQUE(organization_id,chat_id,resource_version))
+            """);
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID(), revoked = UUID.randomUUID();
+        for (UUID id : List.of(first, second, revoked)) execute(owner, record(id, UUID.randomUUID(), 0));
+        execute(owner, "UPDATE public.erasure_execution_permits_v106 SET state='REVOKED' WHERE permit_id=" + lit(revoked));
+        assertFalse(tryLabSlot(url, revoked, ORG, true));
+        assertFalse(tryLabSlot(url, first, UUID.randomUUID(), true));
+        assertTrue(tryLabSlot(url, first, ORG, false));
+        assertEquals(0L, number(owner, "SELECT count(*) FROM public.lab_replay_slot"));
+
+        var ready = new CountDownLatch(8);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(8)) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<Boolean>>();
+            for (int i = 0; i < 8; i++) {
+                UUID candidate = i % 2 == 0 ? first : second;
+                tasks.add(pool.submit(() -> {
+                    ready.countDown();
+                    assertTrue(start.await(10, TimeUnit.SECONDS));
+                    return tryLabSlot(url, candidate, ORG, true);
+                }));
+            }
+            boolean allReady = ready.await(10, TimeUnit.SECONDS);
+            start.countDown();
+            assertTrue(allReady);
+            int winners = 0;
+            for (var task : tasks) if (task.get(20, TimeUnit.SECONDS)) winners++;
+            assertEquals(1, winners);
+        }
+        // Reconnect without relying on the winning connection or its acknowledgement.
+        assertFalse(tryLabSlot(url, first, ORG, true));
+        assertFalse(tryLabSlot(url, second, ORG, true));
+        assertEquals(1L, number(owner, "SELECT count(*) FROM public.lab_replay_slot"));
+        assertEquals(24L, number(owner, "SELECT count(*) FROM public.erasure_execution_identifiers_v106"));
+    }
+
+    private static boolean tryLabSlot(String url, UUID id, UUID tenant, boolean commit) throws SQLException {
+        try (var c = connect(url, MIGRATOR)) {
+            c.setAutoCommit(false);
+            try (var statement = c.prepareStatement("""
+                WITH candidate AS MATERIALIZED (
+                    SELECT p.permit_id,p.organization_id,p.request_id,p.chat_id,p.resource_version,p.expires_at
+                    FROM public.erasure_execution_permits_v106 p
+                    JOIN public.erasure_execution_epochs_v106 e ON e.singleton
+                    JOIN public.chat_execution_cutover_v106 g ON g.singleton
+                    WHERE p.permit_id=? AND p.organization_id=? AND p.request_id=? AND p.chat_id=?
+                      AND p.state='RECORDED_ONLY' AND g.mode='SEALED'
+                      AND p.authority_epoch=e.authority_epoch AND p.all_holds_epoch=e.all_holds_epoch
+                    FOR SHARE OF p,e,g
+                )
+                INSERT INTO public.lab_replay_slot
+                SELECT permit_id,organization_id,request_id,chat_id,resource_version
+                FROM candidate WHERE expires_at>clock_timestamp()
+                ON CONFLICT DO NOTHING
+                """)) {
+                statement.setQueryTimeout(8);
+                statement.setObject(1, id);
+                statement.setObject(2, tenant);
+                statement.setObject(3, REQUEST);
+                statement.setObject(4, CHAT);
+                boolean inserted = statement.executeUpdate() == 1;
+                if (commit && inserted) c.commit();
+                else c.rollback();
+                return inserted;
+            } catch (SQLException ex) {
+                c.rollback();
+                throw ex;
+            }
+        }
+    }
+
     private static String record(UUID permit, UUID nonce, int epochOffset) {
         return """
             INSERT INTO public.erasure_execution_permits_v106
