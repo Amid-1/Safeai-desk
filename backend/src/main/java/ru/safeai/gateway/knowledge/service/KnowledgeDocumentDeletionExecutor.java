@@ -294,6 +294,11 @@ public class KnowledgeDocumentDeletionExecutor {
         requiredGate().check(claim.organizationId(), claim.knowledgeBaseId(), claim.documentId());
     }
 
+    private KnowledgePermit permit(Claim claim) {
+        return new KnowledgePermit(claim.id(), claim.organizationId(), claim.knowledgeBaseId(), claim.documentId(),
+                claim.requestedByUserId(), claim.expectedVersion(), claim.token());
+    }
+
     private void processClaim(Claim claim, boolean propagateFailures) {
         try {
             // Инвентаризация фиксируется в БД до необратимых операций
@@ -306,6 +311,12 @@ public class KnowledgeDocumentDeletionExecutor {
                 return;
             }
 
+            // An independent commit is mandatory before the first external side effect.
+            if (!requiredGate().legacyTest()
+                    && org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+                throw new IllegalStateException("Reservation must commit independently");
+            }
+            transactions.executeWithoutResult(tx -> permit(claim).reserve(jdbc, requiredGate(), true));
             checkReview(claim);
             requireTombstoneJournal().publishDocumentIntent(
                     claim.id(),
@@ -443,7 +454,7 @@ public class KnowledgeDocumentDeletionExecutor {
      * Штатный захват следующей готовой операции.
      */
     private Claim claim() {
-        if (!requiredGate().permitsLegacyClaims()) return null;
+        if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
 
         List<Claim> results = jdbc.query("""
@@ -486,7 +497,7 @@ public class KnowledgeDocumentDeletionExecutor {
      * Не затрагивает другие элементы очереди.
      */
     private Claim claim(UUID operationId) {
-        if (!requiredGate().permitsLegacyClaims()) return null;
+        if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
 
         List<Claim> results = jdbc.query("""
@@ -625,7 +636,7 @@ public class KnowledgeDocumentDeletionExecutor {
                 claim.documentId()
         );
 
-        if (!matchesInventory(claim, null)) {
+        if (hasInventoryMismatch(claim, null)) {
             requireTerminalTransition(claim, "NEEDS_REVIEW", "INVENTORY_MISMATCH");
             return false;
         }
@@ -634,8 +645,8 @@ public class KnowledgeDocumentDeletionExecutor {
 
     // Сверяем множества в одном снимке. Для отдельного ключа требуем также
     // положительное доказательство принадлежности (оба множества не пусты).
-    private boolean matchesInventory(Claim claim, String key) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
+    private boolean hasInventoryMismatch(Claim claim, String key) {
+        return !Boolean.TRUE.equals(jdbc.queryForObject("""
                 WITH target AS (
                     SELECT ?::uuid AS org, ?::uuid AS base, ?::uuid AS doc,
                            ?::uuid AS op, ?::text AS wanted
@@ -654,7 +665,7 @@ public class KnowledgeDocumentDeletionExecutor {
                 SELECT (wanted IS NULL OR EXISTS (SELECT FROM expected))
                    AND NOT EXISTS (SELECT * FROM actual EXCEPT SELECT * FROM expected)
                    AND NOT EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM actual)
-                   AND NOT EXISTS (SELECT FROM expected WHERE storage_key IS NULL OR btrim(storage_key)='')
+                   AND NOT EXISTS (SELECT FROM expected WHERE btrim(storage_key)='')
                    AND NOT EXISTS (
                        SELECT FROM public.knowledge_document_versions v JOIN expected USING(storage_key)
                         WHERE (v.organization_id,v.knowledge_base_id,v.document_id)
@@ -675,7 +686,8 @@ public class KnowledgeDocumentDeletionExecutor {
     private void fenceObject(Claim claim, String key) {
         requireRenewedLease(claim);
         checkReview(claim);
-        if (!matchesInventory(claim, key)) {
+        permit(claim).reserve(jdbc, requiredGate(), false);
+        if (hasInventoryMismatch(claim, key)) {
             throw new IllegalStateException("INVENTORY_MISMATCH");
         }
     }
@@ -691,7 +703,8 @@ public class KnowledgeDocumentDeletionExecutor {
         assertDeletionLeaseUnderDocumentLock(claim);
 
         checkReview(claim);
-        if (!matchesInventory(claim, null)) {
+        permit(claim).reserve(jdbc, requiredGate(), false);
+        if (hasInventoryMismatch(claim, null)) {
             throw new IllegalStateException("INCOMPLETE_ERASURE_INVENTORY");
         }
 
@@ -886,6 +899,7 @@ public class KnowledgeDocumentDeletionExecutor {
                 """, claim.id());
 
         requireTerminalTransition(claim, "DELETED", null);
+        permit(claim).finish(jdbc, requiredGate());
 
         return true;
     }

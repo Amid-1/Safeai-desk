@@ -147,6 +147,11 @@ public class KnowledgeBaseDeletionExecutor {
         }
     }
 
+    private KnowledgePermit permit(Claim claim) {
+        return new KnowledgePermit(claim.id(), claim.orgId(), claim.baseId(), null,
+                claim.requestedByUserId(), claim.expectedVersion(), claim.token());
+    }
+
     private void processClaim(Claim claim, boolean propagateFailures) {
         try {
             // The transactional V89 trigger queues the external COMMITTED receipt
@@ -166,7 +171,7 @@ public class KnowledgeBaseDeletionExecutor {
     }
 
     private Claim claim() {
-        if (!requiredGate().permitsLegacyClaims()) return null;
+        if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
         List<Claim> claimed = jdbc.query("""
                 WITH candidate AS (
@@ -191,7 +196,7 @@ public class KnowledgeBaseDeletionExecutor {
     }
 
     private Claim claim(UUID operationId) {
-        if (!requiredGate().permitsLegacyClaims()) return null;
+        if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
         List<Claim> claimed = jdbc.query("""
                 WITH candidate AS (
@@ -292,6 +297,7 @@ public class KnowledgeBaseDeletionExecutor {
             return;
         }
 
+        permit(claim).reserve(jdbc, requiredGate(), true);
         // Transaction-local fencing: V82 trigger checks the same live DB lease.
         jdbc.queryForObject("SELECT set_config('safeai.knowledge.base_erasure_operation', ?, true)",
                 String.class, claim.id().toString());
@@ -304,6 +310,7 @@ public class KnowledgeBaseDeletionExecutor {
             throw new IllegalStateException("BASE_DELETION_NOT_APPLIED");
         }
         transition(claim, "DELETED", null);
+        permit(claim).finish(jdbc, requiredGate());
     }
 
     private void requireLease(Claim claim) {

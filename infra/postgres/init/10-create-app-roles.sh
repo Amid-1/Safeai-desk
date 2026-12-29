@@ -466,6 +466,26 @@ SELECT format(
     :'app_user'
 )
 \gexec
+
+DO $knowledge_bootstrap$
+BEGIN
+    PERFORM pg_advisory_xact_lock(115,729);
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='safeai_knowledge_verifier') THEN
+        CREATE ROLE safeai_knowledge_verifier NOLOGIN NOINHERIT NOSUPERUSER
+            NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname='safeai_knowledge_verifier'
+               AND (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole
+                    OR rolreplication OR rolbypassrls OR rolconfig IS NOT NULL))
+        OR EXISTS (SELECT FROM pg_auth_members WHERE 'safeai_knowledge_verifier'::regrole IN (roleid,member))
+    THEN RAISE EXCEPTION 'Unsafe Knowledge verifier'; END IF;
+    IF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname='knowledge_guard') THEN
+        CREATE SCHEMA knowledge_guard AUTHORIZATION safeai_migrator;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname='knowledge_guard'
+                   AND nspowner='safeai_migrator'::regrole)
+    THEN RAISE EXCEPTION 'Unexpected Knowledge schema owner'; END IF;
+END $knowledge_bootstrap$;
 SQL
 
 unset SAFEAI_MIGRATOR_PASSWORD SAFEAI_APP_PASSWORD PGPASSWORD bootstrap_password

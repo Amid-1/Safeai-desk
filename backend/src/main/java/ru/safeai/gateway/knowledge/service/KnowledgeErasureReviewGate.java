@@ -18,14 +18,28 @@ import java.util.UUID;
 final class KnowledgeErasureReviewGate {
     private final JdbcTemplate reader;
     private final boolean production;
+    private final boolean legacyTest;
+    private final String pin;
 
     KnowledgeErasureReviewGate(JdbcTemplate reader, Environment environment) {
         this.reader = reader;
         production = ProductionEnvironmentCondition.isProduction(environment);
+        pin = environment.getProperty("safeai.knowledge.permit.spki", "");
+        legacyTest = !production && pin.isEmpty()
+                && java.util.Arrays.equals(environment.getActiveProfiles(), new String[]{"test"});
     }
 
-    boolean permitsLegacyClaims() {
-        return !production;
+    boolean blocksClaims() {
+        return production || (!legacyTest && pin.isBlank());
+    }
+
+    boolean legacyTest() {
+        return legacyTest;
+    }
+
+    String pin() {
+        if (blocksClaims() || legacyTest) throw new SecurityException("PERMIT unavailable");
+        return pin;
     }
 
     void checkActor(SafeAiUserPrincipal actor, UUID base) {
@@ -53,12 +67,12 @@ final class KnowledgeErasureReviewGate {
     }
 
     void check(UUID org, UUID base, UUID document) {
-        if (production || !Boolean.TRUE.equals(reader.queryForObject("""
+        if (blocksClaims() || !Boolean.TRUE.equals(reader.queryForObject("""
                 WITH target AS (SELECT ?::uuid AS org, ?::uuid AS base, ?::uuid AS doc)
                 SELECT NOT EXISTS (
                     SELECT FROM public.erasure_requests_v103 q, target
                     WHERE q.organization_id=org
-                      AND (q.state='SUBMITTED' OR EXISTS (
+                      AND ((? AND q.state='SUBMITTED') OR EXISTS (
                           SELECT FROM public.erasure_review_holds_v105 h
                           WHERE h.request_id=q.id AND h.organization_id=q.organization_id
                             AND h.released_at IS NULL))
@@ -69,7 +83,7 @@ final class KnowledgeErasureReviewGate {
                                 SELECT FROM public.knowledge_documents d
                                 WHERE d.organization_id=org AND d.knowledge_base_id=base
                                   AND d.id=q.resource_id))))))
-                """, Boolean.class, org, base, document))) {
+                """, Boolean.class, org, base, document, legacyTest))) {
             throw new ConflictException("Удаление требует независимого допуска и проверки удержаний.");
         }
     }

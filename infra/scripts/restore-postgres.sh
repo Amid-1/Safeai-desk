@@ -52,6 +52,15 @@ $inventory_restore$;
 SQL
 }
 inventory_restore_guard
+# This cluster-level latch survives pg_restore --clean, even if restore or bootstrap fails.
+    docker compose --env-file "$env_file" -f "$compose_file" exec -T postgres \
+      sh -euc 'export PGPASSWORD="$(tr -d "\r\n" < /run/secrets/postgres_bootstrap_password)"; psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+BEGIN;
+SELECT pg_advisory_xact_lock(114,729);
+SELECT format('ALTER DATABASE %I SET safeai.knowledge_restore = %L',
+              current_database(),'RESTORING') \gexec
+COMMIT;
+SQL
 echo 'Restoring live database from encrypted backup; this is destructive.'
 age --decrypt --identity "$SAFEAI_BACKUP_AGE_IDENTITY_FILE" "$backup_file" \
     | docker compose --env-file "$env_file" -f "$compose_file" exec -T postgres \
@@ -76,6 +85,14 @@ bootstrap_id="$(docker compose --env-file "$env_file" -f "$compose_file" ps -aq 
 exit_code="$(docker wait "$bootstrap_id")"
 [[ "$exit_code" == 0 ]] || { echo "db-bootstrap failed ($exit_code)" >&2; exit 1; }
 inventory_restore_guard
+    docker compose --env-file "$env_file" -f "$compose_file" exec -T postgres \
+      sh -euc 'export PGPASSWORD="$(tr -d "\r\n" < /run/secrets/postgres_bootstrap_password)"; psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+BEGIN;
+SELECT pg_advisory_xact_lock(114,729);
+SELECT format('ALTER DATABASE %I SET safeai.knowledge_restore = %L',
+              current_database(),gen_random_uuid()::text) \gexec
+COMMIT;
+SQL
 cat <<'NOTICE'
 RESTORE COMMAND COMPLETED; APPLICATION REMAINS OFFLINE.
 Before restoring service, perform the independent WORM/deletion-journal
