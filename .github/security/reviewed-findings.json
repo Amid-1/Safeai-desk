@@ -104,6 +104,22 @@
       "line": 43,
       "content_sha256": "76c8a0f5d2bbf35ea0bb85f9f49438515d6a051d161c9835fdf6392a1e3b86f9",
       "reason": "loopback_port_reservation"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "private-key",
+      "path": ".github/security/semgrep-rules/default.yml",
+      "line": 1465,
+      "content_sha256": "cc8ced7631bc2386d210e78dd98c977c0e097c8a2a09cfdf999bc0ffc79e2d52",
+      "reason": "semgrep_multiline_detection_pattern"
+    },
+    {
+      "scanner": "gitleaks",
+      "rule": "slack-webhook-url",
+      "path": ".github/security/semgrep-rules/default.yml",
+      "line": 1683,
+      "content_sha256": "cc8ced7631bc2386d210e78dd98c977c0e097c8a2a09cfdf999bc0ffc79e2d52",
+      "reason": "semgrep_public_slack_sample"
     }
   ]
 }

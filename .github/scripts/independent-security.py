@@ -96,6 +96,8 @@ def targets(root: Path, scope: str) -> list[str]:
 # Reviewed findings are not hidden from the report. An exact whole-file SHA-256,
 # rule and location bind each disposition; new or changed findings remain blocking.
 REASONS = frozenset({
+    'semgrep_multiline_detection_pattern',
+    'semgrep_public_slack_sample',
     'pem_parser_marker', 'invalid_pem_fixture', 'synthetic_idempotency_fixture',
     'synthetic_uuid_fixture', 'deliberately_invalid_token_example', 'invalid_pem_template',
     'public_signature_verification_vector', 'bound_prepared_statement',
