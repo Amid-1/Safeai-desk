@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'infra/scripts/audit-checkpoint-archive.py'
@@ -33,42 +34,41 @@ def key(root, name):
     return path
 
 
-class FakeS3(archive.S3):
-    def __init__(self, trust, clock):
-        super().__init__('safeai-test-archive', '123456789012', trust, 1)
-        self.clock, self.objects = clock, {}
-        self.markers = False
-        self.mode = 'COMPLIANCE'
-        self.versioning = 'Enabled'
-        self.tags = [{'Key': 'SafeAIPurpose', 'Value': 'audit-checkpoint'}]
+def fake_s3(trust, clock):
+    store = archive.S3('safeai-test-archive', '123456789012', trust, 1)
+    store.clock, store.objects = clock, {}
+    store.markers = False
+    store.mode = 'COMPLIANCE'
+    store.versioning = 'Enabled'
+    store.tags = [{'Key': 'SafeAIPurpose', 'Value': 'audit-checkpoint'}]
 
-    def call(self, command, *args):
+    def call(command, *args):
         def value(option):
             return args[args.index(option) + 1]
 
         if command == 'get-bucket-versioning':
-            return {'Status': self.versioning}
+            return {'Status': store.versioning}
         if command == 'get-object-lock-configuration':
             return {'ObjectLockConfiguration': {'ObjectLockEnabled': 'Enabled', 'Rule': {
-                'DefaultRetention': {'Days': 1, 'Mode': self.mode}}}}
+                'DefaultRetention': {'Days': 1, 'Mode': store.mode}}}}
         if command == 'get-bucket-tagging':
-            return {'TagSet': self.tags}
+            return {'TagSet': store.tags}
         if command == 'list-object-versions':
             return {'IsTruncated': False, 'Versions': [obj['metadata'] for obj in
-                    self.objects.get(value('--prefix'), [])], 'DeleteMarkers': [{}] if self.markers else []}
+                    store.objects.get(value('--prefix'), [])], 'DeleteMarkers': [{}] if store.markers else []}
         name = value('--key')
         if command == 'put-object':
-            assert value('--if-none-match') == '*' and name not in self.objects
+            assert value('--if-none-match') == '*' and name not in store.objects
             assert value('--object-lock-mode') == 'COMPLIANCE'
             assert value('--server-side-encryption') == 'AES256'
             data = Path(value('--body')).read_bytes()
             assert value('--checksum-sha256') == archive.b64(bytes.fromhex(archive.sha(data)))
-            version = 'v' + str(len(self.objects) + 1)
-            self.objects[name] = [dict(data=data, metadata=dict(Key=name, VersionId=version,
-                IsLatest=True, LastModified=archive.stamp(self.clock)),
+            version = 'v' + str(len(store.objects) + 1)
+            store.objects[name] = [dict(data=data, metadata=dict(Key=name, VersionId=version,
+                IsLatest=True, LastModified=archive.stamp(store.clock)),
                 retention=dict(Mode='COMPLIANCE', RetainUntilDate=value('--object-lock-retain-until-date')))]
             return {'VersionId': version}
-        obj = next(o for o in self.objects[name] if o['metadata']['VersionId'] == value('--version-id'))
+        obj = next(o for o in store.objects[name] if o['metadata']['VersionId'] == value('--version-id'))
         version = obj['metadata']['VersionId']
         if command == 'get-object-retention':
             return {'Retention': obj['retention']}
@@ -78,6 +78,9 @@ class FakeS3(archive.S3):
             Path(args[-1]).write_bytes(obj['data'])
             return {'VersionId': version}
         raise AssertionError(command)
+
+    store.call = call
+    return store
 
 
 class ArchiveTest(unittest.TestCase):
@@ -96,7 +99,7 @@ class ArchiveTest(unittest.TestCase):
         genesis = manifest([self.a, self.b], None, self.clock - timedelta(seconds=5))
         self.trust = archive.Trust(DATASET, archive.sha(archive.private_der(self.root)),
                                   archive.sha(archive.private_der(self.retention)), genesis.sha256)
-        self.store = FakeS3(self.trust, self.clock)
+        self.store = fake_s3(self.trust, self.clock)
         self.record = archive.create_envelope(dict(kind='bundle', sequence=0, previous=None, permit=None),
                                              genesis, self.root, self.trust)
         self.pin = self.publish(self.record)
@@ -179,6 +182,86 @@ class ArchiveTest(unittest.TestCase):
         with self.assertRaises(archive.Invalid):
             self.publish(self.bundle([self.b], permit=approval_pin, delta=4), self.pin)
 
+    def test_missing_rows_handles_interleaving_and_exhaustion(self):
+        previous = manifest([self.a, self.c], None, self.clock)
+        for rows, absent in (([], [self.a, self.c]), ([self.b], [self.a, self.c]),
+                             ([self.b, self.c], [self.a]), ([self.a, self.b], [self.c])):
+            current = manifest(rows, previous.sha256, self.clock)
+            self.assertEqual([list(item) for item in absent], archive.missing_rows(previous, current))
+        altered = manifest([self.b, (C, '0' * 64)], previous.sha256, self.clock)
+        with self.assertRaises(archive.Invalid):
+            archive.missing_rows(previous, altered)
+
+    def test_rejects_empty_chain_and_unpaired_receipts(self):
+        permit = self.approval()
+        bundle = self.bundle([self.a, self.b])
+        with self.assertRaises(archive.Invalid):
+            archive.verify_chain(self.store, None, self.trust)
+        with self.assertRaises(archive.Invalid):
+            archive.validate_candidate(self.store, permit, None, self.trust)
+        with self.assertRaises(archive.Invalid):
+            archive.validate_link(bundle, self.record, None, self.trust)
+        with self.assertRaises(archive.Invalid):
+            archive.validate_link(bundle, self.record, self.pin, self.trust, permit, None)
+        with self.assertRaises(archive.Invalid):
+            archive.validate_link(bundle, self.record, self.pin, self.trust, None, self.pin)
+
+    def test_receipt_requires_complete_typed_json_without_coercion(self):
+        path = self.root.parent / 'receipt.json'
+        path.write_bytes(archive.line(self.pin))
+        receipt = archive.read_pin(path, self.trust, 'bundle')
+        self.assertEqual(self.pin, receipt)
+        self.assertEqual(path.read_bytes(), archive.line(receipt))
+        for field in self.pin:
+            incomplete = self.pin.copy()
+            del incomplete[field]
+            with self.subTest(missing=field), self.assertRaises(archive.Invalid):
+                archive.validate_pin(incomplete, self.trust)
+            malformed = {**self.pin, field: None}
+            with self.subTest(null=field), self.assertRaises(archive.Invalid):
+                archive.validate_pin(malformed, self.trust)
+        for value in (False, True, 0.0, '0', -1, archive.MAX_STEPS + 1):
+            with self.subTest(sequence=value), self.assertRaises(archive.Invalid):
+                archive.validate_pin(dict(self.pin, sequence=value), self.trust)
+        with self.assertRaises(archive.Invalid):
+            archive.validate_pin(dict(self.pin, extra='unknown'), self.trust)
+        with self.assertRaises(archive.Invalid):
+            archive.read_pin(path, self.trust, 'permit')
+
+    def test_malformed_embedded_references_and_permit_items_are_denied(self):
+        references: tuple[object, ...] = (False, {}, [], self.pin, dict(self.pin, kind='permit', sequence=True))
+        for reference in references:
+            record = self.bundle([self.a, self.b], permit=reference)
+            with self.subTest(reference=reference), self.assertRaises(archive.Invalid):
+                archive.validate_candidate(self.store, record, self.pin, self.trust)
+        items: tuple[object, ...] = (None, {}, [A], [A, None], [None, self.a[1]], [A, self.a[1], 'extra'])
+        for item in items:
+            with self.subTest(item=item), self.assertRaises(archive.Invalid):
+                self.approval(items=[item])
+
+    def test_malformed_s3_versions_never_confirm_or_allow_replacement(self):
+        malformed: tuple[dict[str, object], ...] = (
+            {'Versions': None}, {'Versions': {}}, {'Versions': [None]}, {'DeleteMarkers': None},
+        )
+        for fields in malformed:
+            response = {'IsTruncated': False, **fields}
+            with patch.object(self.store, 'call', return_value=response) as call:
+                with self.assertRaises(archive.Invalid):
+                    self.store.store(self.record)
+                call.assert_called_once()
+                self.assertEqual('list-object-versions', call.call_args.args[0])
+        for invalid in (None, 'null', '', 'bad id'):
+            with patch.object(self.store, 'call') as call:
+                with self.assertRaises(archive.Invalid):
+                    self.store.confirm(self.record, invalid, archive.now())
+                call.assert_not_called()
+        self.store.objects[self.store.key('bundle', 0)][0]['retention'] = None
+        with self.assertRaises(archive.Invalid):
+            self.store.read(self.pin)
+        self.store.objects.clear()
+        with self.assertRaises(archive.Invalid):
+            self.store.confirm(self.record, self.pin['version_id'], archive.now())
+
     def test_delete_markers_duplicate_versions_and_no_overwrites(self):
         with self.assertRaises(archive.Invalid):
             self.store.store(self.record)
@@ -229,6 +312,8 @@ class ArchiveTest(unittest.TestCase):
         bad = root / 'bad.sig'
         bad.write_bytes(b'0' * 64)
         wrong = [str(bad) if part == str(signature) else part for part in options]
+        self.assertEqual(1, subprocess.run(options[:-4] + options[-2:], capture_output=True).returncode)
+        self.assertFalse(output.exists())
         self.assertEqual(1, subprocess.run(wrong, capture_output=True).returncode)
         self.assertFalse(output.exists())
         result = subprocess.run(options, capture_output=True)

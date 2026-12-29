@@ -30,6 +30,11 @@ final class LabBrowserOidc {
     }
 
     StepUpOidc.Verified authenticate(UUID subject, String nonce, Instant started, Clock clock) throws Exception {
+        return authenticate(subject, nonce, started, clock, null);
+    }
+
+    StepUpOidc.Verified authenticate(UUID subject, String nonce, Instant started, Clock clock,
+                                     java.util.function.Consumer<String> isolatedBrowser) throws Exception {
         String state = random();
         String verifier = random();
         String challenge = StepUpOidc.urlEncode(MessageDigest.getInstance("SHA-256")
@@ -77,7 +82,26 @@ final class LabBrowserOidc {
                 + "&" + LabHttp.form(Map.of("claims", "{\"id_token\":{\"acr\":{\"essential\":true,\"values\":[\"2\"]}}}"));
             System.out.println("Complete password + WebAuthn for the expected lab user. No token or URL is logged.");
             // On macOS /usr/bin/open avoids headless AWT problems. No shell expansion.
-            if (System.getProperty("os.name").startsWith("Mac")) {
+            if (isolatedBrowser != null) {
+                // A fresh profile per participant. Keep the authorization parameters out of process arguments.
+                String entry = "/" + random();
+                var unused = new java.util.concurrent.atomic.AtomicBoolean(true);
+                callback.createContext(entry, request -> {
+                    try {
+                        if ("GET".equals(request.getRequestMethod()) && entry.equals(request.getRequestURI().toString())
+                            && java.util.List.of("localhost:18882").equals(request.getRequestHeaders().get("Host"))
+                            && unused.compareAndSet(true, false)) {
+                            request.getResponseHeaders().set("Cache-Control", "no-store");
+                            request.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+                            request.getResponseHeaders().set("Location", url);
+                            request.sendResponseHeaders(302, -1);
+                        } else request.sendResponseHeaders(400, -1);
+                    } finally {
+                        request.close();
+                    }
+                });
+                isolatedBrowser.accept("http://localhost:18882" + entry);
+            } else if (System.getProperty("os.name").startsWith("Mac")) {
                 var process = new ProcessBuilder("/usr/bin/open", url)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();

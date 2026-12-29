@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.integration;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import io.minio.ListObjectsArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
@@ -30,6 +32,7 @@ import ru.safeai.gateway.knowledge.storage.KnowledgeStorageProperties;
 import ru.safeai.gateway.knowledge.storage.KnowledgeStorageType;
 import ru.safeai.gateway.knowledge.storage.S3ObjectStorage;
 import ru.safeai.gateway.testsupport.AbstractPostgresIntegrationTest;
+import ru.safeai.gateway.testsupport.PostgresTestMigrationBootstrap;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -83,6 +86,44 @@ class KnowledgeBaseDeletionRealJvmCrashIntegrationTest
 
     @Test
     void actualJvmKillAfterVerifiedPurgeThenSecondJvmRecovers() throws Exception {
+        // Shared Testcontainers loads the routine ACL only. The child uses the application
+        // login for the review query, independently of its V89 deletion worker connection.
+        assertThat(POSTGRES.isRunning()).isTrue();
+        assertThat(POSTGRES.getContainerId()).isNotBlank();
+        assertThat(POSTGRES.getDatabaseName()).isEqualTo("safeai_test");
+        var owner = PostgresTestMigrationBootstrap.migrationDataSource(POSTGRES);
+        try (var connection = owner.getConnection(); var acl = connection.createStatement()) {
+            assertThat(connection.getAutoCommit()).isTrue();
+            boolean needsGrant;
+            try (var rows = acl.executeQuery("""
+                    SELECT current_database()='safeai_test' AND session_user='safeai_migrator'
+                               AND current_user=session_user,
+                           has_any_column_privilege('safeai_app', 'public.knowledge_documents', 'SELECT')
+                    """)) {
+                assertThat(rows.next() && rows.getBoolean(1)).isTrue();
+                needsGrant = !rows.getBoolean(2);
+                assertThat(rows.wasNull()).isFalse();
+            }
+            if (needsGrant) {
+                acl.execute("""
+                        GRANT SELECT (id, organization_id, knowledge_base_id)
+                        ON public.knowledge_documents TO safeai_app
+                        """);
+            }
+            try {
+                exerciseCrashAndRecovery();
+            } finally {
+                if (needsGrant) {
+                    acl.execute("""
+                            REVOKE SELECT (id, organization_id, knowledge_base_id)
+                            ON public.knowledge_documents FROM safeai_app
+                            """);
+                }
+            }
+        }
+    }
+
+    private void exerciseCrashAndRecovery() throws Exception {
         // The Spring context must not have enabled any erasure executor.
         for (String flag : List.of(
                 "safeai.knowledge.deletion.accept-enabled",
@@ -146,8 +187,8 @@ class KnowledgeBaseDeletionRealJvmCrashIntegrationTest
                 SafeAiUserPrincipal principal = SafeAiUserPrincipal.accessTokenPrincipal(
                         actor, PLATFORM_ORGANIZATION_ID, 0L, 0L,
                         Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
-                KnowledgeBaseDeletionService service = new KnowledgeBaseDeletionService(
-                        jdbcTemplate, audit, true, true, true, true);
+                KnowledgeBaseDeletionService service = reviewed(jdbcTemplate, new KnowledgeBaseDeletionService(
+                        jdbcTemplate, audit, true, true, true, true));
                 KnowledgeBaseDeletionResponse accepted = new TransactionTemplate(transactionManager)
                         .execute(tx -> service.accept(base, 0L,
                                 "real-jvm-kill-" + nonce, principal));
@@ -268,6 +309,8 @@ class KnowledgeBaseDeletionRealJvmCrashIntegrationTest
         builder.environment().put("SAFEAI_SIGKILL_TEST_JDBC_URL", POSTGRES.getJdbcUrl());
         // Crash and recovery must use the same isolated SQL role as production,
         // not the Testcontainers administrator that would bypass the V89 fence.
+        builder.environment().put("SAFEAI_SIGKILL_TEST_READER", "safeai_app");
+        builder.environment().put("SAFEAI_SIGKILL_TEST_READER_PASSWORD", "test-only-app-password");
         builder.environment().put("SAFEAI_SIGKILL_TEST_DB_USER", "safeai_knowledge_erasure_worker");
         builder.environment().put("SAFEAI_SIGKILL_TEST_DB_PASSWORD", "test-only-knowledge-worker-password");
         builder.environment().put("SAFEAI_SIGKILL_TEST_S3_ENDPOINT", endpoint);

@@ -84,6 +84,12 @@ jobs:
         working-directory: .
         run: python3 .github/scripts/check-message-unified-reports.py backend/target/surefire-reports
 
+      - name: R3b.5g.1 — контрольные сценарии без внешних учётных данных
+        working-directory: .
+        run: |
+          python3 -B .github/scripts/test_message_live.py
+          python3 -B infra/identity-lab/message_live.py --controls
+
       - name: Контроль всех локальных IT и инвентаризация модулей
         working-directory: .
         run: python3 .github/scripts/check-backend-test-discovery.py

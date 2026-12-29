@@ -7,6 +7,7 @@ const STATES = ['DELETING', 'NEEDS_REVIEW', 'BLOCKED_BY_RETENTION', 'DELETED'] a
 export type KnowledgeDeletionState = typeof STATES[number]
 export type KnowledgeDocumentDeletion = {
     operationId: string
+    receiptState?: 'PENDING' | 'DELIVERING' | 'DELIVERED'
     documentId: string
     state: KnowledgeDeletionState
     createdAt: string
@@ -20,6 +21,10 @@ function parseDeletion(raw: unknown): KnowledgeDocumentDeletion {
     return {
         operationId: expectUuid(data.operationId, 'documentDeletion.operationId'),
         documentId: expectUuid(data.documentId, 'documentDeletion.documentId'),
+        ...(data.receiptState == null ? {} : {
+            receiptState: expectEnum(data.receiptState, 'deletion.receiptState',
+                ['PENDING', 'DELIVERING', 'DELIVERED'] as const),
+        }),
         state: expectEnum(data.state, 'documentDeletion.state', STATES),
         createdAt: expectInstant(data.createdAt, 'documentDeletion.createdAt'),
         completedAt: data.completedAt === null ? null

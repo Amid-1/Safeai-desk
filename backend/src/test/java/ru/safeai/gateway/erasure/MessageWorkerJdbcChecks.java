@@ -27,6 +27,52 @@ final class MessageWorkerJdbcChecks {
     static void run(PostgreSQLContainer pg, Connection root, Connection migrator, MessageReviewReader reader,
                     MessageExecutionResourceReader resources, MessageReviewReader.Observation decision,
                     MessageExecutionResourceReader.Resource resource) throws Exception {
+        trial(pg, root, migrator, reader, resources, decision, resource, MessageWorkerJdbcChecks::synthetic);
+        System.out.println("MESSAGE UNIFIED JDBC PASS");
+    }
+
+    record Issued(MessageIdentityAuthority identity, MessageTrustChecks.Fixture fixture) { }
+
+    @FunctionalInterface
+    interface Factory {
+        Issued issue(Path directory, MessageIdentitySourceIT.Service service, MessageIssuerSourceChecks issuer,
+                     MessageReviewReader reader, MessageExecutionResourceReader resources,
+                     MessageReviewReader.Observation decision, MessageExecutionResourceReader.Resource resource)
+                throws Exception;
+    }
+
+    private static Issued synthetic(Path directory, MessageIdentitySourceIT.Service service,
+                                    MessageIssuerSourceChecks issuer, MessageReviewReader reader,
+                                    MessageExecutionResourceReader resources, MessageReviewReader.Observation decision,
+                                    MessageExecutionResourceReader.Resource resource) throws Exception {
+        var b = decision.binding();
+        var permit = decision.permitId();
+        var pair = service.prepare(b,permit);
+        var clock = Clock.tick(Clock.systemUTC(), java.time.Duration.ofNanos(1000));
+        var identity = service.current(b,pair,pair.consumedAt(),pair.consumedAt().plusSeconds(14));
+        var f = new MessageTrustChecks.Fixture(directory,b,permit,pair.consumedAt(),
+                clock, (candidate,evidence,plan,snapshot,pin) -> {
+            var fresh = reader.observe(b.operationId()).orElseThrow();
+            var actual = resources.observe(resource.selector()).orElseThrow().resource();
+            assertEquals(resource,actual);
+            assertEquals(b,fresh.binding());
+            assertEquals(permit,fresh.permitId());
+            assertTrue(fresh.matches(actual,clock.instant()));
+            assertTrue(identity.current(b,permit,candidate.issuedAt(),candidate.expiresAt(),clock.instant()));
+            assertTrue(new MessageExecutionPermitVerifier(clock).verifyBeforeSigning(
+                    candidate,permit,b,snapshot,pin,evidence,plan));
+            var source = observationCommitment(permit,b,snapshot,pin,candidate.expiresAt());
+            var frame = digest(permitFrame(candidate,plan,evidence));
+            issuer.publish(candidate,source);
+            issuer.reserve(candidate,evidence,plan,source,frame);
+            assertFalse(issuer.current(candidate,source,frame,"00".repeat(32)));
+        });
+        return new Issued(identity, f);
+    }
+
+    static void trial(PostgreSQLContainer pg, Connection root, Connection migrator, MessageReviewReader reader,
+                      MessageExecutionResourceReader resources, MessageReviewReader.Observation decision,
+                      MessageExecutionResourceReader.Resource resource, Factory factory) throws Exception {
         assertEquals(DB, pg.getDatabaseName());
         assertEquals(DB, migrator.getCatalog());
         var receipts = MessageReviewReaderIT.login(pg,root,"safeai_message_receipt_reader_lab");
@@ -39,26 +85,12 @@ final class MessageWorkerJdbcChecks {
         assertNull(receiptReader.read(b.operationId()));
         Path directory = Files.createTempDirectory("safeai-unified-");
         try (var service = MessageIdentitySourceIT.start(); var issuer = MessageIssuerSourceChecks.start()) {
-            var pair = service.prepare(b,permit);
-            var clock = Clock.tick(Clock.systemUTC(), java.time.Duration.ofNanos(1000));
-            var identity = service.current(b,pair,pair.consumedAt(),pair.consumedAt().plusSeconds(14));
-            var f = new MessageTrustChecks.Fixture(directory,b,permit,pair.consumedAt(),
-                    clock, (candidate,evidence,plan,snapshot,pin) -> {
-                var fresh = reader.observe(b.operationId()).orElseThrow();
-                var actual = resources.observe(resource.selector()).orElseThrow().resource();
-                assertEquals(resource,actual);
-                assertEquals(b,fresh.binding());
-                assertEquals(permit,fresh.permitId());
-                assertTrue(fresh.matches(actual,clock.instant()));
-                assertTrue(identity.current(b,permit,candidate.issuedAt(),candidate.expiresAt(),clock.instant()));
-                assertTrue(new MessageExecutionPermitVerifier(clock).verifyBeforeSigning(
-                        candidate,permit,b,snapshot,pin,evidence,plan));
-                var source = observationCommitment(permit,b,snapshot,pin,candidate.expiresAt());
-                var frame = digest(permitFrame(candidate,plan,evidence));
-                issuer.publish(candidate,source);
-                issuer.reserve(candidate,evidence,plan,source,frame);
-                assertFalse(issuer.current(candidate,source,frame,"00".repeat(32)));
-            });
+            var result = factory.issue(directory, service, issuer, reader, resources, decision, resource);
+            var identity = result.identity();
+            var f = result.fixture();
+            var clock = f.clock;
+            assertEquals(b, f.binding);
+            assertEquals(permit, f.envelope.permitId());
             var e = f.envelope;
             var p = f.proofs.get(3);
             var plan = new PermitPlan(p.keyId(),p.nonce(),p.issuedAt(),p.expiresAt());
@@ -73,11 +105,14 @@ final class MessageWorkerJdbcChecks {
             assertTrue(identity.current(b,permit,e.issuedAt(),e.expiresAt(),clock.instant()));
             assertTrue(reader.observe(b.operationId()).orElseThrow().matches(resource, clock.instant()));
             assertEquals(resource,resources.observe(resource.selector()).orElseThrow().resource());
-            issuer.finish(e,frame,commitment);
+            if (!f.externalPermit()) {
+                issuer.finish(e,frame,commitment);
+                assertFalse(trust.current(e,permit,b,f.proofs)); // signed head predates terminal outcome
+                f.publishMeasurement(measure.read());
+            }
+            // An external issuer already persisted and independently confirmed the exact outcome.
             assertTrue(issuer.current(e,source,frame,commitment));
             assertFalse(issuer.current(e,source,frame,"00".repeat(32)));
-            assertFalse(trust.current(e,permit,b,f.proofs)); // signed head predates terminal outcome
-            f.publishMeasurement(measure.read());
             assertTrue(trust.current(e,permit,b,f.proofs));
             try (var stmt = migrator.prepareStatement("INSERT INTO public.message_admission_r3b VALUES " + VALUES)) {
                 bind(stmt,1,e,f.proofs);
@@ -142,7 +177,6 @@ final class MessageWorkerJdbcChecks {
             }
             Files.delete(directory);
         }
-        System.out.println("MESSAGE UNIFIED JDBC PASS");
     }
 
     // Test observer hashes the two disposable tables in one snapshot, outside the write transaction.

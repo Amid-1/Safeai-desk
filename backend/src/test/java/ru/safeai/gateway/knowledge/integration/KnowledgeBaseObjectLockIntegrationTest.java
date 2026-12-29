@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.integration;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import io.minio.EnableObjectLegalHoldArgs;
 import io.minio.GetBucketVersioningArgs;
 import io.minio.GetObjectRetentionArgs;
@@ -125,8 +127,8 @@ class KnowledgeBaseObjectLockIntegrationTest extends AbstractPostgresIntegration
         SafeAiUserPrincipal admin = SafeAiUserPrincipal.accessTokenPrincipal(
                 actor, PLATFORM_ORGANIZATION_ID, 0L, 0L,
                 Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
-        KnowledgeBaseDeletionService service = new KnowledgeBaseDeletionService(
-                jdbcTemplate, audit, true, true, true, true);
+        KnowledgeBaseDeletionService service = reviewed(jdbcTemplate, new KnowledgeBaseDeletionService(
+                jdbcTemplate, audit, true, true, true, true));
         KnowledgeBaseDeletionResponse accepted = new TransactionTemplate(transactionManager)
                 .execute(tx -> service.accept(base, 0L, "no-lock-" + UUID.randomUUID(), admin));
         assertThat(accepted).isNotNull();
@@ -242,8 +244,8 @@ class KnowledgeBaseObjectLockIntegrationTest extends AbstractPostgresIntegration
                 SafeAiUserPrincipal admin = SafeAiUserPrincipal.accessTokenPrincipal(
                         actor, PLATFORM_ORGANIZATION_ID, 0L, 0L,
                         Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
-                KnowledgeBaseDeletionService service = new KnowledgeBaseDeletionService(
-                        jdbcTemplate, audit, true, true, true, true);
+                KnowledgeBaseDeletionService service = reviewed(jdbcTemplate, new KnowledgeBaseDeletionService(
+                        jdbcTemplate, audit, true, true, true, true));
                 String idempotencyKey = "lock-e2e-" + UUID.randomUUID();
                 KnowledgeBaseDeletionResponse accepted = new TransactionTemplate(transactionManager)
                         .execute(tx -> service.accept(base, 0L, idempotencyKey, admin));
@@ -300,15 +302,15 @@ class KnowledgeBaseObjectLockIntegrationTest extends AbstractPostgresIntegration
     }
 
     private KnowledgeDocumentDeletionExecutor documentWorker(ObjectStorage storage) {
-        return new KnowledgeDocumentDeletionExecutor(erasureConnections.jdbc(),
+        return reviewed(jdbcTemplate, new KnowledgeDocumentDeletionExecutor(erasureConnections.jdbc(),
                 erasureConnections.transactionManager(), storage, null,
-                KnowledgeErasureTestJournal.INSTANCE);
+                KnowledgeErasureTestJournal.INSTANCE));
     }
 
     private KnowledgeBaseDeletionExecutor baseWorker() {
-        return new KnowledgeBaseDeletionExecutor(erasureConnections.jdbc(),
+        return reviewed(jdbcTemplate, new KnowledgeBaseDeletionExecutor(erasureConnections.jdbc(),
                 erasureConnections.transactionManager(), true, null,
-                KnowledgeErasureTestJournal.INSTANCE);
+                KnowledgeErasureTestJournal.INSTANCE));
     }
 
     private UUID documentOperation(UUID base, UUID document) {

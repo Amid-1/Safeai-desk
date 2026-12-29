@@ -269,6 +269,7 @@ export function KnowledgeBaseDeleteAction({base, onAccepted}: {
     // polling не должен перезапускаться только из-за новой ссылки на объект.
     const operationId = operation?.operationId
     const operationState = operation?.state
+    const awaitingReceipt = operation?.receiptState === 'PENDING' || operation?.receiptState === 'DELIVERING'
     const operationBaseId = operation?.knowledgeBaseId
 
     useEffect(() => {
@@ -276,7 +277,7 @@ export function KnowledgeBaseDeleteAction({base, onAccepted}: {
             !open
             || !operationId
             || operationBaseId !== base.id
-            || operationState === 'DELETED'
+            || (operationState === 'DELETED' && !awaitingReceipt)
         ) {
             return
         }
@@ -330,6 +331,7 @@ export function KnowledgeBaseDeleteAction({base, onAccepted}: {
         open,
         operationId,
         operationState,
+        awaitingReceipt,
         operationBaseId,
         base.id,
     ])

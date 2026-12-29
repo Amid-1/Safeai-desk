@@ -29,11 +29,20 @@ final class MessageTrustChecks {
         void reserve(Envelope e, List<Proof> proofs, PermitPlan plan, Snapshot trust, ExternalPin pin) throws Exception;
     }
 
+    @FunctionalInterface
+    interface FinalIssuer {
+        Proof issue(Envelope envelope, List<Proof> evidence, PermitPlan plan, Snapshot trust, ExternalPin pin)
+                throws Exception;
+    }
+
+    record ExternalPermit(String keyId, String publicKeyHex, FinalIssuer issuer) { }
+
     static final class Fixture {
         final Binding binding;
         final Envelope envelope;
         final List<Proof> proofs;
         final Clock clock;
+        private final ExternalPermit external;
         final Path file;
         final Head initial;
         final KeyPair root = keys();
@@ -52,9 +61,18 @@ final class MessageTrustChecks {
 
         Fixture(Path path, Binding binding, UUID permitId, Instant issued, Clock clock,
                 BeforeSignature before) throws Exception {
+            this(path, binding, permitId, issued, clock, before, null);
+        }
+
+        Fixture(Path path, Binding binding, UUID permitId, Instant issued, Clock clock,
+                BeforeSignature before, ExternalPermit external) throws Exception {
             this.binding = binding;
             this.clock = clock;
-            for (Purpose p : Purpose.values()) signing.put(p, keys());
+            this.external = external;
+            if (external != null && before != null) throw new IllegalArgumentException("Only one issuer");
+            for (Purpose p : Purpose.values()) {
+                if (external == null || p != Purpose.PERMIT) signing.put(p, keys());
+            }
             publish(1, false);
             envelope = new Envelope(permitId, binding, 1, head.pin().snapshotDigest(),
                     issued, issued.plusSeconds(14));
@@ -73,8 +91,9 @@ final class MessageTrustChecks {
             var keys = new ArrayList<TrustedKey>();
             Instant from = clock.instant().minusSeconds(10), until = clock.instant().plusSeconds(120);
             for (Purpose p : Purpose.values()) {
-                keys.add(new TrustedKey(p, p.name(), hex(signing.get(p)), from, until,
-                        revoke && p == Purpose.PERMIT));
+                boolean managed = external != null && p == Purpose.PERMIT;
+                keys.add(new TrustedKey(p, managed ? external.keyId() : p.name(),
+                        managed ? external.publicKeyHex() : hex(signing.get(p)), from, until, revoke && p == Purpose.PERMIT));
             }
             var unsigned = new Snapshot(binding.deploymentId(), revision, from, until, keys, NONE);
             snapshot = new Snapshot(binding.deploymentId(), revision, from, until, keys,
@@ -88,6 +107,15 @@ final class MessageTrustChecks {
         private List<Proof> signAll(Envelope e, BeforeSignature before) throws Exception {
             var list = new ArrayList<Proof>();
             for (Purpose p : Purpose.values()) {
+                if (p == Purpose.PERMIT && external != null) {
+                    var plan = new PermitPlan(external.keyId(), UUID.randomUUID(), e.issuedAt(), e.expiresAt());
+                    Proof issued = external.issuer().issue(e, List.copyOf(list), plan, snapshot, head.pin());
+                    check(issued.purpose() == p && issued.keyId().equals(plan.keyId())
+                            && issued.nonce().equals(plan.nonce()) && issued.issuedAt().equals(plan.issuedAt())
+                            && issued.expiresAt().equals(plan.expiresAt()));
+                    list.add(issued);
+                    continue;
+                }
                 var proof = new Proof(p, p.name(), UUID.randomUUID(), e.issuedAt(), e.expiresAt(), NONE);
                 if (p == Purpose.PERMIT && before != null) {
                     var plan = new PermitPlan(proof.keyId(),proof.nonce(),proof.issuedAt(),proof.expiresAt());
@@ -98,6 +126,8 @@ final class MessageTrustChecks {
             }
             return List.copyOf(list);
         }
+
+        boolean externalPermit() { return external != null; }
 
         void rotate() throws Exception {
             signing.put(Purpose.PERMIT, keys());

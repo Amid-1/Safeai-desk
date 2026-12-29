@@ -26,10 +26,7 @@ final class MessageIssuerSourceChecks implements AutoCloseable {
     private final PostgreSQLContainer container;
     private final DataSource fixtureObserver;
     private final DataSource publisher;
-    private final DataSource source;
-    private final DataSource reserver;
-    private final DataSource verifier;
-    private final DataSource journal;
+    private final Accounts accounts;
 
     static MessageIssuerSourceChecks start() throws Exception {
         var pg = new PostgreSQLContainer(DockerImageName.parse(IMAGE).asCompatibleSubstituteFor("postgres"))
@@ -50,22 +47,24 @@ final class MessageIssuerSourceChecks implements AutoCloseable {
         fixtureObserver = root;
         var ddl = Files.readString(Path.of(
                 "../attestation-service/sql/message-permit-lab/0001__isolated_message_journal.sql"));
-        DataSource writer;
         try (var c = root.getConnection(); var s = c.createStatement()) {
             if (!DB.equals(c.getCatalog())) throw new SQLException("Unexpected issuer fixture target");
             c.setAutoCommit(false);
             s.execute(ddl);
-            publisher = login(c, root.getUrl(), "safeai_message_source_publisher");
-            source = login(c, root.getUrl(), "safeai_message_source_reader");
-            reserver = login(c, root.getUrl(), "safeai_message_reserver");
-            writer = login(c, root.getUrl(), "safeai_message_outcome_writer");
-            verifier = login(c, root.getUrl(), "safeai_message_outcome_verifier");
-            journal = login(c, root.getUrl(), "safeai_message_journal_reader");
+            String url = root.getUrl();
+            if (url == null || url.isBlank()) throw new SQLException("Missing issuer fixture URL");
+            publisher = login(c, url, "safeai_message_source_publisher");
+            accounts = new Accounts(
+                    login(c, url, "safeai_message_source_reader"),
+                    login(c, url, "safeai_message_reserver"),
+                    login(c, url, "safeai_message_outcome_writer"),
+                    login(c, url, "safeai_message_outcome_verifier"),
+                    login(c, url, "safeai_message_journal_reader"));
             c.commit();
         }
         // The negative-outcome writer must never be able to attest VERIFIED.
         try {
-            query(writer,false,FINISH,UUID.randomUUID(),"00".repeat(32),"VERIFIED","11".repeat(32));
+            query(accounts().writer(), false,FINISH,UUID.randomUUID(),"00".repeat(32),"VERIFIED","11".repeat(32));
             throw new AssertionError("Unexpected writer authority");
         } catch (SQLException failure) {
             if (!"42501".equals(failure.getSQLState())) throw failure;
@@ -107,6 +106,13 @@ final class MessageIssuerSourceChecks implements AutoCloseable {
         }
     }
 
+    record Accounts(DataSource source, DataSource reserver, DataSource writer, DataSource verifier,
+                    DataSource journal) { }
+
+    Accounts accounts() {
+        return accounts;
+    }
+
     void publish(Envelope e, String sourceHash) throws SQLException {
         require(query(publisher,false,"SELECT message_permit_lab.publish_source(?,?,?,?)",
                 e.binding().operationId(),e.permitId(),sourceHash,e.expiresAt().atOffset(ZoneOffset.UTC))
@@ -114,7 +120,7 @@ final class MessageIssuerSourceChecks implements AutoCloseable {
     }
 
     private boolean published(Envelope e, String sourceHash) throws SQLException {
-        return query(source,true,"SELECT message_permit_lab.check_source(?,?,?,?)",
+        return query(accounts().source(), true,"SELECT message_permit_lab.check_source(?,?,?,?)",
                 e.binding().operationId(),e.permitId(),sourceHash,e.expiresAt().atOffset(ZoneOffset.UTC));
     }
 
@@ -128,19 +134,19 @@ final class MessageIssuerSourceChecks implements AutoCloseable {
         UUID[] refs = {e.permitId(), e.binding().operationId(), e.binding().requestId(), plan.nonce(),
                 nonces.get(Purpose.IDENTITY), nonces.get(Purpose.MANIFEST), nonces.get(Purpose.INDEPENDENT_DECISION)};
         require(published(e,sourceHash)
-                && query(reserver,false,"SELECT message_permit_lab.reserve_start(?,?,?)",refs,frameHash,sourceHash)
-                && query(journal,true,"SELECT message_permit_lab.confirm_start(?,?,?)",refs,frameHash,sourceHash));
+                && query(accounts().reserver(), false,"SELECT message_permit_lab.reserve_start(?,?,?)",refs,frameHash,sourceHash)
+                && query(accounts().journal(), true,"SELECT message_permit_lab.confirm_start(?,?,?)",refs,frameHash,sourceHash));
     }
 
     void finish(Envelope e, String frameHash, String commitment) throws SQLException {
-        require(query(verifier,false,FINISH,e.permitId(),frameHash,"VERIFIED",commitment)
-                && query(journal,true,CONFIRM,e.permitId(),frameHash,"VERIFIED",commitment));
+        require(query(accounts().verifier(), false,FINISH,e.permitId(),frameHash,"VERIFIED",commitment)
+                && query(accounts().journal(), true,CONFIRM,e.permitId(),frameHash,"VERIFIED",commitment));
     }
 
     boolean current(Envelope e, String sourceHash, String frameHash, String commitment) {
         try {
             return published(e,sourceHash)
-                    && query(journal,true,CONFIRM,e.permitId(),frameHash,"VERIFIED",commitment);
+                    && query(accounts().journal(), true,CONFIRM,e.permitId(),frameHash,"VERIFIED",commitment);
         } catch (SQLException failure) {
             return false;
         }

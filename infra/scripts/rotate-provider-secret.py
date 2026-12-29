@@ -9,6 +9,7 @@ import re
 import secrets
 import stat
 import sys
+import warnings
 
 NAMES = {"openai": "openai_api_key", "anthropic": "anthropic_api_key",
          "ocr": "knowledge_ocr_api_key"}
@@ -16,7 +17,17 @@ GID = 21001
 MAX_BYTES = 4096
 
 
-def validate_key(raw):
+def read_key(*, from_stdin: bool) -> bytes:
+    if from_stdin:
+        return sys.stdin.buffer.read(MAX_BYTES + 2)
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise ValueError("Interactive terminal required; or use --stdin")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return getpass.getpass("New provider credential: ").encode("ascii")
+
+
+def validate_key(raw: bytes) -> bytes:
     key = raw.removesuffix(b"\n")
     if (not 16 <= len(key) <= MAX_BYTES
             or not re.fullmatch(rb"[A-Za-z0-9._=+/~\-]+", key)
@@ -84,7 +95,7 @@ def rotate(directory, name, key, *, uid=0, gid=GID):
         os.close(fd)
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", choices=NAMES)
     parser.add_argument("--secrets-dir", type=Path, default=Path("/etc/safeai/secrets"))
@@ -99,16 +110,7 @@ def main():
             return 0
         if os.geteuid() != 0:
             raise ValueError("Run as root on the deployment host")
-        if args.stdin:
-            key = sys.stdin.buffer.read(MAX_BYTES + 2)
-        else:
-            if not sys.stdin.isatty() or not sys.stderr.isatty():
-                raise ValueError("Interactive terminal required; or use --stdin")
-            import warnings
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", getpass.GetPassWarning)
-                key = getpass.getpass("New provider credential: ").encode("ascii")
-        rotate(args.secrets_dir, NAMES[args.provider], key)
+        rotate(args.secrets_dir, NAMES[args.provider], read_key(from_stdin=args.stdin))
     except (OSError, ValueError, EOFError, KeyboardInterrupt, getpass.GetPassWarning):
         # Never print a raw exception; it could include an input value.
         print("BLOCKED: rotation failed; verify permissions, input and exclusive lock.", file=sys.stderr)

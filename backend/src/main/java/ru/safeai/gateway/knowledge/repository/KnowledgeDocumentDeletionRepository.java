@@ -24,28 +24,48 @@ public class KnowledgeDocumentDeletionRepository {
 
     public Optional<Request> findByKey(UUID organizationId, String idempotencyKey) {
         return first(jdbc.query("""
-                SELECT * FROM public.knowledge_document_deletions_v78
+                SELECT d.*, (SELECT r.state FROM public.knowledge_erasure_commit_outbox_v89 r
+                              WHERE r.kind='DOCUMENT' AND r.operation_id=d.id
+                                AND r.organization_id=d.organization_id AND r.knowledge_base_id=d.knowledge_base_id
+                                AND r.document_id=d.document_id AND r.expected_version=d.expected_version
+                                AND r.requested_by_user_id=d.requested_by_user_id) AS receipt_state
+                FROM public.knowledge_document_deletions_v78 d
                 WHERE organization_id = ? AND idempotency_key = ?
                 """, this::map, organizationId, idempotencyKey));
     }
 
     public Optional<Request> findByDocument(UUID organizationId, UUID documentId) {
         return first(jdbc.query("""
-                SELECT * FROM public.knowledge_document_deletions_v78
+                SELECT d.*, (SELECT r.state FROM public.knowledge_erasure_commit_outbox_v89 r
+                              WHERE r.kind='DOCUMENT' AND r.operation_id=d.id
+                                AND r.organization_id=d.organization_id AND r.knowledge_base_id=d.knowledge_base_id
+                                AND r.document_id=d.document_id AND r.expected_version=d.expected_version
+                                AND r.requested_by_user_id=d.requested_by_user_id) AS receipt_state
+                FROM public.knowledge_document_deletions_v78 d
                 WHERE organization_id = ? AND document_id = ?
                 """, this::map, organizationId, documentId));
     }
 
     public Optional<Request> findById(UUID organizationId, UUID knowledgeBaseId, UUID operationId) {
         return first(jdbc.query("""
-                SELECT * FROM public.knowledge_document_deletions_v78
+                SELECT d.*, (SELECT r.state FROM public.knowledge_erasure_commit_outbox_v89 r
+                              WHERE r.kind='DOCUMENT' AND r.operation_id=d.id
+                                AND r.organization_id=d.organization_id AND r.knowledge_base_id=d.knowledge_base_id
+                                AND r.document_id=d.document_id AND r.expected_version=d.expected_version
+                                AND r.requested_by_user_id=d.requested_by_user_id) AS receipt_state
+                FROM public.knowledge_document_deletions_v78 d
                 WHERE organization_id = ? AND knowledge_base_id = ? AND id = ?
                 """, this::map, organizationId, knowledgeBaseId, operationId));
     }
 
     public List<KnowledgeDocumentDeletionResponse> listByBase(UUID organizationId, UUID knowledgeBaseId) {
         return jdbc.query("""
-                SELECT * FROM public.knowledge_document_deletions_v78
+                SELECT d.*, (SELECT r.state FROM public.knowledge_erasure_commit_outbox_v89 r
+                              WHERE r.kind='DOCUMENT' AND r.operation_id=d.id
+                                AND r.organization_id=d.organization_id AND r.knowledge_base_id=d.knowledge_base_id
+                                AND r.document_id=d.document_id AND r.expected_version=d.expected_version
+                                AND r.requested_by_user_id=d.requested_by_user_id) AS receipt_state
+                FROM public.knowledge_document_deletions_v78 d
                 WHERE organization_id=? AND knowledge_base_id=?
                 ORDER BY created_at DESC, id DESC LIMIT 50
                 """, (rs, row) -> map(rs, row).response(), organizationId, knowledgeBaseId);
@@ -75,7 +95,7 @@ public class KnowledgeDocumentDeletionRepository {
                 rs.getLong("expected_version"),
                 rs.getString("state"),
                 rs.getTimestamp("created_at").toInstant(),
-                completedAt == null ? null : completedAt.toInstant()
+                completedAt == null ? null : completedAt.toInstant(), rs.getString("receipt_state")
         );
     }
 
@@ -86,10 +106,10 @@ public class KnowledgeDocumentDeletionRepository {
     public record Request(UUID id, UUID organizationId, UUID knowledgeBaseId,
                           UUID documentId, String idempotencyKey, long expectedVersion,
                           String state, java.time.Instant createdAt,
-                          java.time.Instant completedAt) {
+                          java.time.Instant completedAt, String receiptState) {
         public KnowledgeDocumentDeletionResponse response() {
             return new KnowledgeDocumentDeletionResponse(
-                    id, documentId, state, createdAt, completedAt);
+                    id, documentId, state, createdAt, completedAt, receiptState);
         }
     }
 }

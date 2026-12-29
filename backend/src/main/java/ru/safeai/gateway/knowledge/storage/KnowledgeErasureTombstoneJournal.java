@@ -60,7 +60,9 @@ public class KnowledgeErasureTombstoneJournal implements ErasureTombstoneJournal
             @Value("${safeai.knowledge.erasure-journal.enabled:false}") boolean enabled,
             @Value("${safeai.knowledge.erasure-journal.bucket:safeai-erasure-journal}") String bucket,
             @Value("${safeai.knowledge.erasure-journal.object-lock-required:false}") boolean objectLockRequired,
-            @Value("${safeai.knowledge.erasure-journal.min-retention:P7D}") Duration minimumRetention
+            @Value("${safeai.knowledge.erasure-journal.min-retention:P7D}") Duration minimumRetention,
+            @Value("${safeai.knowledge.erasure-journal.access-key:}") String journalAccess,
+            @Value("${safeai.knowledge.erasure-journal.secret-key:}") String journalSecret
     ) {
         this.enabled = enabled;
         this.minimumRetention = Objects.requireNonNull(minimumRetention, "minimumRetention");
@@ -84,9 +86,13 @@ public class KnowledgeErasureTombstoneJournal implements ErasureTombstoneJournal
         if (this.bucket.isBlank() || this.bucket.equals(storage.bucket())) {
             throw new IllegalStateException("Erasure journal must use a distinct, non-empty S3 bucket");
         }
+        if (journalAccess.isBlank() || journalSecret.isBlank()
+                || journalAccess.equals(storage.accessKey()) || journalSecret.equals(storage.secretKey())) {
+            throw new IllegalStateException("Independent erasure journal credentials required");
+        }
         this.client = MinioClient.builder()
                 .endpoint(storage.endpoint())
-                .credentials(storage.accessKey(), storage.secretKey())
+                .credentials(journalAccess, journalSecret)
                 .build();
         try {
             if (!client.bucketExists(BucketExistsArgs.builder().bucket(this.bucket).build())) {
@@ -200,30 +206,28 @@ public class KnowledgeErasureTombstoneJournal implements ErasureTombstoneJournal
             throw new IOException("Cannot serialize erasure tombstone event", failure);
         }
         if (exists(objectName)) {
-            verifySameBody(objectName, body);
-            verifyLockedCurrentVersion(objectName);
+            verifyLockedCurrentVersion(objectName, body);
             return;
         }
+        final String written;
         try {
-            client.putObject(PutObjectArgs.builder()
+            written = client.putObject(PutObjectArgs.builder()
                     .bucket(bucket).object(objectName)
                     .stream(new ByteArrayInputStream(body), body.length, -1)
                     .contentType("application/json")
-                    .build());
+                    .build()).versionId();
         } catch (Exception putFailure) {
             // При потере ответа или конкурентной записи перечитываем событие.
             // Успешным считается только побайтовое совпадение содержимого.
             try {
-                verifySameBody(objectName, body);
-                verifyLockedCurrentVersion(objectName);
+                verifyLockedCurrentVersion(objectName, body);
                 return;
             } catch (IOException verificationFailure) {
                 putFailure.addSuppressed(verificationFailure);
                 throw new IOException("External erasure tombstone write is not confirmed", putFailure);
             }
         }
-        verifySameBody(objectName, body);
-        verifyLockedCurrentVersion(objectName);
+        requireSameVersion(written, verifyLockedCurrentVersion(objectName, body));
     }
 
     /**
@@ -231,7 +235,14 @@ public class KnowledgeErasureTombstoneJournal implements ErasureTombstoneJournal
      * настройки бакета. Изменённый ACL, Governance и отсутствие возможности
      * прочитать retention запрещают считать доказательство сохранённым.
      */
-    private void verifyLockedCurrentVersion(String objectName) throws IOException {
+    static void requireSameVersion(String expected, String observed) throws IOException {
+        if (expected == null || expected.isBlank() || "null".equalsIgnoreCase(expected)
+                || !expected.equals(observed)) {
+            throw new IOException("Erasure journal version missing or changed");
+        }
+    }
+
+    private String verifyLockedCurrentVersion(String objectName, byte[] body) throws IOException {
         try {
             StatObjectResponse stat = client.statObject(StatObjectArgs.builder()
                     .bucket(bucket).object(objectName).build());
@@ -239,9 +250,13 @@ public class KnowledgeErasureTombstoneJournal implements ErasureTombstoneJournal
                     || "null".equalsIgnoreCase(stat.versionId())) {
                 throw new IOException("Erasure journal versionId is missing");
             }
+            verifySameBody(objectName, body, stat.versionId());
             Retention retention = client.getObjectRetention(GetObjectRetentionArgs.builder()
                     .bucket(bucket).object(objectName).versionId(stat.versionId()).build());
             verifyComplianceRetention(retention, minimumRetention, Instant.now());
+            requireSameVersion(stat.versionId(), client.statObject(StatObjectArgs.builder()
+                    .bucket(bucket).object(objectName).build()).versionId());
+            return stat.versionId();
         } catch (IOException failure) {
             throw failure;
         } catch (Exception failure) {
@@ -297,10 +312,10 @@ public class KnowledgeErasureTombstoneJournal implements ErasureTombstoneJournal
         }
     }
 
-    private void verifySameBody(String objectName, byte[] expected) throws IOException {
+    private void verifySameBody(String objectName, byte[] expected, String version) throws IOException {
         try (InputStream input = client.getObject(GetObjectArgs.builder()
-                .bucket(bucket).object(objectName).build())) {
-            byte[] actual = input.readAllBytes();
+                .bucket(bucket).object(objectName).versionId(version).build())) {
+            byte[] actual = input.readNBytes(expected.length + 1);
             if (!MessageDigest.isEqual(actual, expected)) {
                 throw new IOException("External erasure journal contains a conflicting immutable event");
             }

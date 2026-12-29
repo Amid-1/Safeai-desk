@@ -9,7 +9,6 @@ import ru.safeai.gateway.audit.AuditEventType;
 import ru.safeai.gateway.audit.service.AuditEventService;
 import ru.safeai.gateway.common.exception.BadRequestException;
 import ru.safeai.gateway.common.exception.ConflictException;
-import ru.safeai.gateway.common.exception.ForbiddenOperationException;
 import ru.safeai.gateway.common.exception.ResourceNotFoundException;
 import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
 import ru.safeai.gateway.knowledge.dto.KnowledgeBaseDeletionResponse;
@@ -25,6 +24,18 @@ import java.util.UUID;
 /** Transactional acceptance of KB deletion; never performs external object-store I/O. */
 @Service
 public class KnowledgeBaseDeletionService {
+    private KnowledgeErasureReviewGate reviewGate;
+
+    private KnowledgeErasureReviewGate requiredGate() {
+        if (reviewGate == null) throw new IllegalStateException("Knowledge review gate is unavailable");
+        return reviewGate;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void installReviewGate(KnowledgeErasureReviewGate gate) {
+        this.reviewGate = java.util.Objects.requireNonNull(gate);
+    }
+
     private final JdbcTemplate jdbc;
     private final AuditEventService audit;
     private final boolean baseAcceptEnabled;
@@ -88,35 +99,21 @@ public class KnowledgeBaseDeletionService {
             throw new BadRequestException("Неверные If-Match или Idempotency-Key.");
         }
         UUID orgId = actor.getOrganizationId();
+        requiredGate().checkActor(actor, null);
         List<KnowledgeBaseDeletionResponse> prior = findByKey(orgId, idempotencyKey);
         if (!prior.isEmpty()) {
             return exactReplay(prior.getFirst(), baseId, expectedVersion);
         }
 
-        // Existing security lock order is organization before Knowledge Base.
-        List<Boolean> organizations = jdbc.query("""
-                SELECT enabled FROM public.organizations WHERE id=? FOR SHARE
-                """, (rs, n) -> rs.getBoolean(1), orgId);
-        if (organizations.size() != 1 || !organizations.getFirst()) {
-            throw new ConflictException("Организация недоступна.");
-        }
-        // Revalidate the persisted role under the same transaction after the
-        // request-time principal was authenticated. Serialize with revocation.
-        List<String> roles = jdbc.query("""
-                SELECT r.name FROM public.users u
-                JOIN public.user_roles ur ON ur.user_id=u.id
-                JOIN public.roles r ON r.id=ur.role_id
-                WHERE u.id=? AND u.organization_id=? AND u.enabled
-                FOR SHARE OF u, ur
-                """, (rs, n) -> rs.getString(1), actor.getId(), orgId);
-        if (!roles.equals(List.of("ADMIN"))) {
-            throw new ForbiddenOperationException("Права администратора были изменены.");
-        }
+        // checkActor already holds organization, user and role locks.
         List<Base> bases = jdbc.query("""
                 SELECT id, version, lifecycle_state FROM public.knowledge_bases
                  WHERE id=? AND organization_id=? FOR UPDATE
                 """, (rs, n) -> new Base(rs.getObject("id", UUID.class),
                 rs.getLong("version"), rs.getString("lifecycle_state")), baseId, orgId);
+        // Повтор мог ждать блокировку до фиксации первой заявки.
+        var afterLock = findByKey(orgId, idempotencyKey);
+        if (!afterLock.isEmpty()) return exactReplay(afterLock.getFirst(), baseId, expectedVersion);
         if (bases.isEmpty()) throw new ResourceNotFoundException("База знаний не найдена.");
         Base base = bases.getFirst();
         if (!"AVAILABLE".equals(base.lifecycle())) {
@@ -126,6 +123,7 @@ public class KnowledgeBaseDeletionService {
             throw new ConflictException("База изменена. Обновите данные и повторите действие.");
         }
 
+        requiredGate().check(orgId, baseId, null);
         ErasureAdmissionPolicy.requireAllowed(jdbc, ErasureAdmissionPolicy.Scope.KNOWLEDGE);
         UUID operationId = UUID.randomUUID();
         int inserted = jdbc.update("""
@@ -155,47 +153,56 @@ public class KnowledgeBaseDeletionService {
 
         // All children are enqueued within the SAME transaction as base disable.
         // Existing document deletions are reused and monitored, never duplicated.
-        List<Child> children = jdbc.query("""
-                SELECT id, lifecycle_state, version FROM public.knowledge_documents
-                 WHERE organization_id=? AND knowledge_base_id=? ORDER BY id FOR UPDATE
-                """, (rs, n) -> new Child(rs.getObject("id", UUID.class),
-                rs.getString("lifecycle_state"), rs.getLong("version")), orgId, baseId);
-        for (Child child : children) {
-            if (!"AVAILABLE".equals(child.lifecycle())) {
-                if (!Boolean.TRUE.equals(jdbc.queryForObject("""
-                        SELECT EXISTS(SELECT 1 FROM public.knowledge_document_deletions_v78
-                        WHERE organization_id=? AND knowledge_base_id=? AND document_id=?)
-                        """, Boolean.class, orgId, baseId, child.id()))) {
-                    throw new IllegalStateException("DELETING_DOCUMENT_WITHOUT_OPERATION");
+        UUID cursor = null;
+        int count = 0;
+        while (true) {
+            List<Child> children = jdbc.query("""
+                    SELECT id, lifecycle_state, version FROM public.knowledge_documents
+                     WHERE organization_id=? AND knowledge_base_id=? AND (?::uuid IS NULL OR id>?)
+                    ORDER BY id LIMIT 128 FOR UPDATE
+                    """, (rs, n) -> new Child(rs.getObject("id", UUID.class),
+                    rs.getString("lifecycle_state"), rs.getLong("version")), orgId, baseId, cursor, cursor);
+            if (children.isEmpty()) break;
+            cursor = children.getLast().id();
+            count = Math.addExact(count, children.size());
+            for (Child child : children) {
+                if (!"AVAILABLE".equals(child.lifecycle())) {
+                    if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                            SELECT EXISTS(SELECT 1 FROM public.knowledge_document_deletions_v78
+                            WHERE organization_id=? AND knowledge_base_id=? AND document_id=?)
+                            """, Boolean.class, orgId, baseId, child.id()))) {
+                        throw new IllegalStateException("DELETING_DOCUMENT_WITHOUT_OPERATION");
+                    }
+                    continue;
                 }
-                continue;
-            }
-            UUID childId = UUID.randomUUID();
-            String childKey = "base:" + operationId + ":" + child.id();
-            if (jdbc.update("""
-                    INSERT INTO public.knowledge_document_deletions_v78
-                        (id,organization_id,knowledge_base_id,document_id,
-                         requested_by_user_id,idempotency_key,expected_version)
-                    VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
-                    """, childId, orgId, baseId, child.id(), actor.getId(),
-                    childKey, child.version()) != 1) {
-                throw new ConflictException("Документ уже поставлен на удаление.");
-            }
-            if (jdbc.update("""
-                    UPDATE public.knowledge_documents
-                       SET enabled=false,lifecycle_state='DELETING',version=version+1
-                     WHERE id=? AND knowledge_base_id=? AND organization_id=?
-                       AND lifecycle_state='AVAILABLE' AND version=?
-                    """, child.id(), baseId, orgId, child.version()) != 1) {
-                throw new IllegalStateException("DOCUMENT_DELETION_ACCEPTANCE_RACE");
+                UUID childId = UUID.randomUUID();
+                String childKey = "base:" + operationId + ":" + child.id();
+                if (jdbc.update("""
+                        INSERT INTO public.knowledge_document_deletions_v78
+                            (id,organization_id,knowledge_base_id,document_id,
+                             requested_by_user_id,idempotency_key,expected_version)
+                        VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                        """, childId, orgId, baseId, child.id(), actor.getId(),
+                        childKey, child.version()) != 1) {
+                    throw new ConflictException("Документ уже поставлен на удаление.");
+                }
+                if (jdbc.update("""
+                        UPDATE public.knowledge_documents
+                           SET enabled=false,lifecycle_state='DELETING',version=version+1
+                         WHERE id=? AND knowledge_base_id=? AND organization_id=?
+                           AND lifecycle_state='AVAILABLE' AND version=?
+                        """, child.id(), baseId, orgId, child.version()) != 1) {
+                    throw new IllegalStateException("DOCUMENT_DELETION_ACCEPTANCE_RACE");
+                }
             }
         }
+        int documentCount = count;
         // Audit intent must commit with both parent and children; no best-effort swallow.
         audit.recordPrincipalSnapshot(actor, orgId,
                 AuditEventType.KNOWLEDGE_BASE_DELETION_REQUESTED,
                 () -> Map.of("knowledgeBaseId", baseId.toString(),
                         "operationId", operationId.toString(),
-                        "documentCount", children.size()));
+                        "documentCount", documentCount));
         return byOperation(orgId, baseId, operationId);
     }
 
@@ -203,7 +210,12 @@ public class KnowledgeBaseDeletionService {
     @PreAuthorize("hasRole('ADMIN')")
     public List<KnowledgeBaseDeletionResponse> list(SafeAiUserPrincipal actor) {
         return jdbc.query("""
-                SELECT * FROM public.knowledge_base_deletions_v82
+                SELECT d.*, (SELECT r.state FROM public.knowledge_erasure_commit_outbox_v89 r
+                              WHERE r.kind='BASE' AND r.operation_id=d.id
+                                AND r.organization_id=d.organization_id AND r.knowledge_base_id=d.knowledge_base_id
+                                AND r.document_id IS NULL AND r.expected_version=d.expected_version
+                                AND r.requested_by_user_id=d.requested_by_user_id) AS receipt_state
+                FROM public.knowledge_base_deletions_v82 d
                 WHERE organization_id=? ORDER BY created_at DESC,id DESC LIMIT 50
                 """, this::map, actor.getOrganizationId());
     }
@@ -212,7 +224,12 @@ public class KnowledgeBaseDeletionService {
     @PreAuthorize("hasRole('ADMIN')")
     public KnowledgeBaseDeletionResponse current(UUID baseId, SafeAiUserPrincipal actor) {
         List<KnowledgeBaseDeletionResponse> result = jdbc.query("""
-                SELECT * FROM public.knowledge_base_deletions_v82
+                SELECT d.*, (SELECT r.state FROM public.knowledge_erasure_commit_outbox_v89 r
+                              WHERE r.kind='BASE' AND r.operation_id=d.id
+                                AND r.organization_id=d.organization_id AND r.knowledge_base_id=d.knowledge_base_id
+                                AND r.document_id IS NULL AND r.expected_version=d.expected_version
+                                AND r.requested_by_user_id=d.requested_by_user_id) AS receipt_state
+                FROM public.knowledge_base_deletions_v82 d
                 WHERE knowledge_base_id=? AND organization_id=?
                 """, this::map, baseId, actor.getOrganizationId());
         if (result.isEmpty()) throw new ResourceNotFoundException("Операция удаления не найдена.");
@@ -228,7 +245,12 @@ public class KnowledgeBaseDeletionService {
 
     private KnowledgeBaseDeletionResponse byOperation(UUID orgId, UUID baseId, UUID operationId) {
         List<KnowledgeBaseDeletionResponse> result = jdbc.query("""
-                SELECT * FROM public.knowledge_base_deletions_v82
+                SELECT d.*, (SELECT r.state FROM public.knowledge_erasure_commit_outbox_v89 r
+                              WHERE r.kind='BASE' AND r.operation_id=d.id
+                                AND r.organization_id=d.organization_id AND r.knowledge_base_id=d.knowledge_base_id
+                                AND r.document_id IS NULL AND r.expected_version=d.expected_version
+                                AND r.requested_by_user_id=d.requested_by_user_id) AS receipt_state
+                FROM public.knowledge_base_deletions_v82 d
                 WHERE organization_id=? AND knowledge_base_id=? AND id=?
                 """, this::map, orgId, baseId, operationId);
         if (result.isEmpty()) throw new ResourceNotFoundException("Операция удаления не найдена.");
@@ -237,7 +259,12 @@ public class KnowledgeBaseDeletionService {
 
     private List<KnowledgeBaseDeletionResponse> findByKey(UUID orgId, String key) {
         return jdbc.query("""
-                SELECT * FROM public.knowledge_base_deletions_v82
+                SELECT d.*, (SELECT r.state FROM public.knowledge_erasure_commit_outbox_v89 r
+                              WHERE r.kind='BASE' AND r.operation_id=d.id
+                                AND r.organization_id=d.organization_id AND r.knowledge_base_id=d.knowledge_base_id
+                                AND r.document_id IS NULL AND r.expected_version=d.expected_version
+                                AND r.requested_by_user_id=d.requested_by_user_id) AS receipt_state
+                FROM public.knowledge_base_deletions_v82 d
                  WHERE organization_id=? AND idempotency_key=?
                 """, this::map, orgId, key);
     }
@@ -260,7 +287,8 @@ public class KnowledgeBaseDeletionService {
         return new KnowledgeBaseDeletionResponse(
                 rs.getObject("id", UUID.class), rs.getObject("knowledge_base_id", UUID.class),
                 rs.getString("state"), rs.getTimestamp("created_at").toInstant(),
-                done == null ? null : done.toInstant(), rs.getString("last_error_code"));
+                done == null ? null : done.toInstant(), rs.getString("last_error_code"),
+                rs.getString("receipt_state"));
     }
 
     private record Base(UUID id, long version, String lifecycle) { }

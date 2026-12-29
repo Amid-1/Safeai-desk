@@ -69,15 +69,33 @@ class MessageIdentitySourceIT {
             stepUp = login(root, "safeai_stepup_lab");
         }
 
+        record Enrolled(UUID owner, UUID approver, DataSource registry, DataSource events, DataSource receipts) { }
+
+        // Two separate principals in the disposable V1 registry. No token, event or consumption fixture.
+        Enrolled enroll(Binding b, UUID ownerSubject, UUID approverSubject) throws SQLException {
+            if (ownerSubject.equals(approverSubject)) throw new SQLException("Distinct subjects required");
+            var ownerBinding = UUID.randomUUID();
+            var approverBinding = UUID.randomUUID();
+            bindActor(b, ownerBinding, ownerSubject, b.ownerId());
+            bindActor(b, approverBinding, approverSubject, b.approverId());
+            return new Enrolled(ownerBinding, approverBinding, login(root, "safeai_idbind_reader"), stepUp, reader);
+        }
+
+        private void bindActor(Binding b, UUID ref, UUID subject, UUID actor) throws SQLException {
+            query(proposer, "SELECT identity_binding.propose(?,?,?,?,?,?)", Long.class,
+                    ref, ISSUER, subject, b.tenantId(), actor, UUID.randomUUID());
+            query(approver, "SELECT identity_binding.approve(?,?)", Long.class, ref, UUID.randomUUID());
+        }
+
         Receipt prepare(Binding b, UUID permit) throws Exception {
             String digest = context(b, permit);
-            for (int n : new int[]{13,16}) {
-                query(proposer, "SELECT identity_binding.propose(?,?,?,?,?,?)", Long.class,
-                        id(n), ISSUER, id(n-1), b.tenantId(), n == 13 ? b.ownerId() : b.approverId(), UUID.randomUUID());
-                query(approver, "SELECT identity_binding.approve(?,?)", Long.class, id(n), UUID.randomUUID());
-            }
-            Event first = event(stepUp, b.operationId(), digest, true);
-            Event second = event(stepUp, b.operationId(), digest, false);
+            // Share the live V1 enrollment path. Only this fixture simulates the V2 events.
+            var actors = enroll(b, id(12), id(15));
+            assertEquals(2L, query(actors.registry(), "SELECT count(*) FROM identity_binding.read_pair(?,?)",
+                    Long.class, actors.owner(), actors.approver()));
+            assertSame(reader, actors.receipts());
+            Event first = event(actors, b.operationId(), digest, true);
+            Event second = event(actors, b.operationId(), digest, false);
             String consume = "SELECT consumed_at FROM step_up_lab.consume_pair(?,?,?,?)";
             Instant issued = query(stepUp, consume, OffsetDateTime.class, b.operationId(), digest,
                     first.event(), second.event()).toInstant();
@@ -94,8 +112,9 @@ class MessageIdentitySourceIT {
             return new MessageIdentityAuthority(proof, proof::policy, reader, clock);
         }
 
-        void revokeOwner() throws SQLException {
-            query(proposer, "SELECT identity_binding.revoke(?,?)", Long.class, id(13), UUID.randomUUID());
+        void revokeOwner(Receipt receipt) throws SQLException {
+            query(proposer, "SELECT identity_binding.revoke(?,?)", Long.class,
+                    receipt.first().binding(), UUID.randomUUID());
         }
 
         @Override public void close() {
@@ -113,6 +132,9 @@ class MessageIdentitySourceIT {
     private static void exercise(Service service) throws Exception {
         var b = binding();
         UUID permit = id(20);
+        UUID subject = id(12);
+        assertThrows(SQLException.class, () -> service.enroll(b, subject, subject));
+        assertEquals(0L, query(service.root, "SELECT count(*) FROM identity_binding.proposals", Long.class));
         var receipt = service.prepare(b,permit);
         Instant issued = receipt.consumedAt();
         Instant expires = issued.plusSeconds(14);
@@ -127,19 +149,20 @@ class MessageIdentitySourceIT {
         assertFalse(verifier.current(b,permit,issued,expires,Instant.now()));
         script(service.root,"REVOKE SELECT ON step_up_lab.events FROM safeai_message_mfa_reader_lab");
         assertTrue(verifier.current(b,permit,issued,expires,Instant.now()));
-        service.revokeOwner();
+        service.revokeOwner(receipt);
         assertFalse(verifier.current(b,permit,issued,expires,Instant.now()));
     }
 
-    private static Event event(DataSource source, UUID operation, String context, boolean owner) throws SQLException {
+    private static Event event(Service.Enrolled actors, UUID operation, String context, boolean owner) throws SQLException {
         int n = owner ? 11 : 14;
         String nonce = owner ? A : C;
         String token = owner ? B : D;
-        OffsetDateTime auth = query(source, "SELECT step_up_lab.start_challenge(?,?,?,?,?,?,?,?)",
-                OffsetDateTime.class,id(n),operation,context,id(13),id(16),owner ? "OWNER" : "APPROVER",
-                nonce,2L).truncatedTo(ChronoUnit.SECONDS);
-        query(source,"SELECT step_up_lab.record_event(?,?,?,?,?)::text",String.class,id(n),id(n+1),nonce,token,auth);
-        return new Event(id(n),id(n+1),id(n+2),nonce,token,auth.toInstant());
+        OffsetDateTime auth = query(actors.events(), "SELECT step_up_lab.start_challenge(?,?,?,?,?,?,?,?)",
+                OffsetDateTime.class, id(n), operation, context, actors.owner(), actors.approver(),
+                owner ? "OWNER" : "APPROVER", nonce, 2L).truncatedTo(ChronoUnit.SECONDS);
+        query(actors.events(), "SELECT step_up_lab.record_event(?,?,?,?,?)::text", String.class,
+                id(n), id(n+1), nonce, token, auth);
+        return new Event(id(n), id(n+1), owner ? actors.owner() : actors.approver(), nonce, token, auth.toInstant());
     }
 
     private static DataSource login(DriverManagerDataSource root, String role) throws SQLException {

@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'infra/scripts/audit-checkpoint.py'
@@ -98,6 +99,30 @@ class AuditCheckpointTest(unittest.TestCase):
         self.assertIn('"missing": 1', self.verify(current, status=2))
         self.advance(current, status=1)
 
+    def test_merge_empty_streams_and_unmatched_tails(self):
+        for before, after, matched, missing, added in (
+                ([], [], 0, 0, 0),
+                ([], self.rows, 0, 0, 2),
+                (self.rows, [], 0, 2, 0),
+                (self.rows[1:], self.rows + [(C, {}, None)], 1, 0, 2),
+                (self.rows + [(C, {}, None)], self.rows[:1], 1, 2, 0)):
+            with self.subTest(matched=matched, missing=missing, added=added):
+                prior = audit.read_manifest(self.manifest('before', before))
+                current = audit.read_manifest(self.manifest('after', after, prior.sha256))
+                self.assertEqual({'matched': matched, 'missing': missing, 'changed': 0,
+                                  'new_unanchored': added}, audit.compare(prior, current))
+
+    def test_missing_signature_is_not_verified_or_published(self):
+        output = self.root / 'missing.sig'
+        args = audit.parser().parse_args(['sign', '--dataset', DATASET, '--genesis',
+                                          '--manifest', str(self.old), '--signature', str(output),
+                                          '--private-key', str(self.private), '--public-key', str(self.public)])
+        with patch.object(audit, 'signature_operation', return_value=None) as operation:
+            with self.assertRaises(audit.Invalid):
+                audit.sign(args)
+            operation.assert_called_once()
+        self.assertFalse(output.exists())
+
     def test_wrong_pin_signature_public_key_and_ancestry(self):
         current = self.manifest('current', self.rows, self.pin)
         self.verify(current, status=1, **{'expected-sha256': '0' * 64})
@@ -152,6 +177,20 @@ class AuditCheckpointTest(unittest.TestCase):
             self.cli('capture', '--psql', fake, '--output', output, status=code)
             self.assertEqual(code == 0, output.exists())
         self.assertEqual(2, audit.read_manifest(output).count)
+
+    def test_missing_export_pipe_stops_process_and_discards_file(self):
+        output = self.root / 'capture'
+        args = audit.parser().parse_args(['capture', '--dataset', DATASET, '--output', str(output)])
+        with patch.object(audit.subprocess, 'Popen') as popen:
+            process = popen.return_value.__enter__.return_value
+            process.stdout = None
+            process.poll.return_value = None
+            with self.assertRaisesRegex(audit.Invalid, 'PostgreSQL export failed'):
+                audit.capture(args)
+            process.kill.assert_called_once_with()
+            process.wait.assert_called_once_with()
+        self.assertFalse(output.exists())
+        self.assertFalse(list(self.root.glob('.audit-checkpoint-*')))
 
 
 if __name__ == '__main__':

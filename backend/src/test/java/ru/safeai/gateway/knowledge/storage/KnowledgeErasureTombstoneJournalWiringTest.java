@@ -174,6 +174,19 @@ class KnowledgeErasureTombstoneJournalWiringTest {
     }
 
     @Test
+    void refusesToReuseDocumentCredentials() {
+        var storage = new KnowledgeStorageProperties(KnowledgeStorageType.S3, null, null,
+                "http://127.0.0.1:9000", "integration-access", "integration-secret", "documents-test");
+        runnerWithStorage(storage).withPropertyValues(
+                "safeai.knowledge.erasure-journal.enabled=true",
+                "safeai.knowledge.erasure-journal.object-lock-required=true",
+                "safeai.knowledge.erasure-journal.access-key=integration-access",
+                "safeai.knowledge.erasure-journal.secret-key=other-secret")
+                .run(context -> assertThat(context.getStartupFailure())
+                        .hasRootCauseMessage("Independent erasure journal credentials required"));
+    }
+
+    @Test
     void enabledJournalRejectsSameBucketAsDocumentStorageBeforeNetworkAccess() {
         KnowledgeStorageProperties storage = new KnowledgeStorageProperties(
                 KnowledgeStorageType.S3, null, null,

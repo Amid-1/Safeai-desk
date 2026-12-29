@@ -29,6 +29,18 @@ import static ru.safeai.gateway.knowledge.service.KnowledgeDeletionDiagnostics.d
 @ConditionalOnProperty(prefix = "safeai.knowledge.base-deletion",
         name = "executor-enabled", havingValue = "true")
 public class KnowledgeBaseDeletionExecutor {
+    private KnowledgeErasureReviewGate reviewGate;
+
+    private KnowledgeErasureReviewGate requiredGate() {
+        if (reviewGate == null) throw new IllegalStateException("Knowledge review gate is unavailable");
+        return reviewGate;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void installReviewGate(KnowledgeErasureReviewGate gate) {
+        this.reviewGate = java.util.Objects.requireNonNull(gate);
+    }
+
     private static final Logger log = LoggerFactory.getLogger(KnowledgeBaseDeletionExecutor.class);
     private static final int MAX_FAILURES = 5;
 
@@ -154,6 +166,7 @@ public class KnowledgeBaseDeletionExecutor {
     }
 
     private Claim claim() {
+        if (!requiredGate().permitsLegacyClaims()) return null;
         UUID token = UUID.randomUUID();
         List<Claim> claimed = jdbc.query("""
                 WITH candidate AS (
@@ -178,6 +191,7 @@ public class KnowledgeBaseDeletionExecutor {
     }
 
     private Claim claim(UUID operationId) {
+        if (!requiredGate().permitsLegacyClaims()) return null;
         UUID token = UUID.randomUUID();
         List<Claim> claimed = jdbc.query("""
                 WITH candidate AS (
@@ -233,8 +247,9 @@ public class KnowledgeBaseDeletionExecutor {
             return;
         }
 
+        requiredGate().check(claim.orgId(), claim.baseId(), null);
         List<String> childStates = jdbc.queryForList("""
-                SELECT state FROM public.knowledge_document_deletions_v78
+                SELECT DISTINCT state FROM public.knowledge_document_deletions_v78
                 WHERE organization_id=? AND knowledge_base_id=?
                 """, String.class, claim.orgId(), claim.baseId());
         if (childStates.contains("BLOCKED_BY_RETENTION")) {
@@ -326,7 +341,8 @@ public class KnowledgeBaseDeletionExecutor {
     private void fail(Claim claim, Exception error) {
         String code = error.getClass().getSimpleName().toUpperCase(Locale.ROOT);
         int nextAttempt = claim.attempts() + 1;
-        String status = nextAttempt >= MAX_FAILURES ? "NEEDS_REVIEW" : "DELETING";
+        String status = error instanceof ru.safeai.gateway.common.exception.ConflictException
+                || nextAttempt >= MAX_FAILURES ? "NEEDS_REVIEW" : "DELETING";
         int backoff = Math.min(900, 10 * (1 << Math.min(nextAttempt, 6)));
         int updated = jdbc.update("""
                 UPDATE public.knowledge_base_deletions_v82

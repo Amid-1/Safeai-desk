@@ -8,6 +8,7 @@ export type KnowledgeErasureOperation = {
     state: KnowledgeDeletionState
     createdAt: string
     completedAt: string | null
+    receiptState?: 'PENDING' | 'DELIVERING' | 'DELIVERED'
     errorCode?: string | null
 }
 
@@ -30,7 +31,7 @@ const STATUS: Record<KnowledgeDeletionState, {title: string; description: string
         description: 'Применяется retention или иное ограничение. Нельзя обходить политику хранения повторным запросом.',
     },
     DELETED: {
-        title: 'Удаление завершено',
+        title: 'Удаление в рабочей БД завершено',
         description: 'Сервер подтвердил конечное состояние операции. Допустимые записи истории и аудита могут сохраняться.',
     },
 }
@@ -63,6 +64,13 @@ export function KnowledgeDeletionProgress({
             </div>
 
             <p>{status.description}</p>
+            {operation.state === 'DELETED' && (
+                <p>{operation.receiptState === 'DELIVERED'
+                    ? 'Внешняя квитанция доставлена.'
+                    : operation.receiptState === 'PENDING' || operation.receiptState === 'DELIVERING'
+                        ? 'Ожидается доставка внешней квитанции.'
+                        : 'Доставка внешней квитанции не подтверждена.'}</p>
+            )}
 
             {operation.state === 'DELETING' && (
                 <div className="knowledge-erasure-status__busy">

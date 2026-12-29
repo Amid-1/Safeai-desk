@@ -10,5 +10,6 @@ public record KnowledgeBaseDeletionResponse(
         String state,
         Instant createdAt,
         Instant completedAt,
-        String errorCode
+        String errorCode,
+        String receiptState
 ) { }

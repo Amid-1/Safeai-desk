@@ -13,9 +13,10 @@ const base = {
 describe('KnowledgeDeletionProgress', () => {
     it('DELETING не выдаёт псевдопроцент или ложное завершение', () => {
         render(<KnowledgeDeletionProgress operation={{...base, state: 'DELETING'}}/>)
+        expect(screen.queryByText('Доставка внешней квитанции не подтверждена.')).not.toBeInTheDocument()
         expect(screen.getByText('Удаление выполняется')).toBeInTheDocument()
         expect(screen.getByRole('progressbar')).not.toHaveAttribute('value')
-        expect(screen.queryByText('Удаление завершено')).not.toBeInTheDocument()
+        expect(screen.queryByText('Удаление в рабочей БД завершено')).not.toBeInTheDocument()
     })
     it('NEEDS_REVIEW не предлагает повторную операцию', () => {
         render(<KnowledgeDeletionProgress operation={{...base, state: 'NEEDS_REVIEW'}}/>)
@@ -28,10 +29,17 @@ describe('KnowledgeDeletionProgress', () => {
         expect(screen.getByText('Удаление ограничено сроком хранения')).toBeInTheDocument()
         expect(screen.getByText('RETENTION_LOCK')).toBeInTheDocument()
     })
+    it.each(['PENDING', 'DELIVERING', 'DELIVERED'] as const)('квитанция %s', receiptState => {
+        render(<KnowledgeDeletionProgress operation={{...base, state: 'DELETED', receiptState}}/>)
+        expect(screen.getByText(receiptState === 'DELIVERED'
+            ? 'Внешняя квитанция доставлена.'
+            : 'Ожидается доставка внешней квитанции.')).toBeInTheDocument()
+    })
     it('DELETED появляется только из подтверждённого состояния API', () => {
         render(<KnowledgeDeletionProgress operation={{...base, state: 'DELETED',
             completedAt: '2026-10-29T12:02:00Z'}}/>)
-        expect(screen.getByText('Удаление завершено')).toBeInTheDocument()
+        expect(screen.getByText('Доставка внешней квитанции не подтверждена.')).toBeInTheDocument()
+        expect(screen.getByText('Удаление в рабочей БД завершено')).toBeInTheDocument()
         expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
     })
 })
@@ -54,6 +62,6 @@ describe('isUnfinishedDeletion: защита от ложного DELETED', () =>
         render(<KnowledgeDeletionProgress operation={{...base, state: unknown}}/>)
         expect(screen.getByText('Состояние удаления не распознано')).toBeInTheDocument()
         expect(screen.getByText(/Завершение не подтверждено/)).toBeInTheDocument()
-        expect(screen.queryByText('Удаление завершено')).not.toBeInTheDocument()
+        expect(screen.queryByText('Удаление в рабочей БД завершено')).not.toBeInTheDocument()
     })
 })

@@ -29,15 +29,22 @@ class MessageReviewReaderIT {
 
     @Test
     void messageReviewRequiresCurrentAuthorityAndNoLegalHold() throws Exception {
-        scenario(false);
+        scenario(null);
     }
 
     @Test
     void workerCombinesIndependentMessageObservations() throws Exception {
-        scenario(true);
+        scenario(MessageWorkerJdbcChecks::run);
     }
 
-    private static void scenario(boolean worker) throws Exception {
+    @FunctionalInterface
+    interface Trial {
+        void run(PostgreSQLContainer pg, Connection root, Connection migrator, MessageReviewReader reader,
+                 MessageExecutionResourceReader resources, MessageReviewReader.Observation decision,
+                 MessageExecutionResourceReader.Resource resource) throws Exception;
+    }
+
+    static void scenario(Trial worker) throws Exception {
         try (var pg = new PostgreSQLContainer(DockerImageName.parse(IMAGE).asCompatibleSubstituteFor("postgres"))
                 .withDatabaseName(DB).withUsername("message_source_root").withPassword(UUID.randomUUID().toString())
                 .withCommand("postgres", "-c", "fsync=on", "-c", "full_page_writes=on", "-c", "synchronous_commit=on")) {
@@ -94,8 +101,8 @@ class MessageReviewReaderIT {
                 assertEquals(op, initial.binding().operationId());
                 assertEquals(reviewer, initial.binding().reviewerId());
                 assertEquals(approver, initial.binding().approverId());
-                if (worker) {
-                    MessageWorkerJdbcChecks.run(pg, root, migrator, reader, resourceReader, initial, resource);
+                if (worker != null) {
+                    worker.run(pg, root, migrator, reader, resourceReader, initial, resource);
                     return;
                 }
                 assertTrue(reader.observe(UUID.randomUUID()).isEmpty());

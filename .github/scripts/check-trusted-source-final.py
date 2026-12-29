@@ -12,12 +12,17 @@ from typing import Optional
 
 MANIFEST = '.github/trusted-source-v3-lab.sha256.json'
 DIRECTORIES = (
+    'attestation-service/lab/message-live',
     'attestation-service/src', 'attestation-service/sql', 'attestation-service/lab/issuer-core',
     'backend/src/main/resources/db/migration', 'backend/src/main/resources/db/acl',
     'backend/src/main/java/ru/safeai/gateway/erasure',
     'backend/src/test/java/ru/safeai/gateway/erasure',
 )
 FILES = (
+    'infra/identity-lab/lab.py', 'infra/identity-lab/compose.yml', 'infra/identity-lab/realm.json',
+    'infra/identity-lab/bao.hcl', 'infra/identity-lab/message_live.py', 'infra/identity-lab/message_transit.py',
+    'infra/identity-lab/message_policy.py', 'infra/identity-lab/message_policy_test.py',
+    'infra/identity-lab/message_transit_test.py', '.github/scripts/test_message_live.py',
     'attestation-service/run.sh', 'attestation-service/maven.sh', 'attestation-service/pom.xml',
     'attestation-service/Dockerfile', 'attestation-service/Dockerfile.dockerignore',
     'attestation-service/verify_package.py', 'attestation-service/test_inventory_v111_e2e.py',
