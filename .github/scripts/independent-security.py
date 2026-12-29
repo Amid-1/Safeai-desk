@@ -108,6 +108,7 @@ REVIEWED_MANIFEST_PATHS = frozenset({
     'backend/src/main/resources/db/migration/V25__organization_auth_version.sql',
 })
 GITLEAKS_FINDINGS_EXIT = 42
+TRIVY_FINDINGS_EXIT = 42
 
 
 def checked_file(root: Path, relative: str) -> Path:
@@ -137,7 +138,7 @@ def reviewed_entries(root: Path, scanner: str) -> dict[tuple[str, str, int], tup
         require(set(row) == {'scanner', 'rule', 'path', 'line', 'content_sha256', 'reason'},
                 'Unexpected reviewed finding fields')
         scan = json_text(row['scanner'], 'Invalid reviewed scanner')
-        require(scan in ('sast', 'gitleaks'), 'Unexpected reviewed scanner')
+        require(scan in ('sast', 'gitleaks', 'trivy'), 'Unexpected reviewed scanner')
         reason = json_text(row['reason'], 'Invalid reviewed reason')
         require(reason in REASONS, 'Unknown reviewed reason')
         digest = json_text(row['content_sha256'], 'Invalid reviewed SHA-256')
@@ -334,20 +335,55 @@ def secrets_report(raw: object, exit_code: int,
             'findings': findings, 'reviewed_findings': approved, 'blocking_findings': blocking}
 
 
+def trivy_secrets_report(raw: object, exit_code: int,
+                         source_root: Path | None = None) -> dict[str, object]:
+    report = json_object(raw, 'Invalid Trivy report')
+    require(type(report.get('SchemaVersion')) is int
+            and report['SchemaVersion'] == 2, 'Unexpected Trivy schema')
+    require(report.get('ArtifactType') == 'filesystem'
+            and report.get('ArtifactName') == '.', 'Unexpected Trivy target')
+    single_line: list[dict[str, str | int]] = []
+    multiline: list[dict[str, str | int]] = []
+    findings: list[dict[str, str | int]] = []
+    # Trivy may omit Results altogether for a clean filesystem scan.
+    for value in json_array(report.get('Results', []), 'Invalid Trivy results'):
+        result = json_object(value, 'Malformed Trivy result')
+        rows = json_array(result.get('Secrets', []), 'Malformed Trivy secrets')
+        if rows:
+            require(result.get('Class') == 'secret', 'Unexpected Trivy result class')
+        for item in rows:
+            row = json_object(item, 'Malformed Trivy secret')
+            finding = finding_location(row['RuleID'], result['Target'], row['StartLine'])
+            end = row['EndLine']
+            require(type(end) is int and end >= int(finding['line']), 'Invalid Trivy line range')
+            findings.append(finding)
+            # A single-line reviewed secret must not qualify a larger match.
+            (single_line if end == finding['line'] else multiline).append(finding)
+
+    reviewed, blocking = classify_findings(single_line, source_root, 'trivy')
+    blocking.extend(multiline)
+    consistent_exit = exit_code == (TRIVY_FINDINGS_EXIT if findings else 0)
+    return {
+        'status': 'PASS' if consistent_exit and not blocking else 'FAIL',
+        'scanner_exit': exit_code, 'findings': findings,
+        'reviewed_findings': reviewed, 'blocking_findings': blocking,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     target = commands.add_parser('targets')
     target.add_argument('scope', choices=SAST_SUFFIXES)
     target.add_argument('output', type=Path)
-    for command in ('sast', 'osv', 'secrets'):
+    for command in ('sast', 'osv', 'secrets', 'trivy-secrets'):
         p = commands.add_parser(command)
         p.add_argument('raw', type=Path)
         p.add_argument('output', type=Path)
         p.add_argument('exit_code', type=int)
         if command in ('sast', 'osv'):
             p.add_argument('inventory', type=Path)
-        if command in ('sast', 'secrets'):
+        if command in ('sast', 'secrets', 'trivy-secrets'):
             p.add_argument('--source-root', type=Path)
     args = parser.parse_args()
     try:
@@ -361,6 +397,8 @@ def main() -> int:
             report = sast_report(raw, inventory, args.exit_code, args.source_root)
         elif args.command == 'osv':
             report = osv_report(raw, sbom_packages(load_json(args.inventory)), args.exit_code)
+        elif args.command == 'trivy-secrets':
+            report = trivy_secrets_report(raw, args.exit_code, args.source_root)
         else:
             report = secrets_report(raw, args.exit_code, args.source_root)
         status = json_text(report['status'], 'Invalid report status')

@@ -831,15 +831,19 @@ class WorkflowTests(unittest.TestCase):
         blocks = self.workflow.split('      - name: ')
         trivy = [block for block in blocks if re.search(r'(?m)^\s+uses: aquasecurity/trivy-action@[0-9a-f]{40} # v0\.36\.0\s*$', block)]
         gates = [block for block in trivy if "exit-code: '1'" in block]
-        self.assertEqual(3, len(gates))
+        self.assertEqual(2, len(gates))
         for gate in gates:
             self.assertIn('version: v0.76.2', gate)
             self.assertNotIn('if:', gate)
         for terms in (('scanners: vuln', 'severity: HIGH,CRITICAL', 'ignore-unfixed: true'),
-                      ('scanners: vuln', 'severity: CRITICAL', 'ignore-unfixed: false'),
-                      ('scanners: secret',)):
+                      ('scanners: vuln', 'severity: CRITICAL', 'ignore-unfixed: false')):
             self.assertTrue(any(all(term in gate for term in terms) for gate in gates))
         self.assertNotIn('scanners: secret', next(block for block in trivy if 'format: sarif' in block))
+        secret = [block for block in blocks if 'run-trivy-secret-gate.sh' in block]
+        self.assertEqual(1, len(secret))
+        self.assertIn('bash .github/scripts/run-trivy-secret-gate.sh "$RUNNER_TEMP/safeai-trivy-secret-report.json"', secret[0])
+        self.assertNotIn('if:', secret[0])
+        self.assertIn('${{ runner.temp }}/safeai-trivy-secret-report.json', self.workflow)
 
     def test_dependency_inventory_for_three_modules_and_test_scope(self):
         for text in ('-DincludeTestScope=true', '-DincludeRuntimeScope=true',

@@ -2,6 +2,14 @@
   "schema": 1,
   "entries": [
     {
+      "scanner": "trivy",
+      "rule": "slack-web-hook",
+      "path": ".github/security/semgrep-rules/default.yml",
+      "line": 1683,
+      "content_sha256": "cc8ced7631bc2386d210e78dd98c977c0e097c8a2a09cfdf999bc0ffc79e2d52",
+      "reason": "deliberately_invalid_token_example"
+    },
+    {
       "scanner": "gitleaks",
       "rule": "private-key",
       "path": "backend/src/main/java/ru/safeai/gateway/auth/security/JwtRsaKeyRing.java",
