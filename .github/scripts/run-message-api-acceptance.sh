@@ -38,7 +38,6 @@ def files(*args: str) -> set[Path]:
 sources = files('--cached', '--', 'frontend/')
 sources.update(files('--others', '--exclude-standard', '--', 'frontend/src/'))
 sources.add(Path('frontend/e2e/tests/message-erasure.spec.cjs'))
-sources.add(Path('.github/scripts/message-wire.test.mjs'))
 sources.add(Path('backend/target/message-ui-contract.json'))
 sources.add(Path('.github/workflows/browser-ci.yml'))
 # package.json resolves the verifier relative to the temporary frontend directory.
@@ -63,9 +62,7 @@ PY
     HOME="$work/home" npm run architecture:check
     npm run lint
     npm test -- src/features/chat/ --maxWorkers=3
-    cp ../.github/scripts/message-wire.test.mjs ./message-wire.test.mjs
-    ./node_modules/.bin/vitest run message-wire.test.mjs
-    rm ./message-wire.test.mjs
+    ./node_modules/.bin/vitest run --config src/test/vitest.message-wire.config.ts
     npm run build
 )
 echo "MESSAGE R3b.6–8 API AND UI CONTROLS PASS — R3b.5g.1 LIVE PENDING — production sealed"

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parent
 WORKFLOW = SCRIPTS.parent / 'workflows/security-ci.yml'
@@ -29,7 +30,10 @@ class ReportTests(unittest.TestCase):
 
     def test_sast_missing_unexpected_or_errors_block(self):
         target = 'backend/Example.java'
-        for scanned, errors in (([], []), ([target, 'other.java'], []), ([target], [{}])):
+        cases: tuple[tuple[list[str], list[dict[str, object]]], ...] = (
+            ([], []), ([target, 'other.java'], []), ([target], [{}]),
+        )
+        for scanned, errors in cases:
             with self.subTest(scanned=scanned, errors=errors):
                 raw = {'paths': {'scanned': scanned}, 'results': [], 'errors': errors}
                 self.assertEqual('FAIL', security.sast_report(raw, [target], 0)['status'])
@@ -112,7 +116,7 @@ class ReportTests(unittest.TestCase):
 
     def test_invalid_sast_value_types_block(self):
         target = 'backend/Example.java'
-        invalid_reports = (
+        invalid_reports: tuple[object, ...] = (
             None, [], {'paths': []},
             {'paths': {'scanned': target}, 'results': [], 'errors': []},
             {'paths': {'scanned': [42]}, 'results': [], 'errors': []},
@@ -127,16 +131,17 @@ class ReportTests(unittest.TestCase):
                 security.sast_report(report, [target], 0)
 
     def test_invalid_sbom_and_osv_value_types_block(self):
-        for value in (None, {}, 42, False, ''):
+        invalid_values: tuple[object, ...] = (None, {}, 42, False, '')
+        for value in invalid_values:
             with self.subTest(purl=value), self.assertRaises(ValueError):
                 security.sbom_packages({'bomFormat': 'CycloneDX', 'components': [{'purl': value}]})
         inventory = security.sbom_packages(self.sbom())
-        for value in (None, {}, 42, False, ''):
+        for value in invalid_values:
             with self.subTest(version=value), self.assertRaises(ValueError):
                 security.osv_report({'results': [{'packages': [{
                     'package': {'ecosystem': 'Maven', 'name': 'example.group:library', 'version': value},
                 }]}]}, inventory, 0)
-        for value in (None, {}, 42, False, ''):
+        for value in invalid_values:
             with self.subTest(vulnerabilities=value), self.assertRaises(ValueError):
                 security.osv_report({'results': [{'packages': [{
                     'package': {'ecosystem': 'Maven', 'name': 'example.group:library', 'version': '1.2.3'},
@@ -159,7 +164,8 @@ class ReportTests(unittest.TestCase):
             raw = root / 'raw.json'
             raw.write_text('{"paths": {"scanned": []}, "results": [], "errors": []}', encoding='utf-8')
             inventory = root / 'inventory.json'
-            for value in ({}, [42], [None], [False], ['']):
+            invalid_inventories: tuple[object, ...] = ({}, [42], [None], [False], [''])
+            for value in invalid_inventories:
                 with self.subTest(value=value):
                     inventory.write_text(json.dumps(value), encoding='utf-8')
                     result = subprocess.run(
@@ -234,7 +240,9 @@ class ReviewedFindingTests(unittest.TestCase):
                 {'check_id': rule, 'path': self.target, 'start': {'line': line}}]),
                 [self.target], 1, self.root)
             self.assertEqual('FAIL', result['status'])
-        duplicate = {'check_id': 'example.rule', 'path': self.target, 'start': {'line': 1}}
+        duplicate: dict[str, object] = {
+            'check_id': 'example.rule', 'path': self.target, 'start': {'line': 1},
+        }
         self.assertEqual('FAIL', security.sast_report(
             self.raw([duplicate, duplicate]), [self.target], 1, self.root)['status'])
         self.code.write_text('changed fixture\n', encoding='utf-8')
@@ -410,7 +418,32 @@ class SnapshotTests(unittest.TestCase):
         self.assertFalse(destination.exists())
 
 
-@unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'POSIX Bash required')
+def has_posix_tool(name: str) -> bool:
+    if os.name != 'posix' or os.environ.get('PATH') == '':
+        return False
+    for directory in os.get_exec_path():
+        candidate = Path(directory) / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return True
+    return False
+
+
+@unittest.skipUnless(os.name == 'posix', 'POSIX permissions required')
+class ToolAvailabilityTests(unittest.TestCase):
+    def test_only_executable_files_on_path_qualify(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, PATH=directory):
+            tool = Path(directory) / 'fixture'
+            self.assertFalse(has_posix_tool('fixture'))
+            tool.mkdir()
+            self.assertFalse(has_posix_tool('fixture'))
+            tool.rmdir()
+            tool.touch(mode=0o600)
+            self.assertFalse(has_posix_tool('fixture'))
+            tool.chmod(0o700)
+            self.assertTrue(has_posix_tool('fixture'))
+
+
+@unittest.skipUnless(has_posix_tool('bash'), 'POSIX Bash required')
 class GitleaksLauncherTests(unittest.TestCase):
     IMAGES = {
         'linux/amd64': 'ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb',
@@ -595,8 +628,8 @@ sys.exit(99)
         self.assertNotIn('PRIVATE_EXAMPLE', json.dumps(report))
 
 
-@unittest.skipUnless(os.name == 'posix' and shutil.which('bash')
-                     and shutil.which('sha256sum'), 'POSIX Bash and GNU SHA-256 required')
+@unittest.skipUnless(has_posix_tool('bash') and has_posix_tool('sha256sum'),
+                     'POSIX Bash and GNU SHA-256 required')
 class SastLauncherTests(unittest.TestCase):
     PACKS = ('javascript', 'typescript', 'github-actions', 'default', 'java')
 
@@ -783,13 +816,16 @@ sys.exit(99)
 
 
 class ReviewedRuleSnapshotTests(unittest.TestCase):
-    def setUp(self):
+    PACKS: tuple[str, ...] = ('default.yml', 'github-actions.yml', 'java.yml', 'javascript.yml', 'typescript.yml')
+
+    def setUp(self) -> None:
         spec = importlib.util.spec_from_file_location(
             'restore_rules', SCRIPTS / 'restore-reviewed-semgrep-rules.py')
         if spec is None or spec.loader is None:
             raise ImportError('Cannot load rule snapshot restorer')
         self.restorer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.restorer)
+        self.assertEqual(frozenset(self.PACKS), self.restorer.PACKS)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
@@ -800,7 +836,7 @@ class ReviewedRuleSnapshotTests(unittest.TestCase):
         self.source.mkdir()
         self.lock = self.security / 'semgrep-rules.sha256'
         entries = []
-        for name in sorted(self.restorer.PACKS):
+        for name in self.PACKS:
             data = (name + '\r\n').encode()
             (self.source / name).write_bytes(data)
             entries.append(f'{hashlib.sha256(data).hexdigest()}  {name}\n')
@@ -810,7 +846,7 @@ class ReviewedRuleSnapshotTests(unittest.TestCase):
     def test_complete_snapshot_preserves_raw_bytes_and_lock(self):
         self.assertEqual(5, self.restorer.restore(self.root, [self.source]))
         self.assertEqual(self.original_lock, self.lock.read_bytes())
-        for name in self.restorer.PACKS:
+        for name in self.PACKS:
             self.assertEqual((self.source / name).read_bytes(),
                              (self.destination / name).read_bytes())
         self.assertEqual(5, self.restorer.restore(self.root, [], verify_only=True))
@@ -836,6 +872,13 @@ class ReviewedRuleSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             self.restorer.restore(self.root, [self.source])
         self.assertEqual([], list(self.destination.iterdir()))
+
+    def test_lock_requires_exactly_two_ascii_spaces(self):
+        for separator in (b'', b' ', b'   ', b'\t', b' \t', b'\t '):
+            with self.subTest(separator=separator):
+                self.lock.write_bytes(self.original_lock.replace(b'  ', separator, 1))
+                with self.assertRaisesRegex(ValueError, 'Malformed rule lock'):
+                    self.restorer.load_lock(self.lock)
 
     def test_verify_only_never_restores_missing_file(self):
         with self.assertRaisesRegex(ValueError, 'No exact reviewed bytes'):

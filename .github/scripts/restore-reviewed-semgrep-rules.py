@@ -28,7 +28,7 @@ def load_lock(path: Path) -> dict[str, str]:
         raise ValueError('Missing or symlinked rule lock')
     locked = {}
     for line in path.read_text(encoding='ascii').splitlines():
-        match = re.fullmatch(r'([0-9a-f]{64})  ([a-z-]+\.yml)', line)
+        match = re.fullmatch(r'([0-9a-f]{64}) {2}([a-z-]+\.yml)', line)
         if match is None:
             raise ValueError('Malformed rule lock')
         digest, name = match.groups()

@@ -76,6 +76,18 @@ def ratio(covered: int, missed: int) -> Optional[float]:
     return covered / count if count else None
 
 
+def coverage_row(name: str, lines: list[int], branches: list[int]) -> CoverageRow:
+    covered_lines, missed_lines = lines
+    covered_branches, missed_branches = branches
+    return CoverageRow(
+        name=name,
+        line=ratio(covered_lines, missed_lines),
+        branch=ratio(covered_branches, missed_branches),
+        line_count=covered_lines + missed_lines,
+        branch_count=covered_branches + missed_branches,
+    )
+
+
 def bar(n: Optional[float], width: int = 16) -> str:
     if n is None:
         return "нет данных"
@@ -117,11 +129,10 @@ def backend_stats(xml_path: Path, baseline_path: Path, reports_dir: Path) -> Cov
         b = baseline["modules"].get(name)
         if not isinstance(b, dict):
             raise ValueError(f"Missing baseline for {name}")
-        rows.append({"name": name, "line": ratio(*stats[name]["LINE"]),
-                     "branch": ratio(*stats[name]["BRANCH"]),
-                     "baseline_line": b.get("line"), "baseline_branch": b.get("branch"),
-                     "line_count": sum(stats[name]["LINE"]),
-                     "branch_count": sum(stats[name]["BRANCH"])})
+        row = coverage_row(name, stats[name]["LINE"], stats[name]["BRANCH"])
+        row["baseline_line"] = b.get("line")
+        row["baseline_branch"] = b.get("branch")
+        rows.append(row)
     if not any(row["line"] is not None for row in rows):
         raise ValueError("JaCoCo did not contain any backend packages")
     total_line = [sum(stats[m]["LINE"][i] for m in MODULES) for i in (0, 1)]
@@ -194,10 +205,10 @@ def frontend_stats(
             bucket[key][1] += total - covered
     if not grouped:
         raise ValueError("Vitest per-file coverage is unavailable")
-    rows: list[CoverageRow] = [{"name": name, "line": ratio(*c["lines"]),
-             "branch": ratio(*c["branches"]),
-             "line_count": sum(c["lines"]), "branch_count": sum(c["branches"])}
-            for name, c in sorted(grouped.items())]
+    rows: list[CoverageRow] = [
+        coverage_row(name, counters["lines"], counters["branches"])
+        for name, counters in sorted(grouped.items())
+    ]
     total_line = metric(data["total"], "lines")
     total_branch = metric(data["total"], "branches")
     baseline_total: CoverageMetrics = {"line": None, "branch": None}

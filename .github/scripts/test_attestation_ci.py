@@ -2674,6 +2674,8 @@ class TrustedSourceFinalTests(unittest.TestCase):
         self.assertIn([".github/scripts/check-message-unified-reports.py", "backend/target/surefire-reports",
                        "--api"], backend)
         self.assertIn('.github/scripts/run-message-api-acceptance.sh', final.FILES)
+        self.assertIn('frontend/src/test/messageWire.contract.ts', final.FILES)
+        self.assertIn('frontend/src/test/vitest.message-wire.config.ts', final.FILES)
         self.assertIn([".github/scripts/check-message-resource-reports.py", "backend/target/surefire-reports"], backend)
         self.assertIn([".github/scripts/check-message-unified-reports.py", "backend/target/surefire-reports"], backend)
         self.assertEqual(len(attestation), 2)

@@ -110,7 +110,7 @@ REVIEWED_MANIFEST_PATHS = frozenset({
 # These two source digests were independently verified against the accepted V114 tree.
 # Even a consistent edit to both source and manifest needs a new review.
 REVIEWED_MESSAGE_DIGESTS = frozenset({
-    ('913fe185c313607a4f8f31d06c91f0c3fcee1909e8813b62d9e119d212eca5a5',
+    ('77763ccc7678868e5f8daff07101c1b6edbedeb09803c04cf7fef62f755a95fb',
      '.github/scripts/run-message-api-acceptance.sh'),
     ('3c14b8b6be5f16eebf5d9c075284da6fefae4b4389e9aae2082aea4571687276',
      'backend/src/test/java/ru/safeai/gateway/chat/service/MessageErasureAccessTest.java'),
