@@ -1,4 +1,5 @@
--- V1-V93 reviewed: V93 adds one short-lived confirmation relation, with column-only writes.
+-- SafeAI-Desk/backend/src/main/resources/db/acl/runtime-v90.sql
+-- V1-V112. Доступ приложений к таблицам R3b закрыт.
 -- S=SELECT I=INSERT U=UPDATE D=DELETE. '-' means no table-level grants.
 -- Last two fields are comma-separated column-only INSERT / UPDATE.
 CREATE TEMP TABLE acl_matrix (
@@ -6,6 +7,8 @@ CREATE TEMP TABLE acl_matrix (
     insert_cols text NOT NULL, update_cols text NOT NULL
 ) ON COMMIT DROP;
 INSERT INTO acl_matrix VALUES
+('message_admission_r3b','-','',''),
+('message_journal_r3b','-','',''),
 ('audit_event_types','-','',''),
 ('audit_event_user_links','I','',''),
 ('audit_events','SID','',''),
@@ -102,7 +105,7 @@ BEGIN
                    WHERE n.nspname='public' AND c.relkind='S') THEN
         RAISE EXCEPTION 'Unsafe default ACL, runtime capability or inventory';
     END IF;
-    IF (SELECT count(*) FROM acl_matrix) <> 84 OR EXISTS (
+    IF (SELECT count(*) FROM acl_matrix) <> 86 OR EXISTS (
         SELECT name FROM acl_matrix EXCEPT
         SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
@@ -176,7 +179,8 @@ BEGIN
         JOIN pg_namespace n ON n.oid=p.pronamespace
         WHERE n.nspname='public' AND p.proowner=current_user::regrole
           AND NOT p.prosecdef AND p.prokind='f'
-          AND p.proname NOT IN ('guard_chat_execution_cutover_v106','guard_chat_execution_intent_v106','guard_erasure_epochs_v106','bump_erasure_epochs_v106','guard_erasure_permit_v106','reserve_erasure_identifiers_v106','guard_erasure_identifiers_v106','check_permit_after_reservation_v107','lock_v105_chat_hold_v107','guard_combined_chat_holds_v107','guard_scoped_epochs_v107','bump_scoped_epochs_v107','audit_erasure_gate_v107','reject_gate_evidence_change_v107','guard_gate_audit_insert_v107','guard_erasure_review_v105','guard_erasure_hold_v105','guard_erasure_request_fence_v108','lock_erasure_hold_case_v108','guard_erasure_review_reason_v108','guard_execution_grant_event_v109','bump_execution_grant_epoch_v109','guard_role_catalog_epoch_v110')
+          AND p.proname NOT IN ('guard_message_admission_r3b','reject_message_journal_change_r3b',
+              'guard_chat_execution_cutover_v106','guard_chat_execution_intent_v106','guard_erasure_epochs_v106','bump_erasure_epochs_v106','guard_erasure_permit_v106','reserve_erasure_identifiers_v106','guard_erasure_identifiers_v106','check_permit_after_reservation_v107','lock_v105_chat_hold_v107','guard_combined_chat_holds_v107','guard_scoped_epochs_v107','bump_scoped_epochs_v107','audit_erasure_gate_v107','reject_gate_evidence_change_v107','guard_gate_audit_insert_v107','guard_erasure_review_v105','guard_erasure_hold_v105','guard_erasure_request_fence_v108','lock_erasure_hold_case_v108','guard_erasure_review_reason_v108','guard_execution_grant_event_v109','bump_execution_grant_epoch_v109','guard_role_catalog_epoch_v110')
     LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', r.signature);
         EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO safeai_app,safeai_chat_erasure_worker,safeai_knowledge_erasure_worker',r.signature);
@@ -715,3 +719,113 @@ BEGIN
     END LOOP;
 END;
 $v111_acl$;
+
+-- V112. The issuer and executor remain offline. No runtime privileges.
+DO $v112_acl$
+DECLARE
+    t regclass;
+    f record;
+    g record;
+BEGIN
+    IF current_user <> 'safeai_migrator' OR session_user <> current_user
+       OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace
+                  AND proname='apply_message_r3b') THEN
+        RAISE EXCEPTION 'V112 unexpected execution path';
+    END IF;
+    FOREACH t IN ARRAY ARRAY['public.message_admission_r3b'::regclass,'public.message_journal_r3b'::regclass] LOOP
+        IF NOT EXISTS (SELECT FROM pg_class WHERE oid=t AND relowner=current_user::regrole
+                       AND relkind='r' AND relpersistence='p' AND NOT relrowsecurity AND NOT relispartition)
+           OR EXISTS (SELECT FROM pg_class c CROSS JOIN LATERAL
+                      aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) x
+                      WHERE c.oid=t AND x.grantee<>c.relowner)
+           OR EXISTS (SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) x
+                      WHERE a.attrelid=t AND x.grantee<>current_user::regrole)
+           OR EXISTS (SELECT FROM pg_inherits WHERE inhparent=t OR inhrelid=t)
+           OR EXISTS (SELECT FROM pg_rewrite WHERE ev_class=t)
+           OR EXISTS (SELECT FROM pg_trigger WHERE tgrelid=t AND tgenabled<>'O')
+           OR EXISTS (SELECT FROM pg_constraint WHERE conrelid=t AND (NOT convalidated OR condeferrable))
+        THEN RAISE EXCEPTION 'V112 private table drift: %',t; END IF;
+    END LOOP;
+    IF EXISTS (SELECT FROM pg_auth_members WHERE roleid=current_user::regrole)
+       OR (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgrelid IN
+            ('public.message_admission_r3b'::regclass,'public.message_journal_r3b'::regclass))<>3
+       OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.message_journal_r3b'::regclass
+            AND confrelid='public.message_admission_r3b'::regclass AND contype='f'
+            AND conname='journal_admission_r3b' AND confupdtype='r' AND confdeltype='r'
+            AND conkey=ARRAY[1,2,3,4,5,6]::smallint[] AND confkey=ARRAY[1,2,3,5,6,7]::smallint[])
+    THEN RAISE EXCEPTION 'V112 ownership or journal binding drift'; END IF;
+    FOR f IN SELECT * FROM (VALUES
+        ('guard_message_admission_r3b','db9e4dc3ce1947585afdd24570f112d411b6cecd4aa604839df6afa7707df20a'),
+        ('reject_message_journal_change_r3b','f93536b5f755f0178d831f29e486f7980fb55d8e68254d0df4aac3b0e49aa340')
+    ) v(fn,digest) LOOP
+        IF (SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname=f.fn)<>1
+           OR NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=format('public.%I()',f.fn)::regprocedure
+                AND p.proowner=current_user::regrole AND NOT p.prosecdef AND p.prorettype='trigger'::regtype
+                AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+                AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=f.digest
+                AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x
+                                WHERE x.grantee<>p.proowner))
+        THEN RAISE EXCEPTION 'V112 private function drift: %',f.fn; END IF;
+    END LOOP;
+    FOR g IN SELECT * FROM (VALUES
+        ('immutable_message_admission_r3b','message_admission_r3b','guard_message_admission_r3b',27),
+        ('no_truncate_message_admission_r3b','message_admission_r3b','guard_message_admission_r3b',34),
+        ('immutable_message_journal_r3b','message_journal_r3b','reject_message_journal_change_r3b',58)
+    ) v(trg,rel,fn,kind) LOOP
+        IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=format('public.%I',g.rel)::regclass
+                AND tgname=g.trg AND tgfoid=format('public.%I()',g.fn)::regprocedure
+                AND tgtype=g.kind AND NOT tgisinternal AND tgqual IS NULL AND tgnargs=0 AND tgattr=''::int2vector)
+        THEN RAISE EXCEPTION 'V112 trigger drift: %',g.trg; END IF;
+    END LOOP;
+END
+$v112_acl$;
+
+-- R3b.5e.1 — V112. Stable catalog values only, no database-specific object identifiers.
+DO $shape112$
+DECLARE
+    actual text;
+BEGIN
+    WITH relations AS (
+        SELECT oid, relname FROM pg_class WHERE oid IN
+            ('public.message_admission_r3b'::regclass,'public.message_journal_r3b'::regclass)
+    ), items AS (
+        SELECT jsonb_build_array('column',r.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),
+            a.attnotnull,a.attidentity,a.attgenerated,a.attisdropped,co.collname,
+            pg_get_expr(d.adbin,d.adrelid))::text AS item
+        FROM relations r JOIN pg_attribute a ON a.attrelid=r.oid
+        LEFT JOIN pg_attrdef d ON d.adrelid=r.oid AND d.adnum=a.attnum
+        LEFT JOIN pg_collation co ON co.oid=a.attcollation WHERE a.attnum>0
+        UNION ALL
+        SELECT jsonb_build_array('constraint',r.relname,c.conname,c.contype,c.conkey,c.convalidated,
+            c.condeferrable,c.condeferred,c.connoinherit,
+            -- pg_dump expands NOT IN into comparisons. Reparse flattens only this exact AND tree.
+            CASE WHEN r.relname='message_admission_r3b' AND c.contype='c'
+                      AND c.conname='message_admission_r3b_check1'
+                      AND pg_get_expr(c.conbin,c.conrelid)=$flat$(('00000000-0000-0000-0000-000000000000'::uuid <> operation_id) AND ('00000000-0000-0000-0000-000000000000'::uuid <> permit_id) AND ('00000000-0000-0000-0000-000000000000'::uuid <> tenant_id) AND ('00000000-0000-0000-0000-000000000000'::uuid <> owner_id) AND ('00000000-0000-0000-0000-000000000000'::uuid <> chat_id) AND ('00000000-0000-0000-0000-000000000000'::uuid <> message_id))$flat$
+                 THEN $nested$(((((('00000000-0000-0000-0000-000000000000'::uuid <> operation_id) AND ('00000000-0000-0000-0000-000000000000'::uuid <> permit_id)) AND ('00000000-0000-0000-0000-000000000000'::uuid <> tenant_id)) AND ('00000000-0000-0000-0000-000000000000'::uuid <> owner_id)) AND ('00000000-0000-0000-0000-000000000000'::uuid <> chat_id)) AND ('00000000-0000-0000-0000-000000000000'::uuid <> message_id))$nested$
+                 ELSE pg_get_expr(c.conbin,c.conrelid) END)::text
+        FROM relations r JOIN pg_constraint c ON c.conrelid=r.oid
+        UNION ALL
+        SELECT jsonb_build_array('index',r.relname,k.relname,am.amname,i.indisunique,i.indisprimary,
+            i.indisvalid,i.indisready,i.indislive,i.indimmediate,i.indnullsnotdistinct,i.indkey::text,
+            i.indoption::text,i.indnkeyatts,i.indpred IS NULL,i.indexprs IS NULL,
+            (SELECT array_agg(n.nspname||'.'||o.opcname ORDER BY u.pos)
+             FROM unnest(i.indclass) WITH ORDINALITY u(op,pos)
+             JOIN pg_opclass o ON o.oid=u.op JOIN pg_namespace n ON n.oid=o.opcnamespace))::text
+        FROM relations r JOIN pg_index i ON i.indrelid=r.oid
+        JOIN pg_class k ON k.oid=i.indexrelid JOIN pg_am am ON am.oid=k.relam
+        UNION ALL
+        SELECT jsonb_build_array('internal',r.relname,c.conname,t.tgtype,t.tgenabled,t.tgdeferrable,
+            t.tginitdeferred,n.nspname,p.proname,t.tgqual IS NULL,t.tgnargs)::text
+        FROM relations r JOIN pg_trigger t ON t.tgrelid=r.oid
+        JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace n ON n.oid=p.pronamespace
+        LEFT JOIN pg_constraint c ON c.oid=t.tgconstraint WHERE t.tgisinternal
+    )
+    SELECT encode(sha256(convert_to(string_agg(item,E'\n' ORDER BY item COLLATE "C"),'UTF8')),'hex')
+    INTO actual FROM items;
+    IF actual IS DISTINCT FROM 'bdb646c4674967df7d37ed88e62baa40528c3422765a297291a3ecf587dd1691' THEN
+        RAISE EXCEPTION 'V112 catalog mismatch: %',actual;
+    END IF;
+END
+$shape112$;

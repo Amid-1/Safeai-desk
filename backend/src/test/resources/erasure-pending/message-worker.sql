@@ -1,3 +1,5 @@
+-- SafeAI-Desk/backend/src/test/resources/erasure-pending/message-worker.sql
+-- R3b — тестовый исполнитель поверх V112. Только одноразовая БД.
 DO $guard$
 BEGIN
     IF current_user <> 'safeai_migrator' OR session_user <> current_user
@@ -5,42 +7,6 @@ BEGIN
         RAISE EXCEPTION 'Pending R3b migration requires the disposable acceptance database';
     END IF;
 END $guard$;
--- Pending migration. Run transactionally on a disposable V111 database only.
--- No issuer, scheduler, runtime grant or alternate path for a SEALED deployment.
-CREATE TABLE public.message_admission_r3b (
-    operation_id uuid PRIMARY KEY,
-    permit_id uuid NOT NULL UNIQUE,
-    tenant_id uuid NOT NULL,
-    owner_id uuid NOT NULL,
-    chat_id uuid NOT NULL,
-    message_id uuid NOT NULL,
-    scope text NOT NULL CHECK (scope IN ('MESSAGE_CONTENT','AI_RESPONSE_CONTENT')),
-    chat_version bigint NOT NULL CHECK (chat_version>=0),
-    token_version bigint NOT NULL,
-    auth_version bigint NOT NULL,
-    policy_version bigint NOT NULL,
-    authority_epoch bigint NOT NULL,
-    holds_epoch bigint NOT NULL,
-    issued_at timestamptz NOT NULL,
-    expires_at timestamptz NOT NULL,
-    revoked boolean NOT NULL DEFAULT false,
-    CHECK (isfinite(issued_at) AND isfinite(expires_at) AND expires_at>issued_at
-        AND expires_at<=issued_at+interval '5 minutes')
-);
-CREATE TABLE public.message_journal_r3b (
-    operation_id uuid PRIMARY KEY REFERENCES public.message_admission_r3b(operation_id),
-    permit_id uuid NOT NULL UNIQUE,
-    tenant_id uuid NOT NULL,
-    chat_id uuid NOT NULL,
-    message_id uuid NOT NULL UNIQUE,
-    scope text NOT NULL,
-    execution_tx xid8 NOT NULL DEFAULT pg_current_xact_id(),
-    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    outcome text NOT NULL DEFAULT 'LOCAL_CONTENT_MASKED' CHECK (outcome='LOCAL_CONTENT_MASKED')
-);
-REVOKE ALL ON public.message_admission_r3b,public.message_journal_r3b
-    FROM PUBLIC,safeai_app,safeai_chat_erasure_worker;
-
 -- Keep the V86 exception. The second branch is only reachable inside the migrator-owned
 -- definer function for the exact journal row written by this transaction.
 CREATE OR REPLACE FUNCTION public.guard_completed_chat_message_update_v67()
@@ -68,11 +34,17 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
 SET lock_timeout='2s' AS $$
 DECLARE a public.message_admission_r3b%ROWTYPE;
 BEGIN
-    IF session_user<>'safeai_chat_erasure_worker' OR current_user<>'safeai_migrator'
+    IF current_database()<>'safeai_v106_disposable' OR op IS NULL
+       OR session_user<>'safeai_chat_erasure_worker' OR current_user<>'safeai_migrator'
        OR current_setting('transaction_isolation')<>'read committed' THEN RETURN false; END IF;
     SELECT * INTO a FROM public.message_admission_r3b WHERE operation_id=op AND NOT revoked FOR UPDATE;
     IF NOT FOUND OR a.issued_at>clock_timestamp() OR a.expires_at<=clock_timestamp()
        OR EXISTS (SELECT FROM public.message_journal_r3b WHERE message_id=a.message_id) THEN RETURN false; END IF;
+    -- LAB only. Protect negative predicates against concurrent inserts until commit.
+    -- Fail immediately on competing writers. Replace global locks before production.
+    LOCK TABLE public.user_roles, public.roles, public.chat_retention_holds_v86,
+        public.erasure_review_holds_v105, public.erasure_requests_v103,
+        public.chat_turns, public.chat_erasure_operations_v86 IN SHARE MODE NOWAIT;
     PERFORM 1 FROM public.users u JOIN public.organizations o ON o.id=u.organization_id
         JOIN public.user_roles ur ON ur.user_id=u.id JOIN public.roles r ON r.id=ur.role_id
         WHERE u.id=a.owner_id AND o.id=a.tenant_id AND u.enabled AND o.enabled
@@ -106,24 +78,37 @@ BEGIN
           OR (a.scope='AI_RESPONSE_CONTENT' AND m.role='ASSISTANT' AND EXISTS (
             SELECT FROM public.chat_messages q WHERE q.id=m.reply_to_message_id AND q.role='USER'
               AND q.session_id=a.chat_id AND q.organization_id=a.tenant_id))) FOR UPDATE OF m;
-    IF NOT FOUND OR a.expires_at<=clock_timestamp() THEN RETURN false; END IF;
+    IF NOT FOUND OR a.issued_at>clock_timestamp() OR a.expires_at<=clock_timestamp() THEN RETURN false; END IF;
     INSERT INTO public.message_journal_r3b(operation_id,permit_id,tenant_id,chat_id,message_id,scope)
         VALUES(op,a.permit_id,a.tenant_id,a.chat_id,a.message_id,a.scope);
     UPDATE public.chat_messages SET content='[СОДЕРЖИМОЕ УДАЛЕНО]'
         WHERE id=a.message_id AND session_id=a.chat_id AND organization_id=a.tenant_id;
-    IF NOT FOUND OR a.expires_at<=clock_timestamp() THEN
+    IF NOT FOUND OR a.issued_at>clock_timestamp() OR a.expires_at<=clock_timestamp() THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='MESSAGE_ERASURE_ABORTED';
     END IF;
     RETURN true;
 END $$;
 REVOKE ALL ON FUNCTION public.apply_message_r3b(uuid) FROM PUBLIC,safeai_app,safeai_chat_erasure_worker;
 
-CREATE FUNCTION public.reject_message_journal_change_r3b() RETURNS trigger
-LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+COMMENT ON FUNCTION public.apply_message_r3b(uuid) IS
+    'LAB. true означает успех внутри текущей транзакции. Требуется отдельный COMMIT.';
+
+-- R3b.5e.1 — подтверждение результата в конце лабораторной транзакции.
+CREATE FUNCTION public.confirm_message_mask_lab() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
-    RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='MESSAGE_JOURNAL_IMMUTABLE';
+    IF current_database()<>'safeai_v106_disposable' OR session_user<>'safeai_chat_erasure_worker'
+       OR NEW.execution_tx<>pg_current_xact_id() OR NOT EXISTS (
+           SELECT FROM public.chat_messages m JOIN public.message_admission_r3b a
+             ON a.operation_id=NEW.operation_id AND a.message_id=m.id
+           WHERE m.id=NEW.message_id AND m.session_id=NEW.chat_id AND m.organization_id=NEW.tenant_id
+             AND m.content='[СОДЕРЖИМОЕ УДАЛЕНО]' AND m.status='COMPLETED'
+             AND NOT a.revoked AND a.issued_at<=clock_timestamp() AND a.expires_at>clock_timestamp()
+       ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='MESSAGE_MASK_NOT_CONFIRMED';
+    END IF;
+    RETURN NULL;
 END $$;
-CREATE TRIGGER immutable_message_journal_r3b BEFORE UPDATE OR DELETE OR TRUNCATE
-ON public.message_journal_r3b FOR EACH STATEMENT
-EXECUTE FUNCTION public.reject_message_journal_change_r3b();
-REVOKE ALL ON FUNCTION public.reject_message_journal_change_r3b() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.confirm_message_mask_lab() FROM PUBLIC,safeai_app,safeai_chat_erasure_worker;
+CREATE CONSTRAINT TRIGGER zz_confirm_message_mask_lab AFTER INSERT ON public.message_journal_r3b
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.confirm_message_mask_lab();

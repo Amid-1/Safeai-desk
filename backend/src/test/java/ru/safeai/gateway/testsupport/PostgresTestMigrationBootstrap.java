@@ -206,12 +206,12 @@ public final class PostgresTestMigrationBootstrap {
                         SELECT current_database()='safeai_test' AND current_user='safeai_migrator'
                             AND session_user=current_user
                             AND (SELECT nspowner=current_user::regrole FROM pg_namespace WHERE nspname='public')
-                            AND (SELECT count(*)=111 AND count(DISTINCT version)=111
+                            AND (SELECT count(*)=112 AND count(DISTINCT version)=112
                                 AND bool_and(success AND installed_by='safeai_migrator')
                                 FROM public.flyway_schema_history WHERE version IS NOT NULL)
                         """)) {
                     if (!rs.next() || !rs.getBoolean(1)) {
-                        throw new IllegalStateException("Invoker ACL requires complete disposable V111 history");
+                        throw new IllegalStateException("Invoker ACL requires complete disposable V112 history");
                     }
                 }
                 st.execute(acl.substring(start, finish + end.length()));
@@ -257,7 +257,7 @@ public final class PostgresTestMigrationBootstrap {
     public static void verifyMigratedSchema(JdbcTemplate jdbc, boolean recordedV0) {
         Boolean history = jdbc.queryForObject("""
                 SELECT count(*) FILTER (WHERE version='0' AND success)=?
-                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,111) v) AND success)=111
+                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,112) v) AND success)=112
                     AND bool_and(success AND (version='0' OR installed_by='safeai_migrator'))
                 FROM public.flyway_schema_history WHERE version IS NOT NULL
                 """, Boolean.class, recordedV0 ? 1 : 0);
@@ -288,6 +288,7 @@ public final class PostgresTestMigrationBootstrap {
                     || !Files.isRegularFile(migrations.resolve("V108__erasure_review_guard_lock_privileges.sql"))
                     || !Files.isRegularFile(migrations.resolve("V109__execution_authority_registry.sql"))
                     || !Files.isRegularFile(migrations.resolve("V110__execution_authority_hardening.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V112__message_erasure_journal.sql"))
                     || !Files.isRegularFile(migrations.resolve("V111__execution_inventory_source.sql"))
                     || Files.exists(migrations.resolve("V0__test_chat_erasure_roles.sql"))) {
                 throw new IllegalStateException("Expected isolated production migration directory");
