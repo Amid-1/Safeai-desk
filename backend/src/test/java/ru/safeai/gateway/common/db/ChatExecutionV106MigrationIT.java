@@ -3076,6 +3076,123 @@ class ChatExecutionV106MigrationIT {
      * Fixture records synthetic evidence only, not an approval or a real signed permit.
      */
     @Test
+    void pendingMessageWorkerMasksOnlyAdmittedContent() throws Exception {
+        try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
+            .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)) {
+            pg.start();
+            String url = pg.getJdbcUrl();
+            bootstrap(url, pg.getUsername());
+            migrate(url);
+            try (var owner = connect(url, MIGRATOR); var app = connect(url, APP)) {
+                seed(owner);
+                execute(app, "UPDATE public.chat_sessions SET archived_at=NULL,archived_by_user_id=NULL,version=version+1 WHERE id=" + lit(CHAT));
+                try (var input = getClass().getResourceAsStream("/erasure-pending/message-worker.sql")) {
+                    assertNotNull(input);
+                    byte[] bytes = input.readAllBytes();
+                    assertEquals("d7e88e79805df4ec0e9e6b6fae709321766bb5ec9243002558f4620cb4d16f38",
+                        HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
+                    execute(owner, new String(bytes, StandardCharsets.UTF_8));
+                }
+                checkMessageWorker(url, owner);
+            }
+        }
+    }
+
+    private static void checkMessageWorker(String url, Connection owner) throws Exception {
+        UUID reply = UUID.randomUUID();
+        execute(owner, """
+            INSERT INTO public.chat_messages(id,session_id,organization_id,role,content,reply_to_message_id,
+              requested_model,model,provider_message_id,provider_request_id,ai_response_status,finish_reason,
+              input_tokens,output_tokens,usage_status,cost_usd,pricing_status,currency,pricing_version,
+              pricing_calculated_at,created_at,status)
+            VALUES (%s,%s,%s,'ASSISTANT','answer',%s,'mock-safeai','mock-safeai','mock-message','mock-request',
+              'COMPLETED','completed',10,20,'AVAILABLE',0,'FREE','USD','mock-2026-01',now(),now(),'COMPLETED')
+            """.formatted(lit(reply), lit(CHAT), lit(ORG), lit(MESSAGE)));
+        assertEquals(0L, number(owner, """
+            SELECT count(*) FROM pg_roles WHERE rolname IN ('safeai_app','safeai_chat_erasure_worker')
+              AND has_function_privilege(oid,'public.apply_message_r3b(uuid)','EXECUTE')
+            """));
+        // Test-only privilege. No production issuer or grant is installed.
+        execute(owner, "GRANT EXECUTE ON FUNCTION public.apply_message_r3b(uuid) TO safeai_chat_erasure_worker");
+        try (var worker = connect(url, WORKER)) {
+            assertThrows(SQLException.class, () -> execute(worker, "DELETE FROM public.message_admission_r3b"));
+            assertThrows(SQLException.class, () -> execute(worker,
+                "UPDATE public.chat_messages SET content='[СОДЕРЖИМОЕ УДАЛЕНО]' WHERE id=" + lit(MESSAGE)));
+            for (UUID id : List.of(MESSAGE, reply)) {
+                UUID operation = UUID.randomUUID();
+                String call = "SELECT public.apply_message_r3b(" + lit(operation) + ")::text";
+                assertEquals("false", text(worker, call));
+                execute(owner, """
+                    INSERT INTO public.message_admission_r3b
+                    SELECT %s,gen_random_uuid(),s.organization_id,s.user_id,s.id,%s,'%s',s.version,
+                      u.token_version,o.auth_version,p.version,e.authority_epoch,e.all_holds_epoch,
+                      now(),now()+interval '2 minutes',false
+                    FROM public.chat_sessions s JOIN public.users u ON u.id=s.user_id
+                    JOIN public.organizations o ON o.id=s.organization_id
+                    CROSS JOIN public.platform_erasure_policy_v102 p CROSS JOIN public.erasure_execution_epochs_v106 e
+                    WHERE s.id=%s AND p.singleton AND e.singleton
+                    """.formatted(lit(operation), lit(id), id.equals(MESSAGE) ? "MESSAGE_CONTENT" : "AI_RESPONSE_CONTENT", lit(CHAT)));
+                String content = "SELECT content FROM public.chat_messages WHERE id=" + lit(id);
+                String original = text(owner, content);
+                for (String mutation : List.of("revoked=true", "chat_version=chat_version+1",
+                    "owner_id=gen_random_uuid()", "tenant_id=gen_random_uuid()", "holds_epoch=holds_epoch+1",
+                    "policy_version=policy_version+1", "authority_epoch=authority_epoch+1",
+                    "token_version=token_version+1", "auth_version=auth_version+1",
+                    "issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'",
+                    "scope=CASE scope WHEN 'MESSAGE_CONTENT' THEN 'AI_RESPONSE_CONTENT' ELSE 'MESSAGE_CONTENT' END")) {
+                    execute(owner, "UPDATE public.message_admission_r3b SET " + mutation
+                        + " WHERE operation_id=" + lit(operation));
+                    assertEquals("false", text(worker, call), mutation);
+                    assertEquals(original, text(owner, content));
+                    execute(owner, "UPDATE public.message_admission_r3b SET (revoked,chat_version,owner_id,tenant_id,"
+                        + "holds_epoch,policy_version,authority_epoch,token_version,auth_version,issued_at,expires_at,scope)="
+                        + "(SELECT false,s.version,s.user_id,s.organization_id,e.all_holds_epoch,p.version,e.authority_epoch,"
+                        + "u.token_version,o.auth_version,now(),now()+interval '2 minutes',"
+                        + (id.equals(MESSAGE) ? "'MESSAGE_CONTENT'" : "'AI_RESPONSE_CONTENT'")
+                        + " FROM public.chat_sessions s JOIN public.users u ON u.id=s.user_id"
+                        + " JOIN public.organizations o ON o.id=s.organization_id CROSS JOIN public.platform_erasure_policy_v102 p"
+                        + " CROSS JOIN public.erasure_execution_epochs_v106 e WHERE s.id=" + lit(CHAT)
+                        + " AND p.singleton AND e.singleton) WHERE operation_id=" + lit(operation));
+                }
+                worker.setAutoCommit(false);
+                try {
+                    assertEquals("true", text(worker, call));
+                    assertEquals(original, text(owner, content));
+                } finally {
+                    worker.rollback();
+                    worker.setAutoCommit(true);
+                }
+                assertEquals(original, text(owner, content));
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.message_journal_r3b WHERE message_id=" + lit(id)));
+                var start = new CountDownLatch(2);
+                try (var pool = Executors.newFixedThreadPool(2)) {
+                    java.util.concurrent.Callable<String> contender = () -> {
+                        try (var other = connect(url, WORKER)) {
+                            start.countDown();
+                            assertTrue(start.await(5, TimeUnit.SECONDS));
+                            return text(other, call);
+                        }
+                    };
+                    var left = pool.submit(contender);
+                    var right = pool.submit(contender);
+                    assertEquals(List.of("false", "true"), Stream.of(left.get(10, TimeUnit.SECONDS),
+                        right.get(10, TimeUnit.SECONDS)).sorted().toList());
+                }
+                assertEquals("[СОДЕРЖИМОЕ УДАЛЕНО]", text(owner, content));
+                if (id.equals(MESSAGE)) assertEquals("answer", text(owner, "SELECT content FROM public.chat_messages WHERE id=" + lit(reply)));
+                try (var restarted = connect(url, WORKER)) {
+                    assertEquals("false", text(restarted, call));
+                }
+            }
+            assertEquals("23514", assertThrows(SQLException.class,
+                () -> execute(owner, "TRUNCATE public.message_journal_r3b")).getSQLState());
+            assertEquals(2L, number(owner, "SELECT count(*) FROM public.message_journal_r3b"));
+            assertEquals(1L, number(owner, "SELECT count(*) FROM public.chat_messages WHERE id=" + lit(reply)
+                + " AND reply_to_message_id=" + lit(MESSAGE) + " AND input_tokens=10 AND output_tokens=20"));
+        }
+    }
+
+    @Test
     void sealedCandidatesCompeteForOneDurableLabSlotWithoutExecution() throws Exception {
         try (var pg = new PostgreSQLContainer("pgvector/pgvector:pg16")
             .withDatabaseName(DB).withUsername("v106_test_root").withPassword(PASSWORD)) {
