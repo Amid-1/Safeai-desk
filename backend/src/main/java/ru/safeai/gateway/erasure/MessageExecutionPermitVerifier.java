@@ -196,21 +196,14 @@ public final class MessageExecutionPermitVerifier {
         requireId(expectedPermitId);
         require(envelope.permitId().equals(expectedPermitId) && envelope.binding().equals(expected));
         require(pin.deploymentId().equals(expected.deploymentId())
-                && snapshot.deploymentId().equals(pin.deploymentId())
-                && snapshot.revision() == pin.revision() && envelope.trustRevision() == pin.revision());
-        byte[] trust = snapshotBytes(snapshot);
-        require(digest(trust).equals(pin.snapshotDigest()) && envelope.trustDigest().equals(pin.snapshotDigest()));
-        require(verifySignature(pin.rootPublicKeyHex(), trust, snapshot.rootSignature()));
+                && envelope.trustRevision() == pin.revision() && envelope.trustDigest().equals(pin.snapshotDigest()));
+        var keys = authenticatedKeys(snapshot, pin);
         require(active(now, snapshot.issuedAt(), snapshot.expiresAt())
                 && active(now, envelope.issuedAt(), envelope.expiresAt())
                 && !envelope.issuedAt().isBefore(snapshot.issuedAt())
                 && !envelope.expiresAt().isAfter(snapshot.expiresAt()));
-        var keys = keyMap(snapshot);
-        var fingerprints = new HashSet<String>();
-        fingerprints.add(pin.rootPublicKeyHex());
-        var ids = new HashSet<String>();
         for (TrustedKey key : keys.values()) {
-            require(fingerprints.add(key.publicKeyHex()) && ids.add(key.keyId()) && !key.revoked()
+            require(!key.revoked()
                     && !envelope.issuedAt().isBefore(key.validFrom())
                     && !envelope.expiresAt().isAfter(key.validUntil()));
         }
@@ -367,6 +360,23 @@ public final class MessageExecutionPermitVerifier {
         });
     }
 
+    /** Authenticate a snapshot even when it records a revocation. Execution checks validity separately. */
+    static EnumMap<Purpose, TrustedKey> authenticatedKeys(Snapshot snapshot, ExternalPin pin)
+            throws GeneralSecurityException {
+        require(snapshot.deploymentId().equals(pin.deploymentId()) && snapshot.revision() == pin.revision());
+        byte[] trust = snapshotBytes(snapshot);
+        require(digest(trust).equals(pin.snapshotDigest())
+                && verifySignature(pin.rootPublicKeyHex(), trust, snapshot.rootSignature()));
+        var keys = keyMap(snapshot);
+        var fingerprints = new HashSet<String>();
+        fingerprints.add(pin.rootPublicKeyHex());
+        var ids = new HashSet<String>();
+        for (TrustedKey key : keys.values()) {
+            require(fingerprints.add(key.publicKeyHex()) && ids.add(key.keyId()));
+        }
+        return keys;
+    }
+
     private static EnumMap<Purpose, TrustedKey> keyMap(Snapshot snapshot) {
         var map = new EnumMap<Purpose, TrustedKey>(Purpose.class);
         for (TrustedKey key : snapshot.keys()) {
@@ -421,7 +431,7 @@ public final class MessageExecutionPermitVerifier {
         return HEX.formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
-    private static boolean verifySignature(String publicKeyHex, byte[] bytes, String signature)
+    static boolean verifySignature(String publicKeyHex, byte[] bytes, String signature)
             throws GeneralSecurityException {
         PublicKey key = KeyFactory.getInstance("Ed25519").generatePublic(
                 new X509EncodedKeySpec(HEX.parseHex(publicKeyHex)));

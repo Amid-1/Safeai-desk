@@ -2,6 +2,10 @@
 # One local acceptance run. No deployment, permit release, staging, commit or push.
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--authority" ) ]]; then
+    echo "Expected no arguments or --authority" >&2
+    exit 2
+fi
 cd "$(git rev-parse --show-toplevel)"
 git diff --check
 git diff --cached --check
@@ -30,6 +34,9 @@ python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
     suites=MessageExecutionPermitVerifierTest,MessageExecutionResourceReaderTest,MessageIndependentResourceIT
     suites+=,MessageIdentityAuthorityTest,MessageIdentitySourceIT,MessageReviewReaderTest,MessageReviewReaderIT
     suites+=,MessageTrustGuardTest,MessageExecutionWorkerTest
+    if [[ "${1-}" == "--authority" ]]; then
+        suites+=,MessageAuthorityPolicyTest,MessageAuthorityLedgerIT,MessageWitnessRecoveryIT
+    fi
     ./mvnw --batch-mode --no-transfer-progress "-Dtest=$suites" clean test
 )
 python3 -B .github/scripts/check-message-resource-reports.py backend/target/surefire-reports

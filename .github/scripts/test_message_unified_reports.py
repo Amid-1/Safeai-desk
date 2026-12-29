@@ -83,6 +83,41 @@ class UnifiedMessageReportsTests(unittest.TestCase):
         self.other.append(output)
         self.rejected()
 
+    def test_authority_requires_exact_matrix_and_mutual_tls_evidence(self):
+        with self.assertRaises(ValueError):
+            VERIFY(self.directory, authority=True)
+        for cls, methods in GATE['AUTHORITY'].items():
+            suite = ElementTree.Element('testsuite', name=cls, tests=str(len(methods)),
+                                        failures='0', errors='0', skipped='0')
+            for method in methods:
+                case = ElementTree.SubElement(suite, 'testcase', classname=cls, name=method)
+                if method == GATE['RECOVERED']:
+                    ElementTree.SubElement(case, 'system-out').text = GATE['AUTHORITY_MARKER']
+            ElementTree.ElementTree(suite).write(self.directory / f'TEST-{cls}.xml')
+        self.assertEqual(11, VERIFY(self.directory, authority=True))
+        for cls in GATE['AUTHORITY']:
+            path = self.directory / f'TEST-{cls}.xml'
+            content = path.read_bytes()
+            path.unlink()
+            with self.subTest(cls=cls), self.assertRaises(ValueError):
+                VERIFY(self.directory, authority=True)
+            path.write_bytes(content)
+        path = self.directory / ('TEST-' + GATE['RECOVERY'] + '.xml')
+        xml = ElementTree.parse(path)
+        node = xml.find('.//system-out')
+        self.assertIsNotNone(node)
+        for invalid in ('', MARKER, GATE['AUTHORITY_MARKER'] + ' extra',
+                        (GATE['AUTHORITY_MARKER'] + '\n') * 2):
+            node.text = invalid
+            xml.write(path)
+            with self.assertRaises(ValueError):
+                VERIFY(self.directory, authority=True)
+        node.text = GATE['AUTHORITY_MARKER']
+        ElementTree.SubElement(xml.find('testcase'), 'flakyFailure')
+        xml.write(path)
+        with self.assertRaises(ValueError):
+            VERIFY(self.directory, authority=True)
+
     def test_symlink_and_doctype_rejected(self):
         copy = self.path.rename(self.directory / 'copy.xml')
         self.path.symlink_to(copy)

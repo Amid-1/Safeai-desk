@@ -82,9 +82,12 @@ final class MessageTrustChecks {
             new MessageTrustLabLedger(file, initial).provision();
         }
         Fixture(Path path) throws Exception {
+            this(path, Clock.fixed(NOW, ZoneOffset.UTC));
+        }
+        Fixture(Path path, Clock clock) throws Exception {
             this(path, new Binding(id(1), id(2), id(3), id(4), id(5), id(6), id(7), id(8),
                     Scope.MESSAGE_CONTENT, id(9), id(10), new Versions(1,2,3,4,5,6,7,8,9,10),
-                    "11".repeat(32), "22".repeat(32), "33".repeat(32)), id(11), NOW);
+                    "11".repeat(32), "22".repeat(32), "33".repeat(32)), id(11), clock.instant().minusSeconds(1), clock, null);
         }
 
         private void publish(long revision, boolean revoke) throws Exception {

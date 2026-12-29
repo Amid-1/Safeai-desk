@@ -155,7 +155,7 @@ def launch(command: list[str], credentials: tuple[str, ...], refresh: Callable[[
 
 
 def run_controls(out: Path) -> list[str]:
-    sp.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "infra/identity-lab",
+    sp.run([sys.executable, "-B", "-m", "unittest", "discover", "-b", "-s", "infra/identity-lab",
             "-p", "message_*test*.py"], cwd=ROOT, check=True)
     command = compile_lab(out)
     controls(command)

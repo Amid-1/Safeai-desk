@@ -84,6 +84,10 @@ jobs:
         working-directory: .
         run: python3 .github/scripts/check-message-unified-reports.py backend/target/surefire-reports
 
+      - name: R3b.5g.2 — отдельные журналы, отзыв полномочий и восстановление
+        working-directory: .
+        run: python3 .github/scripts/check-message-unified-reports.py backend/target/surefire-reports --authority
+
       - name: R3b.5g.1 — контрольные сценарии без внешних учётных данных
         working-directory: .
         run: |

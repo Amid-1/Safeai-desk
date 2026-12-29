@@ -12,6 +12,7 @@ from typing import Optional
 
 MANIFEST = '.github/trusted-source-v3-lab.sha256.json'
 DIRECTORIES = (
+    'infra/message-authority',
     'attestation-service/lab/message-live',
     'attestation-service/src', 'attestation-service/sql', 'attestation-service/lab/issuer-core',
     'backend/src/main/resources/db/migration', 'backend/src/main/resources/db/acl',
@@ -38,7 +39,7 @@ FILES = (
     'backend/src/test/resources/erasure-pending/message-review-source.sql',
     'backend/src/test/resources/erasure-pending/message-unified-worker.sql',
     '.github/scripts/check-message-unified-reports.py', '.github/scripts/test_message_unified_reports.py',
-    '.github/scripts/run-message-unified-acceptance.sh',
+    '.github/scripts/run-message-unified-acceptance.sh', '.github/scripts/run-message-authority-acceptance.sh',
     '.github/scripts/check-message-resource-reports.py', '.github/scripts/test_message_resource_source.py',
     'backend/src/test/java/ru/safeai/gateway/common/db/DatabaseMigrationMainTest.java',
     'backend/src/test/java/ru/safeai/gateway/common/db/RuntimeAclPolicyTest.java',
@@ -129,6 +130,7 @@ def commands(scope: str, java_log: Optional[Path], psql_log: Optional[Path],
             ['.github/scripts/check-v111-inventory-reports.py', 'backend/target/surefire-reports', '--full'],
             ['.github/scripts/check-message-resource-reports.py', 'backend/target/surefire-reports'],
             ['.github/scripts/check-message-unified-reports.py', 'backend/target/surefire-reports'],
+            ['.github/scripts/check-message-unified-reports.py', 'backend/target/surefire-reports', '--authority'],
             ['.github/scripts/check-maven-reports.py', 'standard'],
             ['.github/scripts/check-backend-test-discovery.py'],
             ['.github/scripts/check-backend-coverage.py', '--check'],
