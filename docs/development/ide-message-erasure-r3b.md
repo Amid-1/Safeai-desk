@@ -135,3 +135,52 @@ trusted-source gate и production HOLD остаются обязательным
 - [SQL Resolution Scopes](https://www.jetbrains.com/help/idea/settings-languages-sql-resolution-scopes.html)
 - [Pre-introspected system catalogs](https://www.jetbrains.com/help/idea/pre-introspected-objects-from-system-catalogs.html)
 - [PostgreSQL 16 pseudo-types](https://www.postgresql.org/docs/16/datatype-pseudo.html)
+
+## JDBC в объединённой лаборатории R3b
+
+Функции для чтения MFA, инвентаризации, решения и тестового исполнителя
+объявлены в `backend/src/test/resources/erasure-pending/`. Миграции приложения
+не создают их. Чтобы IDEA распознала эти вызовы, достаточно одного
+виртуального источника. Подключение к PostgreSQL не требуется.
+
+1. В окне **Database** откройте **Data Sources and Drivers**. Нажмите
+   **+ → DDL Data Source**. Укажите имя `SafeAI Message JDBC Lab`.
+2. В **Sources → + → DDL Files** выберите только
+   `tools/ide/message-unified-lab.sql`. Укажите **PostgreSQL**, оставьте
+   **Auto sync** включённым и нажмите **Apply → OK**. Проверьте, что видны
+   `step_up_lab.read_message_pair` и три функции в `public`.
+3. В **Settings → Languages & Frameworks → SQL Resolution Scopes** нажмите **+**,
+   выберите файл, затем в колонке **Resolution Scope** укажите
+   `SafeAI Message JDBC Lab`. Повторите для пяти файлов из таблицы.
+   Для них достаточно этого источника. Сопоставления всего проекта,
+   каталога erasure и других файлов оставьте как есть.
+
+| Файл в пакете `ru.safeai.gateway.erasure` | Что проверить через переход к объявлению |
+| --- | --- |
+| `src/main/java/…/MessageIdentityAuthority.java` | `read_message_pair`, поле `valid_until` |
+| `src/main/java/…/MessageExecutionResourceReader.java` | `observe_message_resource_lab` и 22 столбца |
+| `src/main/java/…/MessageReviewReader.java` | `observe_message_review_lab` и 30 столбцов |
+| `src/main/java/…/MessageTrustReceiptReader.java` | `public.message_journal_r3b` |
+| `src/test/java/…/MessageWorkerJdbcChecks.java` | `message_candidate_lab` и тип строки `public.message_admission_r3b` |
+
+Пути даны от `backend/`. Вместо `…` откройте `ru/safeai/gateway/erasure/`.
+Для `MessageIdentitySourceIT.java` используйте существующий `SafeAI Attestation Lab`
+с миграциями Attestation V1 и V2. Для `runtime-v90.sql`, V113 и
+`test_permit_openbao.py` сохраните прежние настройки. Если в Java нет перехода
+к объявлению, проверьте, что для SQL внутри строки выбран диалект PostgreSQL.
+
+Виртуальная модель объединяет имена из двух изолированных БД для подсказок IDEA.
+Для `chat_messages` и `chat_retention_holds_v86` приведены только поля, нужные тесту.
+Функции завершаются исключением. **Никогда не запускайте этот файл в SQL Console
+и не добавляйте его в Flyway.** После смены IDE заново привяжите локальный источник.
+В Git хранятся модель и проверка её соответствия исходникам.
+
+Из корня проекта проверить модель можно без БД и Docker.
+
+```bash
+python3 -B tools/ide/check-message-unified-lab.py
+python3 -B -m unittest discover -s .github/scripts -p 'test_message_unified_ide.py'
+```
+
+Справка JetBrains по [виртуальным DDL-источникам](https://www.jetbrains.com/help/idea/ddl-data-sources.html)
+и [привязке файлов к источнику](https://www.jetbrains.com/help/idea/settings-languages-sql-resolution-scopes.html).

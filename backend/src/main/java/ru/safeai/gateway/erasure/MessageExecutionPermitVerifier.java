@@ -254,6 +254,33 @@ public final class MessageExecutionPermitVerifier {
         return proofBytes(envelope, Metadata.from(plan), evidenceMap(evidence));
     }
 
+    /** Shared 5f.2a canonical source frame. Computes a commitment only, never grants trust. */
+    public static String observationCommitment(UUID permitId, Binding b, Snapshot snapshot,
+                                               ExternalPin p, Instant deadline) throws GeneralSecurityException {
+        var v = b.versions();
+        if (deadline.getNano() % 1000 != 0) throw new IllegalArgumentException("Source deadline precision");
+        return digest(encode(out -> {
+            out.writeUTF("SAFEAI_MESSAGE_SOURCE_OBSERVATION_LAB_V1");
+            for (UUID id : List.of(permitId, b.deploymentId(), b.operationId(), b.requestId(),
+                    b.caseId(), b.tenantId(), b.ownerId(), b.chatId(), b.messageId(), b.reviewerId(), b.approverId(),
+                    p.deploymentId())) {
+                out.writeLong(id.getMostSignificantBits());
+                out.writeLong(id.getLeastSignificantBits());
+            }
+            out.writeUTF(b.scope().name());
+            for (long value : new long[]{v.caseVersion(), v.chatVersion(), v.reviewVersion(), v.ownerTokenVersion(),
+                    v.reviewerTokenVersion(), v.approverTokenVersion(), v.authVersion(), v.policyVersion(),
+                    v.authorityEpoch(), v.holdsEpoch(), p.revision()}) out.writeLong(value);
+            for (String value : List.of(b.intakeDigest(), b.manifestDigest(), b.evidenceDigest(),
+                    p.snapshotDigest(), p.rootPublicKeyHex(), snapshot.rootSignature())) out.writeUTF(value);
+            byte[] trust = snapshotBytes(snapshot);
+            out.writeInt(trust.length);
+            out.write(trust);
+            out.writeLong(deadline.getEpochSecond());
+            out.writeInt(deadline.getNano());
+        }));
+    }
+
     /** Stable order by purpose; signature excluded from signed trust bytes. */
     public static byte[] snapshotBytes(Snapshot snapshot) {
         var keys = keyMap(snapshot);

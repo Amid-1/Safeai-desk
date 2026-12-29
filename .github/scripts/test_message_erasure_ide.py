@@ -1,5 +1,6 @@
 """Offline R3b IDE-model regressions; no database, Docker or secrets."""
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -106,6 +107,51 @@ class MessageErasureIdeTests(unittest.TestCase):
             else:
                 self.assertIn("PASS: R3b IDE overlay", result.stdout)
             self.assertEqual(before, MODEL.read_bytes())
+
+
+class MessageWorkerIdeTests(unittest.TestCase):
+    """The worker SQL inherits Backend V113 and only needs the earlier lab objects."""
+
+    LAB = ROOT / "backend/src/test/resources/erasure-pending"
+    OVERLAY = ROOT / "tools/ide/message-worker-prerequisites.sql"
+    TABLES = ("cases", "grants", "decisions", "revocations")
+
+    def test_worker_overlay_has_only_exact_review_tables_and_throwing_stub(self):
+        source = (self.LAB / "message-review-source.sql").read_text(encoding="utf-8")
+        worker = (self.LAB / "message-worker.sql").read_text(encoding="utf-8")
+        model = self.OVERLAY.read_text(encoding="utf-8")
+        tables = re.findall(r"(?ms)^CREATE TABLE public\.message_review_[a-z_]+_lab \(\n[^;]+^\);$", source)
+        self.assertEqual(len(self.TABLES), len(tables))
+        for name, table in zip(self.TABLES, tables, strict=True):
+            self.assertIn(f"public.message_review_{name}_lab (", table.splitlines()[0])
+        signatures = re.findall(r"(?im)^[ \t]*CREATE (?:OR REPLACE )?FUNCTION "
+                                r"public\.apply_message_r3b\([^\n]*", worker)
+        stub = """CREATE FUNCTION public.apply_message_r3b(op uuid) RETURNS boolean
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM op;
+    RAISE EXCEPTION 'IDE model only';
+END;
+$$;
+"""
+        self.assertEqual([stub.splitlines()[0]], signatures)
+        # Compare the entire SQL payload, including constraints. No grants or executable worker.
+        self.assertEqual("\n\n".join([*tables, stub]), re.sub(r"\A(?:--[^\n]*\n)+\n", "", model))
+
+    def test_worker_join_and_apply_resolve_against_overlay(self):
+        model = self.OVERLAY.read_text(encoding="utf-8")
+        sql = (self.LAB / "message-unified-worker.sql").read_text(encoding="utf-8")
+        self.assertEqual(set(self.TABLES), set(re.findall(r"public\.message_review_([a-z_]+)_lab\b", sql)))
+        self.assertRegex(sql, r"public\.message_review_cases_lab c\s+JOIN "
+                              r"public\.message_review_grants_lab g USING\(operation_id\)")
+        self.assertIn("public.apply_message_r3b(actual.operation_id)", sql)
+        for table, fields in (("cases", ("operation_id uuid", "permit_id uuid", "message_id uuid", "request_id uuid")),
+                              ("grants", ("operation_id uuid", "approver_id uuid", "expires_at timestamptz")),
+                              ("revocations", ("operation_id uuid",))):
+            body = model.split(f"public.message_review_{table}_lab (\n", 1)[1].split("\n);", 1)[0]
+            for field in fields:
+                with self.subTest(table=table, field=field):
+                    self.assertRegex(body, rf"(?:^|,)\s*{field}\b")
 
 
 if __name__ == "__main__":

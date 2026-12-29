@@ -1,5 +1,7 @@
 package ru.safeai.gateway.erasure;
 
+import org.jspecify.annotations.NonNull;
+
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -77,13 +79,13 @@ public final class MessageExecutionResourceReader {
                 throw new IllegalArgumentException("Invalid resource commitment");
             }
         }
-        @Override public String toString() { return "Resource[private observation]"; }
+        @Override public @NonNull String toString() { return "Resource[private observation]"; }
     }
     public record Observation(Resource resource, Instant observedAt) {
         public Observation {
             Objects.requireNonNull(resource); Objects.requireNonNull(observedAt);
         }
-        @Override public String toString() { return "Observation[private observation]"; }
+        @Override public @NonNull String toString() { return "Observation[private observation]"; }
     }
 
     /**
@@ -98,12 +100,7 @@ public final class MessageExecutionResourceReader {
         try {
             Observation observation;
             try (Connection c = source.getConnection()) {
-                if (!c.getAutoCommit() || c.isReadOnly()
-                        || c.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED) return Optional.empty();
-                c.setNetworkTimeout(Runnable::run, 5000);
-                c.setReadOnly(true);
-                c.setAutoCommit(false);
-                if (!c.isReadOnly()) return Optional.empty();
+                MessageReadTransaction.begin(c);
                 try (var s = c.prepareStatement(SQL)) {
                     s.setQueryTimeout(5);
                     s.setMaxRows(2);

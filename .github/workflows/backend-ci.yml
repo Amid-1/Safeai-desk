@@ -80,6 +80,10 @@ jobs:
         working-directory: .
         run: python3 .github/scripts/check-message-resource-reports.py backend/target/surefire-reports
 
+      - name: Обязательная приёмка независимых источников и обработки сообщения R3b
+        working-directory: .
+        run: python3 .github/scripts/check-message-unified-reports.py backend/target/surefire-reports
+
       - name: Контроль всех локальных IT и инвентаризация модулей
         working-directory: .
         run: python3 .github/scripts/check-backend-test-discovery.py

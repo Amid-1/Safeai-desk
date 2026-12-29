@@ -1,8 +1,6 @@
 package ru.safeai.attestation;
 
 import javax.sql.DataSource;
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -37,33 +35,8 @@ final class LabMessagePermitPostgres implements LabMessagePermitIssuer.Journal {
 
     /** Exact source commitment; distinct domain from all proof and permit bytes. */
     static String observationDigest(LabMessagePermitIssuer.Observation observation) throws Exception {
-        var b = observation.binding();
-        var v = b.versions();
-        var p = observation.pin();
-        var snapshot = observation.snapshot();
-        if (observation.deadline().getNano() % 1000 != 0) throw new IllegalArgumentException("Source deadline precision");
-        var buffer = new ByteArrayOutputStream();
-        try (var out = new DataOutputStream(buffer)) {
-            out.writeUTF("SAFEAI_MESSAGE_SOURCE_OBSERVATION_LAB_V1");
-            for (UUID id : List.of(observation.permitId(), b.deploymentId(), b.operationId(), b.requestId(),
-                    b.caseId(), b.tenantId(), b.ownerId(), b.chatId(), b.messageId(), b.reviewerId(), b.approverId(),
-                    p.deploymentId())) {
-                out.writeLong(id.getMostSignificantBits());
-                out.writeLong(id.getLeastSignificantBits());
-            }
-            out.writeUTF(b.scope().name());
-            for (long value : new long[]{v.caseVersion(), v.chatVersion(), v.reviewVersion(), v.ownerTokenVersion(),
-                    v.reviewerTokenVersion(), v.approverTokenVersion(), v.authVersion(), v.policyVersion(),
-                    v.authorityEpoch(), v.holdsEpoch(), p.revision()}) out.writeLong(value);
-            for (String value : List.of(b.intakeDigest(), b.manifestDigest(), b.evidenceDigest(),
-                    p.snapshotDigest(), p.rootPublicKeyHex(), snapshot.rootSignature())) out.writeUTF(value);
-            byte[] trust = snapshotBytes(snapshot);
-            out.writeInt(trust.length);
-            out.write(trust);
-            out.writeLong(observation.deadline().getEpochSecond());
-            out.writeInt(observation.deadline().getNano());
-        }
-        return digest(buffer.toByteArray());
+        return observationCommitment(observation.permitId(), observation.binding(), observation.snapshot(),
+                observation.pin(), observation.deadline());
     }
 
     @FunctionalInterface
