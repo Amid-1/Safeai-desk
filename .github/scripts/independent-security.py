@@ -335,13 +335,42 @@ def secrets_report(raw: object, exit_code: int,
             'findings': findings, 'reviewed_findings': approved, 'blocking_findings': blocking}
 
 
+class TrivyEvidenceError(ValueError):
+    """Only fixed diagnostic codes, never scanner-controlled data."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def require_trivy(ok: bool, code: str) -> None:
+    if not ok:
+        raise TrivyEvidenceError(code)
+
+
 def trivy_secrets_report(raw: object, exit_code: int,
-                         source_root: Path | None = None) -> dict[str, object]:
+                         source_root: Path | None = None, *,
+                         expected_commit: str) -> dict[str, object]:
     report = json_object(raw, 'Invalid Trivy report')
-    require(type(report.get('SchemaVersion')) is int
-            and report['SchemaVersion'] == 2, 'Unexpected Trivy schema')
-    require(report.get('ArtifactType') == 'filesystem'
-            and report.get('ArtifactName') == '.', 'Unexpected Trivy target')
+    require_trivy(type(report.get('SchemaVersion')) is int
+                  and report['SchemaVersion'] == 2, 'unexpected-schema')
+    # Since Trivy 0.68, fs scans of Git worktrees are reported as repository
+    # artifacts. Bind the report to the checkout HEAD, not an arbitrary repo.
+    # This gate always scans the Git checkout, not a non-Git directory.
+    require_trivy(report.get('ArtifactType') == 'repository', 'unexpected-artifact-type')
+    expected_names = {'.'}
+    if source_root is not None:
+        expected_names.add(str(source_root.resolve()))
+    name = report.get('ArtifactName')
+    require_trivy(isinstance(name, str) and name in expected_names, 'unexpected-artifact-name')
+    require_trivy(isinstance(expected_commit, str)
+                  and re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', expected_commit) is not None,
+                  'invalid-expected-commit')
+    metadata = report.get('Metadata')
+    require_trivy(isinstance(metadata, dict), 'missing-repository-metadata')
+    # Narrow the type for static analysis as well as runtime validation.
+    metadata = json_object(metadata, 'Invalid Trivy repository metadata')
+    require_trivy(metadata.get('Commit') == expected_commit, 'repository-commit-mismatch')
     single_line: list[dict[str, str | int]] = []
     multiline: list[dict[str, str | int]] = []
     findings: list[dict[str, str | int]] = []
@@ -355,7 +384,9 @@ def trivy_secrets_report(raw: object, exit_code: int,
             row = json_object(item, 'Malformed Trivy secret')
             finding = finding_location(row['RuleID'], result['Target'], row['StartLine'])
             end = row['EndLine']
-            require(type(end) is int and end >= int(finding['line']), 'Invalid Trivy line range')
+            if not isinstance(end, int) or type(end) is not int:
+                raise ValueError('Invalid Trivy line range')
+            require(end >= int(finding['line']), 'Invalid Trivy line range')
             findings.append(finding)
             # A single-line reviewed secret must not qualify a larger match.
             (single_line if end == finding['line'] else multiline).append(finding)
@@ -365,9 +396,23 @@ def trivy_secrets_report(raw: object, exit_code: int,
     consistent_exit = exit_code == (TRIVY_FINDINGS_EXIT if findings else 0)
     return {
         'status': 'PASS' if consistent_exit and not blocking else 'FAIL',
-        'scanner_exit': exit_code, 'findings': findings,
-        'reviewed_findings': reviewed, 'blocking_findings': blocking,
+        'scanner_exit': exit_code, 'artifact_type': 'repository', 'commit': expected_commit,
+        'reason': ('scanner-exit-mismatch' if not consistent_exit else
+                   'unreviewed-findings' if blocking else ''),
+        'findings': findings, 'reviewed_findings': reviewed, 'blocking_findings': blocking,
     }
+
+
+def trivy_report_failure(output: Path, exit_code: int, code: str) -> int:
+    # Preserve a safe diagnostic even if the raw report is missing or malformed.
+    summary = {'status': 'FAIL', 'stage': 'report', 'scanner_exit': exit_code, 'reason': code}
+    try:
+        output.write_text(json.dumps(summary) + '\n', encoding='utf-8')
+    except OSError:
+        pass  # The job still fails; the fixed code remains visible in CI.
+    print(f'TRIVY-SECRETS: FAIL; stage=report; reason={code}; scanner_exit={exit_code}',
+          file=sys.stderr)
+    return 1
 
 
 def main() -> int:
@@ -384,13 +429,23 @@ def main() -> int:
         if command in ('sast', 'osv'):
             p.add_argument('inventory', type=Path)
         if command in ('sast', 'secrets', 'trivy-secrets'):
-            p.add_argument('--source-root', type=Path)
+            p.add_argument('--source-root', type=Path, required=command == 'trivy-secrets')
+        if command == 'trivy-secrets':
+            p.add_argument('--expected-commit', required=True)
     args = parser.parse_args()
     try:
         if args.command == 'targets':
             args.output.write_text(json.dumps(targets(Path.cwd(), args.scope)) + '\n', encoding='utf-8')
             return 0
-        raw = load_json(args.raw)
+        if args.command == 'trivy-secrets':
+            try:
+                raw = load_json(args.raw)
+            except FileNotFoundError:
+                return trivy_report_failure(args.output, args.exit_code, 'missing-report')
+            except (OSError, ValueError):
+                return trivy_report_failure(args.output, args.exit_code, 'invalid-report-json')
+        else:
+            raw = load_json(args.raw)
         if args.command == 'sast':
             entries = json_array(load_json(args.inventory), 'Invalid target inventory')
             inventory = [json_text(entry, 'Invalid target inventory') for entry in entries]
@@ -398,7 +453,8 @@ def main() -> int:
         elif args.command == 'osv':
             report = osv_report(raw, sbom_packages(load_json(args.inventory)), args.exit_code)
         elif args.command == 'trivy-secrets':
-            report = trivy_secrets_report(raw, args.exit_code, args.source_root)
+            report = trivy_secrets_report(raw, args.exit_code, args.source_root,
+                                           expected_commit=args.expected_commit)
         else:
             report = secrets_report(raw, args.exit_code, args.source_root)
         status = json_text(report['status'], 'Invalid report status')
@@ -406,8 +462,12 @@ def main() -> int:
         args.output.write_text(json.dumps(report, indent=2, ensure_ascii=True) + '\n', encoding='utf-8')
         print(f'{args.command.upper()}: {status}; scanner exit {args.exit_code}')
         return int(status != 'PASS')
+    except TrivyEvidenceError as error:
+        return trivy_report_failure(args.output, args.exit_code, error.code)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         # Do not expose malformed/raw report content or arbitrary tool diagnostics.
+        if args.command == 'trivy-secrets':
+            return trivy_report_failure(args.output, args.exit_code, 'malformed-evidence')
         print('FAIL: missing, incomplete or malformed scanner evidence', file=sys.stderr)
         return 1
 

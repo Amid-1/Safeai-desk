@@ -213,6 +213,8 @@ class ReportTests(unittest.TestCase):
             suite = ElementTree.Element("testsuite", name=cls, tests=str(len(methods)),
                                         failures="0", errors="0", skipped="0")
             for name in sorted(methods):
+                if not isinstance(name, str):
+                    raise TypeError("Expected a string test method name")
                 ElementTree.SubElement(suite, "testcase", classname=cls, name=name)
             ElementTree.ElementTree(suite).write(self.root / f"TEST-{cls}.xml")
 

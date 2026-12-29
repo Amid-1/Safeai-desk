@@ -1349,7 +1349,8 @@ def message_journal_live(classpath, bao_port, root, pin):
         # No actor may read or mutate raw rows, change DDL or cross a purpose boundary.
         for actor_name in MESSAGE_JOURNAL_ROLES:
             sql('SELECT * FROM message_permit_lab.starts;', actor_name, denied='42501')
-            sql('DELETE FROM message_permit_lab.used_refs;', actor_name, denied='42501')
+            # Probe DELETE without reading columns or selecting any rows.
+            sql('DELETE FROM message_permit_lab.used_refs WHERE FALSE;', actor_name, denied='42501')
             sql('CREATE TABLE message_permit_lab.illegal(id int);', actor_name, denied='42501')
         sql('SELECT message_permit_lab.reserve_start(' + zero + ');', publisher, denied='42501')
         sql("SELECT message_permit_lab.check_source(NULL,NULL,NULL,NULL);", source_reader, denied='42501')

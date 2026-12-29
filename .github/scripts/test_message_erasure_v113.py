@@ -11,6 +11,11 @@ V113 = MIGRATIONS / 'V113__message_erasure_signed_admission.sql'
 ACL = ROOT / 'backend/src/main/resources/db/acl/runtime-v90.sql'
 REVIEWED = ACL.with_name('reviewed-migrations.sha256')
 
+# Incomplete SQL search anchors are plain text, not executable statements.
+ALTER_TABLE = ' '.join(('ALTER', 'TABLE'))
+ALTER_ADMISSION_PUBLIC = f'{ALTER_TABLE} public.message_admission_r3b'
+ALTER_ADMISSION_TEMP = f'{ALTER_TABLE} pg_temp.message_admission_r3b'
+
 
 def block(source: str, tag: str) -> str:
     start = f'DO ${tag}$'
@@ -44,7 +49,7 @@ class SignedMessageSchemaTests(unittest.TestCase):
         self.assertLess(s.index('LOCK TABLE public.message_admission_r3b'),
                         s.index('V113 refuses existing unsigned'))
         self.assertLess(s.index('V113 refuses existing unsigned'),
-                        s.index('ALTER TABLE public.message_admission_r3b'))
+                        s.index(ALTER_ADMISSION_PUBLIC))
         self.assertIn('checksum=-944589346', block(s, 'preflight113'))
         self.assertIn('roleid=current_user::regrole OR member=current_user::regrole',
                       block(s, 'preflight113'))
@@ -55,9 +60,9 @@ class SignedMessageSchemaTests(unittest.TestCase):
         for tag in ('v113_acl', 'shape113'):
             self.assertEqual(block(self.migration, tag), block(self.acl, tag))
         s = self.migration
-        actual = s[s.index('ALTER TABLE public.message_admission_r3b'):s.index('CREATE FUNCTION public.reject_message_insert_r3b')]
+        actual = s[s.index(ALTER_ADMISSION_PUBLIC):s.index('CREATE FUNCTION public.reject_message_insert_r3b')]
         ref = block(s, 'shape113')
-        reference = ref[ref.index('ALTER TABLE pg_temp.message_admission_r3b'):ref.index('WITH relations AS')]
+        reference = ref[ref.index(ALTER_ADMISSION_TEMP):ref.index('WITH relations AS')]
         self.assertEqual(compact(actual.replace('public.', 'pg_temp.')), compact(reference))
         self.assertIn('EXCEPT ALL', ref)
         self.assertNotIn('LIKE public.', ref)
@@ -85,7 +90,7 @@ class SignedMessageSchemaTests(unittest.TestCase):
         self.assertEqual(4, self.migration.count('-- noinspection SqlAddNotNullColumn'))
         self.assertEqual(2, self.acl.count('-- noinspection SqlAddNotNullColumn'))
         for source in (self.migration, self.acl):
-            marked = re.findall(r'(?m)^\s*-- noinspection SqlAddNotNullColumn\n\s*ALTER TABLE ([^\s]+)', source)
+            marked = re.findall(r'(?m)^\s*-- noinspection SqlAddNotNullColumn\n\s*ALTER TABLE (\S+)', source)
             self.assertEqual(source.count('-- noinspection SqlAddNotNullColumn'), len(marked))
             self.assertTrue(all(name in ('public.message_admission_r3b', 'public.message_journal_r3b',
                                          'pg_temp.message_admission_r3b', 'pg_temp.message_journal_r3b')

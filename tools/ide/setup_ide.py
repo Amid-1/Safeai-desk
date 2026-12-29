@@ -53,16 +53,19 @@ def check_sources(root: Path) -> str:
 
 
 def resolve_java_tool(tool: str, java_home: str | None) -> str:
-    executable = tool + (".exe" if os.name == "nt" else "")
+    executable: str = f"{tool}.exe" if os.name == "nt" else tool
+
+    candidate: str | None
     if java_home:
         candidate = str(Path(java_home) / "bin" / executable)
     else:
-        # Use a string for compatibility with older Windows Python versions.
-        candidate = shutil.which(str(executable))
-    if not isinstance(candidate, str) or not Path(candidate).is_file():
+        candidate = shutil.which(executable)
+
+    if candidate is None or not Path(candidate).is_file():
         raise ValueError(
             f"{tool} missing: configure a complete JDK 21 (JAVA_HOME or PATH)"
         )
+
     return candidate
 
 

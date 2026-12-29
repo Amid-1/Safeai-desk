@@ -71,6 +71,11 @@ jobs:
       - name: Регрессии независимого security pipeline
         run: python3 -m unittest discover -s .github/scripts -p 'test_independent_security.py' -v
 
+      - name: Соответствие IDE-модели R3b миграциям PostgreSQL
+        run: |
+          python3 -B -m unittest discover -s .github/scripts -p 'test_message_erasure_ide.py' -v
+          python3 -B -m unittest discover -s .github/scripts -p 'test_message_erasure_v113.py' -v
+
       - name: Регрессии изолированной Redis TLS лаборатории
         run: python3 -B -m unittest discover -s .github/scripts -p 'test_redis_topology_lab.py' -v
 

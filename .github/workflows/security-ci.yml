@@ -142,7 +142,9 @@ jobs:
       - name: Блокирующая проверка обнаруженных секретов
         shell: bash
         run: |
+          python3 -B -m unittest discover -s .github/scripts -p 'test_trivy_secret_gate.py'
           bash .github/scripts/run-trivy-secret-gate.sh "$RUNNER_TEMP/safeai-trivy-secret-report.json"
+          python3 -B .github/scripts/test_trivy_secret_gate.py --live
 
       - name: Блокирующая проверка всех CRITICAL, включая необновляемые
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
