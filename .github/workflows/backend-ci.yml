@@ -76,6 +76,10 @@ jobs:
         working-directory: .
         run: python3 .github/scripts/check-v111-inventory-reports.py backend/target/surefire-reports --full
 
+      - name: Обязательная независимая инвентаризация сообщения R3b
+        working-directory: .
+        run: python3 .github/scripts/check-message-resource-reports.py backend/target/surefire-reports
+
       - name: Контроль всех локальных IT и инвентаризация модулей
         working-directory: .
         run: python3 .github/scripts/check-backend-test-discovery.py

@@ -2665,7 +2665,8 @@ class TrustedSourceFinalTests(unittest.TestCase):
         attestation = final.commands('attestation', *logs)
         self.assertIn('--full', backend[0])
         self.assertEqual(final.commands('full', *logs), backend + attestation)
-        self.assertEqual(len(backend), 4)
+        self.assertEqual(len(backend), 5)
+        self.assertIn([".github/scripts/check-message-resource-reports.py", "backend/target/surefire-reports"], backend)
         self.assertEqual(len(attestation), 2)
 
 

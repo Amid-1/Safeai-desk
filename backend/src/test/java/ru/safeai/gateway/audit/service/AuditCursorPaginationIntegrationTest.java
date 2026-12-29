@@ -11,6 +11,7 @@ import ru.safeai.gateway.audit.AuditEventType;
 import ru.safeai.gateway.audit.dto.AuditEventCursorResponse;
 import ru.safeai.gateway.audit.dto.AuditEventFilter;
 import ru.safeai.gateway.audit.dto.AuditEventResponse;
+import ru.safeai.gateway.audit.repository.AuditEventRepository;
 import ru.safeai.gateway.audit.testsupport.AbstractAuditPostgresIntegrationTest;
 import ru.safeai.gateway.common.exception.BadRequestException;
 import ru.safeai.gateway.common.exception.ForbiddenOperationException;
@@ -49,9 +50,40 @@ class AuditCursorPaginationIntegrationTest
     @Autowired
     private AuditEventCursorService cursorService;
 
+    @Autowired
+    private AuditEventRepository repository;
+
     // Исключаем только фоновый запуск доставки; аудит читается через реальные сервисы.
     @MockitoBean
     private AuditOutboxScheduler auditOutboxScheduler;
+
+    @Test
+    void eventTypeCountsPreserveTupleOrderFiltersAndTenantIsolation() {
+        UUID organizationId = UUID.randomUUID();
+        UUID foreignOrganizationId = UUID.randomUUID();
+        UUID adminId = UUID.randomUUID();
+        for (int index = 0; index < 2; index++) {
+            insertUserUpdatedAuditEvent(UUID.randomUUID(), adminId, organizationId,
+                    "admin@test.com", "Admin", organizationId,
+                    Map.of("index", index), FIXED_CREATED_AT);
+        }
+        insertAuditEvent(UUID.randomUUID(), adminId, organizationId,
+                "admin@test.com", "Admin", organizationId, Map.of(),
+                FIXED_CREATED_AT.plusSeconds(1), AuditEventType.USER_CREATED);
+        insertUserUpdatedAuditEvent(UUID.randomUUID(), UUID.randomUUID(), foreignOrganizationId,
+                "foreign@test.com", "Foreign", foreignOrganizationId,
+                Map.of(), FIXED_CREATED_AT);
+
+        assertThat(repository.countByEventType(organizationId, emptyFilter()))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        AuditEventType.USER_UPDATED.name(), 2L,
+                        AuditEventType.USER_CREATED.name(), 1L));
+        var filtered = new AuditEventFilter(AuditEventType.USER_CREATED, null, null,
+                null, null, null);
+        assertThat(repository.countByEventType(organizationId, filtered))
+                .containsExactlyEntriesOf(Map.of(AuditEventType.USER_CREATED.name(), 1L));
+        assertThat(repository.countByEventType(UUID.randomUUID(), emptyFilter())).isEmpty();
+    }
 
     @Test
     void cursorPaginationHasNoDuplicatesAndPreservesTenantIsolation() {
@@ -227,6 +259,21 @@ class AuditCursorPaginationIntegrationTest
             Map<String, Object> details,
             Instant createdAt
     ) {
+        insertAuditEvent(eventId, actorUserId, actorOrganizationId, actorEmail, actorDisplayName,
+                targetOrganizationId, details, createdAt, AuditEventType.USER_UPDATED);
+    }
+
+    private void insertAuditEvent(
+            UUID eventId,
+            UUID actorUserId,
+            UUID actorOrganizationId,
+            String actorEmail,
+            String actorDisplayName,
+            UUID targetOrganizationId,
+            Map<String, Object> details,
+            Instant createdAt,
+            AuditEventType eventType
+    ) {
         Objects.requireNonNull(eventId, "eventId не должен быть null");
         Objects.requireNonNull(actorUserId, "actorUserId не должен быть null");
         Objects.requireNonNull(actorOrganizationId,
@@ -261,7 +308,7 @@ class AuditCursorPaginationIntegrationTest
                 actorEmail,
                 actorDisplayName,
                 targetOrganizationId,
-                AuditEventType.USER_UPDATED.name(),
+                eventType.name(),
                 toJson(details),
                 new SqlParameterValue(
                         Types.TIMESTAMP_WITH_TIMEZONE,

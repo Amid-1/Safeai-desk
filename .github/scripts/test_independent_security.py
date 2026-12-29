@@ -566,6 +566,153 @@ sys.exit(99)
         self.assertNotIn('PRIVATE_EXAMPLE', json.dumps(report))
 
 
+@unittest.skipUnless(os.name == 'posix' and shutil.which('bash')
+                     and shutil.which('sha256sum'), 'POSIX Bash and GNU SHA-256 required')
+class SastLauncherTests(unittest.TestCase):
+    PACKS = ('javascript', 'typescript', 'github-actions', 'default')
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        self.work = self.root / 'work'
+        self.report = self.root / 'report'
+        self.trace = self.root / 'docker.jsonl'
+        subprocess.run(['git', 'init', '-q'], cwd=self.repo, check=True)
+        self.target = 'frontend/Example.ts'
+        source = self.repo / self.target
+        source.parent.mkdir()
+        source.write_text('export const fixture = 1;\n', encoding='utf-8')
+        subprocess.run(['git', 'add', '--', self.target], cwd=self.repo, check=True)
+        scripts = self.repo / '.github/scripts'
+        scripts.mkdir(parents=True)
+        shutil.copyfile(SCRIPTS / 'independent-security.py', scripts / 'independent-security.py')
+        self.lock = self.repo / '.github/security/semgrep-rules.sha256'
+        self.lock.parent.mkdir()
+        (self.lock.parent / 'reviewed-findings.json').write_text(
+            json.dumps({'schema': 1, 'entries': []}), encoding='utf-8')
+        self.digests = {
+            pack: hashlib.sha256((pack + '\n').encode()).hexdigest() for pack in self.PACKS
+        }
+        self.lock.write_text(''.join(f'{self.digests[p]}  {p}.yml\n' for p in self.PACKS),
+                             encoding='utf-8')
+        curl = self.bin / 'curl'
+        curl.write_text('''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+args = sys.argv[1:]
+pack = next(a.rsplit('/', 1)[-1] for a in args if a.startswith('https://'))
+if pack == os.environ.get('FAIL_PACK'):
+    sys.exit(22)
+data = pack + '\\n'
+if pack == os.environ.get('CHANGED_PACK'):
+    data += 'changed\\n'
+Path(args[args.index('--output') + 1]).write_text(data, encoding='utf-8')
+''', encoding='utf-8')
+        curl.chmod(0o755)
+        docker = self.bin / 'docker'
+        docker.write_text('''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+args = sys.argv[1:]
+with Path(os.environ['FAKE_DOCKER_TRACE']).open('a', encoding='utf-8') as trace:
+    trace.write(json.dumps(args) + '\\n')
+if args[0] == 'pull':
+    sys.exit(0)
+if args[:2] == ['image', 'inspect']:
+    print('sha256:' + 'a' * 64 if args[3] == '{{.Id}}' else '[]')
+    sys.exit(0)
+if args[0] == 'run' and '--version' in args:
+    print('1.189.0')
+    sys.exit(0)
+if args[0] == 'run':
+    mount = next(arg for arg in args if arg.endswith(':/out:rw'))
+    if os.environ.get('FAIL_SCAN') != '1':
+        files = args[args.index('/out/findings.json') + 1:]
+        (Path(mount[:-len(':/out:rw')]) / 'findings.json').write_text(
+            json.dumps({'paths': {'scanned': files}, 'results': [], 'errors': []}),
+            encoding='utf-8')
+        sys.exit(0)
+    print('PRIVATE_EXAMPLE', file=sys.stderr)
+    sys.exit(2)
+sys.exit(99)
+''', encoding='utf-8')
+        docker.chmod(0o755)
+
+    def launch(self, **overrides):
+        env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
+                   FAKE_DOCKER_TRACE=str(self.trace))
+        for key in ('FAIL_PACK', 'CHANGED_PACK', 'FAIL_SCAN'):
+            env.pop(key, None)
+        env.update(overrides)
+        result = subprocess.run(
+            ['bash', str(SCRIPTS / 'run-independent-sast.sh'), 'frontend-and-workflows',
+             str(self.work), str(self.report)], cwd=self.repo, env=env,
+            capture_output=True, text=True, timeout=30)
+        status = json.loads((self.report / 'run-status.json').read_text(encoding='utf-8'))
+        return result, status
+
+    def test_digest_drift_fails_before_docker_and_exports_only_public_metadata(self):
+        result, status = self.launch(CHANGED_PACK='github-actions')
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual('FAIL', status['status'])
+        self.assertEqual('rule-digest', status['stage'])
+        self.assertEqual('github-actions', status['rule_pack'])
+        self.assertEqual(self.digests['github-actions'], status['expected_sha256'])
+        self.assertEqual(hashlib.sha256(b'github-actions\nchanged\n').hexdigest(),
+                         status['observed_sha256'])
+        self.assertIsNone(status['scanner_exit'])
+        self.assertFalse(self.trace.exists())
+        self.assertEqual({'run-status.json'}, {p.name for p in self.report.iterdir()})
+
+    def test_rule_download_failure_reports_stage_and_stays_blocking(self):
+        result, status = self.launch(FAIL_PACK='typescript')
+        self.assertEqual(22, result.returncode)
+        self.assertEqual('FAIL', status['status'])
+        self.assertEqual('rule-download', status['stage'])
+        self.assertEqual('typescript', status['rule_pack'])
+        self.assertEqual('', status['observed_sha256'])
+        self.assertFalse(self.trace.exists())
+
+    def test_duplicate_lock_entry_fails_before_download_or_docker(self):
+        with self.lock.open('a', encoding='utf-8') as lock:
+            lock.write(f'{self.digests["javascript"]}  javascript.yml\n')
+        result, status = self.launch()
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual('rule-lock', status['stage'])
+        self.assertEqual('FAIL', status['status'])
+        self.assertFalse(self.trace.exists())
+        self.assertFalse((self.work / 'rules/javascript.yml').exists())
+
+    def test_complete_scanner_and_validator_are_required_for_pass(self):
+        result, status = self.launch()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual('PASS', status['status'])
+        self.assertEqual('complete', status['stage'])
+        self.assertEqual(0, status['scanner_exit'])
+        evidence = json.loads((self.report / 'findings.json').read_text(encoding='utf-8'))
+        self.assertEqual('PASS', evidence['status'])
+        self.assertTrue((self.report / 'rules.sha256').is_file())
+
+    def test_scanner_crash_without_json_is_blocking_and_reported(self):
+        result, status = self.launch(FAIL_SCAN='1')
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual('FAIL', status['status'])
+        self.assertEqual('report-validation', status['stage'])
+        self.assertEqual(2, status['scanner_exit'])
+        self.assertNotIn('PRIVATE_EXAMPLE', result.stdout + result.stderr)
+        self.assertIn('PRIVATE_EXAMPLE', (self.work / 'raw/scan.log').read_text(encoding='utf-8'))
+        self.assertFalse((self.report / 'findings.json').exists())
+        self.assertFalse((self.report / 'scan.log').exists())
+
+
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = WORKFLOW.read_text(encoding='utf-8')

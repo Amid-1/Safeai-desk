@@ -28,6 +28,8 @@ FILES = (
     'backend/src/main/java/ru/safeai/gateway/common/db/DatabaseMigrationMain.java',
     'backend/src/main/java/ru/safeai/gateway/common/db/RuntimeAclPolicy.java',
     'backend/src/test/resources/erasure-pending/message-worker.sql',
+    'backend/src/test/resources/erasure-pending/message-resource-source.sql',
+    '.github/scripts/check-message-resource-reports.py', '.github/scripts/test_message_resource_source.py',
     'backend/src/test/java/ru/safeai/gateway/common/db/DatabaseMigrationMainTest.java',
     'backend/src/test/java/ru/safeai/gateway/common/db/RuntimeAclPolicyTest.java',
     'backend/src/test/java/ru/safeai/gateway/migration/FlywaySequentialUpgradeIT.java',
@@ -115,6 +117,7 @@ def commands(scope: str, java_log: Optional[Path], psql_log: Optional[Path],
     if scope in ('backend', 'full'):
         result.extend([
             ['.github/scripts/check-v111-inventory-reports.py', 'backend/target/surefire-reports', '--full'],
+            ['.github/scripts/check-message-resource-reports.py', 'backend/target/surefire-reports'],
             ['.github/scripts/check-maven-reports.py', 'standard'],
             ['.github/scripts/check-backend-test-discovery.py'],
             ['.github/scripts/check-backend-coverage.py', '--check'],

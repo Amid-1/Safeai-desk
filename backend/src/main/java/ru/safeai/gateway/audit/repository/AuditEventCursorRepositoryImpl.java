@@ -29,7 +29,7 @@ public class AuditEventCursorRepositoryImpl
         CriteriaQuery<Tuple> query = cb.createTupleQuery();
         Root<AuditEventEntity> root = query.from(AuditEventEntity.class);
         var type = root.<String>get("eventType");
-        query.multiselect(type, cb.count(root));
+        query.select(cb.tuple(type, cb.count(root)));
         query.where(AuditEventCriteria.predicates(root, cb, organizationId, filter)
                 .toArray(Predicate[]::new));
         query.groupBy(type);
