@@ -70,6 +70,7 @@ def main() -> None:
                          or 'LabCanonical' in n.rsplit('/', 1)[-1] and 'Fixture' in n.rsplit('/', 1)[-1]
                          or n.startswith(PACKAGE + 'LabCanonicalAdmission')
                          or n.startswith(PACKAGE + 'LabDurableTrustFloor')
+                         or n.startswith(PACKAGE + 'LabMessagePermit')
                          or 'LabTrustFixture' in n.rsplit('/', 1)[-1]
                          or 'LabEvidenceSignerFixture' in n.rsplit('/', 1)[-1])
                         for n in entries if n.endswith('.class')),

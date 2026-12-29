@@ -98,7 +98,7 @@ class ChatExecutionV106MigrationIT {
             }
             migrate(url);
             try (var c = connect(url, MIGRATOR)) {
-                assertEquals(112L, number(c, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(113L, number(c, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals("SEALED", text(c, "SELECT mode FROM public.chat_execution_cutover_v106"));
                 assertEquals("REVOKED", text(c, "SELECT state FROM public.erasure_execution_permits_v106 WHERE permit_id=" + lit(permit)));
                 assertEquals(8L, number(c, "SELECT count(*) FROM public.erasure_execution_identifiers_v106 WHERE permit_id=" + lit(permit)));
@@ -202,7 +202,7 @@ class ChatExecutionV106MigrationIT {
                  var worker = connect(url, WORKER); var knowledge = connect(url, KNOWLEDGE_WORKER);
                  var opA = connect(url, OPERATOR_A); var opB = connect(url, OPERATOR_B)) {
                 verifyV108Private(owner, app, worker, knowledge, opA, opB);
-                assertEquals(112L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(113L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals(authority, epoch(owner, "authority_epoch"));
                 assertEquals(holds, epoch(owner, "all_holds_epoch"));
                 assertEquals(438264452L, number(owner, "SELECT checksum FROM public.flyway_schema_history WHERE version='107' AND success"));
@@ -534,7 +534,7 @@ class ChatExecutionV106MigrationIT {
             try (var owner = connect(url, MIGRATOR); var app = connect(url, APP);
                  var worker = connect(url, WORKER); var knowledge = connect(url, KNOWLEDGE_WORKER);
                  var operatorA = connect(url, OPERATOR_A); var operatorB = connect(url, OPERATOR_B)) {
-                assertEquals(112L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(113L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals("LEGACY_COMPATIBILITY", text(owner, "SELECT mode FROM public.chat_execution_cutover_v106"));
                 assertEquals(initialAuthority, epoch(owner, "authority_epoch"));
                 assertEquals(initialHolds, epoch(owner, "all_holds_epoch"));
@@ -605,7 +605,7 @@ class ChatExecutionV106MigrationIT {
             try (var owner = connect(url, MIGRATOR); var app = connect(url, APP);
                  var source = connect(url, sourceLogin); var worker = connect(url, WORKER);
                  var knowledge = connect(url, KNOWLEDGE_WORKER); var opA = connect(url, OPERATOR_A)) {
-                assertEquals(112L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(113L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals(before, epoch(owner, "authority_epoch"));
                 assertEquals(sourceLogin, text(source, "SELECT session_user"));
                 assertEquals("LEGACY_COMPATIBILITY", text(owner, "SELECT mode FROM public.chat_execution_cutover_v106"));
@@ -908,7 +908,7 @@ class ChatExecutionV106MigrationIT {
             try (var root = connect(url, pg.getUsername()); var owner = connect(url, MIGRATOR);
                     var app = connect(url, APP); var authority = connect(url, "safeai_erasure_authority_source");
                     var worker = connect(url, WORKER)) {
-                assertEquals(history, text(owner, "SELECT string_agg(version||':'||checksum,',' ORDER BY installed_rank) FROM public.flyway_schema_history WHERE version IS NOT NULL AND version NOT IN ('111','112')"));
+                assertEquals(history, text(owner, "SELECT string_agg(version||':'||checksum,',' ORDER BY installed_rank) FROM public.flyway_schema_history WHERE version IS NOT NULL AND version NOT IN ('111','112','113')"));
                 assertEquals(1L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='111' AND success"));
                 assertFalse(flag(root, "SELECT rolcanlogin FROM pg_roles WHERE rolname='" + login + "'"));
                 for (var deniedRole : List.of(app, authority, worker, owner)) {
@@ -2207,7 +2207,7 @@ class ChatExecutionV106MigrationIT {
             execute(root, "GRANT CONNECT ON DATABASE " + target + " TO safeai_app,safeai_erasure_authority_source,safeai_erasure_inventory_source");
             try (var restored = connect(url, MIGRATOR)) {
                 assertEquals(target, text(restored, "SELECT current_database()"));
-                assertEquals(112L, number(restored, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(113L, number(restored, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals(24237440L, number(restored, "SELECT checksum FROM public.flyway_schema_history WHERE version='111'"));
                 assertEquals(expected, backendRestoreCheckpoint(restored));
                 assertEquals(stale ? "GRANTED" : "REVOKED", text(restored,
@@ -2299,7 +2299,7 @@ class ChatExecutionV106MigrationIT {
             assertEquals(DB, text(c, "SELECT current_database()"));
             // Fixed literals and test-only credentials in a newly created container.
             execute(c, """
-                CREATE ROLE safeai_migrator LOGIN PASSWORD 'v106-test-only-password';
+                CREATE ROLE safeai_migrator LOGIN NOINHERIT PASSWORD 'v106-test-only-password';
                 CREATE ROLE safeai_erasure_authority_source LOGIN PASSWORD 'v106-test-only-password'
                     NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
                 GRANT CONNECT ON DATABASE safeai_v106_disposable TO safeai_erasure_authority_source;
@@ -2375,6 +2375,7 @@ class ChatExecutionV106MigrationIT {
             assertNotNull(getResource("db/migration/V110__execution_authority_hardening.sql"));
             assertNotNull(getResource("db/migration/V111__execution_inventory_source.sql"));
             assertNotNull(getResource("db/migration/V112__message_erasure_journal.sql"));
+            assertNotNull(getResource("db/migration/V113__message_erasure_signed_admission.sql"));
             assertNotNull(getResource("db/acl/reviewed-migrations.sha256"));
             assertNull(getResource(TEST_V0), "Production migration path must never contain test V0");
             assertFalse(getResources(TEST_V0).hasMoreElements());
@@ -3087,11 +3088,65 @@ class ChatExecutionV106MigrationIT {
             try (var owner = connect(url, MIGRATOR)) {
                 assertTrue(flag(owner, "SELECT to_regclass('public.message_admission_r3b') IS NULL"));
             }
+            migrateToHistoricalVersion(url, "112");
+            try (var owner = connect(url, MIGRATOR)) {
+                assertEquals(DB, text(owner, "SELECT current_database()"));
+                try (var input = getClass().getResourceAsStream("/db/migration/V113__message_erasure_signed_admission.sql")) {
+                    assertNotNull(input);
+                    String sql = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+                    int start = sql.indexOf("DO $preflight113$");
+                    int end = sql.indexOf("$preflight113$;", start);
+                    assertTrue(start >= 0 && end > start);
+                    assertV113RequiresReadCommitted(owner, sql.substring(start, end + "$preflight113$;".length()),
+                        "V113 requires READ COMMITTED");
+                }
+                // V112 allowed owner inserts. V113 must refuse, never backfill fabricated signatures.
+                UUID unsigned = UUID.randomUUID();
+                execute(owner, """
+                    INSERT INTO public.message_admission_r3b(operation_id,permit_id,tenant_id,owner_id,chat_id,message_id,
+                        scope,chat_version,token_version,auth_version,policy_version,authority_epoch,holds_epoch,issued_at,expires_at)
+                    VALUES(%s,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),
+                        'MESSAGE_CONTENT',1,1,1,1,1,1,now(),now()+interval '1 minute')
+                    """.formatted(lit(unsigned)));
+                var rejected = assertThrows(Exception.class, () -> migrateToHistoricalVersion(url, "113"));
+                assertTrue(rejected.getMessage().contains("V113 refuses existing unsigned"), rejected.getMessage());
+                assertEquals(1L, number(owner, "SELECT count(*) FROM public.message_admission_r3b"));
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='113'"));
+                assertFalse(flag(owner, "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid="
+                    + "'public.message_admission_r3b'::regclass AND attname='permit_digest')"));
+                // Explicit cleanup of only the synthetic row in the disposable test DB;
+                // no migration repair, no production history edits, no fabricated backfill.
+                owner.setAutoCommit(false);
+                try {
+                    execute(owner, "ALTER TABLE public.message_admission_r3b DISABLE TRIGGER immutable_message_admission_r3b");
+                    execute(owner, "DELETE FROM public.message_admission_r3b WHERE operation_id=" + lit(unsigned));
+                    execute(owner, "ALTER TABLE public.message_admission_r3b ENABLE TRIGGER immutable_message_admission_r3b");
+                    owner.commit();
+                } finally {
+                    owner.rollback();
+                    owner.setAutoCommit(true);
+                }
+                // A competing reader/writer must not allow a partially applied V113.
+                owner.setAutoCommit(false);
+                try {
+                    execute(owner, "LOCK TABLE public.message_admission_r3b IN ACCESS SHARE MODE");
+                    var locked = assertThrows(Exception.class, () -> migrateToHistoricalVersion(url, "113"));
+                    assertTrue(locked.getMessage().contains("55P03") || locked.getMessage().contains("lock timeout"),
+                        locked.getMessage());
+                } finally {
+                    owner.rollback();
+                    owner.setAutoCommit(true);
+                }
+                assertEquals(0L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='113'"));
+            }
             migrate(url);
             migrate(url);
             try (var owner = connect(url, MIGRATOR); var worker = connect(url, WORKER); var app = connect(url, APP)) {
                 assertEquals(1L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='112' AND success"));
+                assertEquals(1L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='113' AND success"));
                 assertTrue(flag(owner, "SELECT to_regprocedure('public.apply_message_r3b(uuid)') IS NULL"));
+                denied(owner, "23514", "INSERT INTO public.message_admission_r3b DEFAULT VALUES");
+                denied(owner, "23514", "INSERT INTO public.message_journal_r3b DEFAULT VALUES");
                 for (var login : List.of(app, worker)) {
                     for (String table : List.of("message_admission_r3b", "message_journal_r3b")) {
                         denied(login, "42501", "SELECT * FROM public." + table);
@@ -3104,28 +3159,108 @@ class ChatExecutionV106MigrationIT {
                     List.of("GRANT EXECUTE ON FUNCTION public.guard_message_admission_r3b() TO safeai_chat_erasure_worker",
                         "REVOKE EXECUTE ON FUNCTION public.guard_message_admission_r3b() FROM safeai_chat_erasure_worker"),
                     List.of("ALTER TABLE public.message_journal_r3b DISABLE TRIGGER immutable_message_journal_r3b",
-                        "ALTER TABLE public.message_journal_r3b ENABLE TRIGGER immutable_message_journal_r3b"))) {
+                        "ALTER TABLE public.message_journal_r3b ENABLE TRIGGER immutable_message_journal_r3b"),
+                    List.of("ALTER TABLE public.message_admission_r3b DISABLE TRIGGER sealed_message_admission_r3b",
+                        "ALTER TABLE public.message_admission_r3b ENABLE TRIGGER sealed_message_admission_r3b"),
+                    List.of("ALTER TABLE public.message_journal_r3b DISABLE TRIGGER sealed_message_journal_r3b",
+                        "ALTER TABLE public.message_journal_r3b ENABLE TRIGGER sealed_message_journal_r3b"))) {
                     execute(owner, change.getFirst());
                     try {
                         var failure = assertThrows(SQLException.class, () -> migrate(url));
-                        assertTrue(failure.getMessage().contains("V112"), failure.getMessage());
+                        assertTrue(failure.getMessage().contains("V113"), failure.getMessage());
                     } finally {
                         execute(owner, change.getLast());
+                    }
+                }
+            }
+            // The migration entry point must reject unsafe role drift before
+            // Flyway, even if the V113 catalog itself has not changed.
+            String v113Acl;
+            try (var input = getClass().getResourceAsStream("/db/acl/runtime-v90.sql")) {
+                assertNotNull(input);
+                String acl = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+                int start = acl.indexOf("DO $v113_acl$");
+                int end = acl.indexOf("$v113_acl$;", start);
+                assertTrue(start >= 0 && end > start);
+                v113Acl = acl.substring(start, end + "$v113_acl$;".length());
+            }
+            try (var owner = connect(url, MIGRATOR); var concurrent = connect(url, MIGRATOR)) {
+                assertV113RequiresReadCommitted(owner, v113Acl, "V113 ACL requires READ COMMITTED");
+                owner.setAutoCommit(false);
+                concurrent.setAutoCommit(false);
+                try {
+                    execute(owner, "LOCK TABLE public.message_admission_r3b IN ROW EXCLUSIVE MODE");
+                    execute(concurrent, "SET LOCAL lock_timeout='500ms'");
+                    denied(concurrent, "55P03", v113Acl);
+                } finally {
+                    concurrent.rollback();
+                    concurrent.setAutoCommit(true);
+                    owner.rollback();
+                    owner.setAutoCommit(true);
+                }
+                // Both probes are transactional, and only affect the disposable DB.
+                for (String drift : List.of(
+                    "ALTER TABLE public.message_admission_r3b FORCE ROW LEVEL SECURITY",
+                    "CREATE TABLE public.v113_external_fk_probe (permit_id uuid REFERENCES public.message_admission_r3b(permit_id))")) {
+                    owner.setAutoCommit(false);
+                    try {
+                        execute(owner, drift);
+                        var rejected = assertThrows(SQLException.class, () -> execute(owner, v113Acl));
+                        assertTrue(rejected.getMessage().contains("V113 private table drift"), rejected.getMessage());
+                    } finally {
+                        owner.rollback();
+                        owner.setAutoCommit(true);
+                    }
+                }
+                owner.setAutoCommit(false);
+                try {
+                    execute(owner, v113Acl);
+                } finally {
+                    owner.rollback();
+                    owner.setAutoCommit(true);
+                }
+            }
+            try (var root = connect(url, pg.getUsername())) {
+                for (var change : List.of(
+                    List.of("ALTER ROLE safeai_migrator BYPASSRLS", "ALTER ROLE safeai_migrator NOBYPASSRLS"),
+                    List.of("ALTER ROLE safeai_migrator CREATEROLE", "ALTER ROLE safeai_migrator NOCREATEROLE"),
+                    List.of("ALTER ROLE safeai_migrator CREATEDB", "ALTER ROLE safeai_migrator NOCREATEDB"),
+                    List.of("ALTER ROLE safeai_migrator REPLICATION", "ALTER ROLE safeai_migrator NOREPLICATION"),
+                    List.of("ALTER ROLE safeai_migrator SUPERUSER", "ALTER ROLE safeai_migrator NOSUPERUSER"),
+                    List.of("ALTER ROLE safeai_migrator INHERIT", "ALTER ROLE safeai_migrator NOINHERIT"),
+                    List.of("GRANT safeai_migrator TO safeai_app", "REVOKE safeai_migrator FROM safeai_app"),
+                    List.of("GRANT safeai_app TO safeai_migrator", "REVOKE safeai_app FROM safeai_migrator"))) {
+                    execute(root, change.getFirst());
+                    try {
+                        var failure = assertThrows(IllegalStateException.class, () -> migrate(url));
+                        assertEquals("Migration identity/database check failed", failure.getMessage());
+                        // Independently exercise the second (post-Flyway) ACL gate.
+                        try (var drifted = connect(url, MIGRATOR)) {
+                            drifted.setAutoCommit(false);
+                            try {
+                                var aclFailure = assertThrows(SQLException.class, () -> execute(drifted, v113Acl));
+                                assertTrue(aclFailure.getMessage().contains("V113 ownership or journal binding drift"),
+                                    aclFailure.getMessage());
+                            } finally {
+                                drifted.rollback();
+                            }
+                        }
+                    } finally {
+                        execute(root, change.getLast());
                     }
                 }
             }
             migrate(url);
             try (var owner = connect(url, MIGRATOR); var app = connect(url, APP)) {
                 verifyMessageCatalog(owner, false);
-                verifyMessagePlans(owner);
                 seed(owner);
                 execute(app, "UPDATE public.chat_sessions SET archived_at=NULL,archived_by_user_id=NULL,version=version+1 WHERE id=" + lit(CHAT));
                 try (var input = getClass().getResourceAsStream("/erasure-pending/message-worker.sql")) {
                     assertNotNull(input);
                     byte[] bytes = input.readAllBytes();
-                    assertEquals("596690c67f4085c520c12678db90f85809e53c2cfb178bea4fc53679ae2de047",
+                    assertEquals("4cb71a73e1bb60462164e1294a7fa762c1c2a3ed0ffae1594f8966b082d6886b",
                         HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
-                    var script = lab.resolve("V112_1__lab_message_worker.sql");
+                    var script = lab.resolve("V113_1__lab_message_worker.sql");
                     Files.write(script, bytes);
                     try (var resources = new ProductionResources()) {
                         resources.assertIsolated();
@@ -3133,7 +3268,7 @@ class ChatExecutionV106MigrationIT {
                             .locations("classpath:db/migration", "filesystem:" + lab.toAbsolutePath())
                             .schemas("public").defaultSchema("public").createSchemas(false)
                             .baselineOnMigrate(false).cleanDisabled(true).outOfOrder(false)
-                            .validateMigrationNaming(true).target("112.1").load();
+                            .validateMigrationNaming(true).target("113.1").load();
                         flyway.getConfigurationExtension(PostgreSQLConfigurationExtension.class)
                             .setTransactionalLock(false);
                         assertEquals(1, flyway.migrate().migrationsExecuted);
@@ -3141,7 +3276,7 @@ class ChatExecutionV106MigrationIT {
                         assertEquals(0, flyway.migrate().migrationsExecuted);
                         assertEquals(1L, number(owner, """
                             SELECT count(*) FROM public.flyway_schema_history
-                            WHERE version='112.1' AND script='V112_1__lab_message_worker.sql' AND success
+                            WHERE version='113.1' AND script='V113_1__lab_message_worker.sql' AND success
                             """));
                         Files.writeString(script, "\n-- checksum drift\n", java.nio.file.StandardOpenOption.APPEND);
                         assertFalse(flyway.validateWithResult().validationSuccessful);
@@ -3149,9 +3284,23 @@ class ChatExecutionV106MigrationIT {
                         flyway.validate();
                     }
                 }
+                verifyMessagePlans(owner);
                 checkMessageWorker(url, owner);
                 verifyMessageRestore(pg, owner);
             }
+        }
+    }
+
+    private static void assertV113RequiresReadCommitted(Connection owner, String sql, String message) throws SQLException {
+        owner.setAutoCommit(false);
+        try {
+            execute(owner, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+            var failure = assertThrows(SQLException.class, () -> execute(owner, sql));
+            assertEquals("P0001", failure.getSQLState());
+            assertTrue(failure.getMessage().contains(message), failure.getMessage());
+        } finally {
+            owner.rollback();
+            owner.setAutoCommit(true);
         }
     }
 
@@ -3168,6 +3317,7 @@ class ChatExecutionV106MigrationIT {
                 "--single-transaction", "-U", pg.getUsername(), "-d", target, "/tmp/safeai-v111-latest.dump");
             assertEquals(0, result.getExitCode(), result.getStderr());
             execute(root, "GRANT CONNECT ON DATABASE safeai_r3b_restore TO safeai_migrator,safeai_chat_erasure_worker,safeai_app");
+            execute(root, "GRANT TEMPORARY ON DATABASE safeai_r3b_restore TO safeai_migrator");
             try (var restored = connect(copy, MIGRATOR); var worker = connect(copy, WORKER); var app = connect(copy, APP)) {
                 assertEquals(target, text(restored, "SELECT current_database()"));
                 assertEquals(expected, messageSnapshot(restored));
@@ -3182,10 +3332,12 @@ class ChatExecutionV106MigrationIT {
                     + "'public.apply_message_r3b(uuid)','EXECUTE')"));
                 assertEquals("false", text(worker, "SELECT public.apply_message_r3b(" + lit(UUID.fromString(operation)) + ")::text"));
                 denied(restored, "23514", "DELETE FROM public.message_journal_r3b");
+                denied(restored, "23514", "INSERT INTO public.message_admission_r3b DEFAULT VALUES");
+                denied(restored, "23514", "INSERT INTO public.message_journal_r3b DEFAULT VALUES");
                 assertEquals(expected, messageSnapshot(restored));
             }
         }
-        System.out.println("V112 LAB RESTORE PASS: two journal rows, exact content, restored ACL, foreign database denied");
+        System.out.println("V113 LAB RESTORE PASS: two journal rows, exact content, restored ACL, foreign database denied");
     }
 
     private static void verifyMessageCatalog(Connection owner, boolean labRestore) throws Exception {
@@ -3193,7 +3345,7 @@ class ChatExecutionV106MigrationIT {
         try (var input = ChatExecutionV106MigrationIT.class.getResourceAsStream("/db/acl/runtime-v90.sql")) {
             assertNotNull(input);
             String acl = new String(input.readAllBytes(), StandardCharsets.UTF_8);
-            int start = acl.indexOf("DO $shape112$");
+            int start = acl.indexOf("DO $shape113$");
             assertTrue(start > 0);
             String production = acl.substring(start);
             if (labRestore) {
@@ -3209,10 +3361,14 @@ class ChatExecutionV106MigrationIT {
                       AND c.contype='t' AND c.conname=t.tgname
                     """));
                 var rejection = assertThrows(SQLException.class, () -> execute(owner, production));
-                assertTrue(rejection.getMessage().contains("V112 catalog mismatch"));
-                catalog = production.replace(
-                    "bdb646c4674967df7d37ed88e62baa40528c3422765a297291a3ecf587dd1691",
-                    "2fbd72cf0e590f6f243d6c91b04fd1d14f21f56c0ea9cb2df3c39ee557d2a136");
+                assertTrue(rejection.getMessage().contains("V113 catalog mismatch"));
+                // Exclude only the verified LAB-only constraint from the structural comparison.
+                String anchor = "LEFT JOIN relations other ON other.oid=c.confrelid";
+                assertTrue(production.contains(anchor));
+                catalog = production.replace(anchor, anchor
+                    + " WHERE NOT (r.side='p' AND r.relname='message_journal_r3b'"
+                    + " AND c.contype='t' AND c.conname='zz_confirm_message_mask_lab')");
+
             } else {
                 catalog = production;
             }
@@ -3227,13 +3383,18 @@ class ChatExecutionV106MigrationIT {
                 + " ADD CONSTRAINT message_admission_r3b_check1 CHECK (operation_id IS NOT NULL)",
             "ALTER TABLE public.message_journal_r3b DROP CONSTRAINT message_journal_r3b_outcome_check",
             "ALTER TABLE public.message_journal_r3b DROP CONSTRAINT message_journal_r3b_message_id_key",
-            "ALTER TABLE public.message_journal_r3b DROP CONSTRAINT journal_admission_r3b")) {
+            "ALTER TABLE public.message_journal_r3b DROP CONSTRAINT journal_admission_r3b",
+            "ALTER TABLE public.message_journal_r3b DROP CONSTRAINT journal_signed_admission_r3b",
+            "ALTER TABLE public.message_admission_r3b ALTER COLUMN trust_digest DROP NOT NULL",
+            "ALTER TABLE public.message_admission_r3b DROP CONSTRAINT message_signed_digests_r3b",
+            "ALTER TABLE public.message_admission_r3b DROP CONSTRAINT message_admission_r3b_permit_digest_key",
+            "CREATE TABLE public.v113_external_fk_probe (permit_id uuid REFERENCES public.message_admission_r3b(permit_id))")) {
             owner.setAutoCommit(false);
             try {
                 execute(owner, mutation);
                 var error = assertThrows(SQLException.class, () -> execute(owner, catalog), mutation);
                 assertEquals("P0001", error.getSQLState());
-                assertTrue(error.getMessage().contains("V112 catalog mismatch"));
+                assertTrue(error.getMessage().contains("V113 catalog mismatch"));
             } finally {
                 owner.rollback();
                 owner.setAutoCommit(true);
@@ -3246,14 +3407,24 @@ class ChatExecutionV106MigrationIT {
         owner.setAutoCommit(false);
         try {
             execute(owner, """
-                INSERT INTO public.message_admission_r3b
+                INSERT INTO public.message_admission_r3b(operation_id,permit_id,tenant_id,owner_id,chat_id,message_id,scope,chat_version,token_version,
+                  auth_version,policy_version,authority_epoch,holds_epoch,issued_at,expires_at,revoked,
+                  deployment_id,request_id,case_id,reviewer_id,approver_id,case_version,review_version,
+                  reviewer_token_version,approver_token_version,intake_digest,manifest_digest,evidence_digest,
+                  trust_revision,trust_digest,signing_key_id,identity_nonce,manifest_nonce,decision_nonce,
+                  permit_nonce,permit_signature,permit_digest)
                 SELECT gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),
-                       gen_random_uuid(),'MESSAGE_CONTENT',1,1,1,1,1,1,now(),now()+interval '1 minute',false
+                       gen_random_uuid(),'MESSAGE_CONTENT',1,1,1,1,1,1,now(),now()+interval '1 minute',false,
+                       gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),
+                       1,1,1,1,sha256(uuid_send(gen_random_uuid())),sha256(uuid_send(gen_random_uuid())),
+                       sha256(uuid_send(gen_random_uuid())),1,sha256(uuid_send(gen_random_uuid())),
+                       'LAB_ONLY_NO_PERMIT',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),
+                       decode(repeat('11',64),'hex'),sha256(uuid_send(gen_random_uuid()))
                 FROM generate_series(1,10000)
                 """);
             execute(owner, """
-                INSERT INTO public.message_journal_r3b(operation_id,permit_id,tenant_id,chat_id,message_id,scope)
-                SELECT operation_id,permit_id,tenant_id,chat_id,message_id,scope FROM public.message_admission_r3b
+                INSERT INTO public.message_journal_r3b(operation_id,permit_id,tenant_id,chat_id,message_id,scope,owner_id,request_id,permit_digest)
+                SELECT operation_id,permit_id,tenant_id,chat_id,message_id,scope,owner_id,request_id,permit_digest FROM public.message_admission_r3b
                 """);
             execute(owner, "ANALYZE public.message_admission_r3b");
             execute(owner, "ANALYZE public.message_journal_r3b");
@@ -3281,7 +3452,7 @@ class ChatExecutionV106MigrationIT {
         }
         assertEquals(0L, number(owner, "SELECT count(*) FROM public.message_admission_r3b"));
         assertEquals(0L, number(owner, "SELECT count(*) FROM public.message_journal_r3b"));
-        System.out.println("V112 PLAN PASS: 10000 synthetic rows, three indexed lookups, rolled back");
+        System.out.println("V113 PLAN PASS: 10000 synthetic rows, three indexed lookups, rolled back");
     }
 
     private static String messageSnapshot(Connection c) throws SQLException {
@@ -3334,10 +3505,20 @@ class ChatExecutionV106MigrationIT {
                 String call = "SELECT public.apply_message_r3b(" + lit(operation) + ")::text";
                 assertEquals("false", text(worker, call));
                 execute(owner, """
-                    INSERT INTO public.message_admission_r3b
+                    INSERT INTO public.message_admission_r3b(operation_id,permit_id,tenant_id,owner_id,chat_id,message_id,scope,chat_version,token_version,
+                  auth_version,policy_version,authority_epoch,holds_epoch,issued_at,expires_at,revoked,
+                  deployment_id,request_id,case_id,reviewer_id,approver_id,case_version,review_version,
+                  reviewer_token_version,approver_token_version,intake_digest,manifest_digest,evidence_digest,
+                  trust_revision,trust_digest,signing_key_id,identity_nonce,manifest_nonce,decision_nonce,
+                  permit_nonce,permit_signature,permit_digest)
                     SELECT %s,gen_random_uuid(),s.organization_id,s.user_id,s.id,%s,'%s',s.version,
                       u.token_version,o.auth_version,p.version,e.authority_epoch,e.all_holds_epoch,
-                      now(),now()+interval '2 minutes',false
+                      now(),now()+interval '2 minutes',false,
+                      gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),
+                       1,1,1,1,sha256(uuid_send(gen_random_uuid())),sha256(uuid_send(gen_random_uuid())),
+                       sha256(uuid_send(gen_random_uuid())),1,sha256(uuid_send(gen_random_uuid())),
+                       'LAB_ONLY_NO_PERMIT',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),
+                       decode(repeat('11',64),'hex'),sha256(uuid_send(gen_random_uuid()))
                     FROM public.chat_sessions s JOIN public.users u ON u.id=s.user_id
                     JOIN public.organizations o ON o.id=s.organization_id
                     CROSS JOIN public.platform_erasure_policy_v102 p CROSS JOIN public.erasure_execution_epochs_v106 e
@@ -3360,7 +3541,9 @@ class ChatExecutionV106MigrationIT {
                 }
                 String target = " WHERE operation_id=" + lit(operation);
                 for (String change : List.of("message_id=gen_random_uuid()", "revoked=true,chat_version=chat_version+1",
-                    "expires_at=expires_at+interval '1 second'", "permit_id=gen_random_uuid()")) {
+                    "expires_at=expires_at+interval '1 second'", "permit_id=gen_random_uuid()",
+                    "trust_revision=trust_revision+1", "permit_digest=sha256(uuid_send(gen_random_uuid()))",
+                    "manifest_digest=sha256(uuid_send(gen_random_uuid()))", "signing_key_id='other'")) {
                     assertEquals("23514", assertThrows(SQLException.class, () -> execute(owner,
                         "UPDATE public.message_admission_r3b SET " + change + target)).getSQLState());
                 }
@@ -3373,6 +3556,24 @@ class ChatExecutionV106MigrationIT {
                     assertEquals("23514", assertThrows(SQLException.class, () -> execute(owner,
                         "INSERT INTO public.message_admission_r3b SELECT * FROM pg_temp.candidate_r3b")).getSQLState());
                 }
+                // V113 rejects malformed evidence and within-envelope replay even in the lab.
+                for (String mutation : List.of("request_id='00000000-0000-0000-0000-000000000000'",
+                    "reviewer_id=owner_id", "approver_id=reviewer_id", "trust_revision=0",
+                    "case_version=-1", "review_version=-1", "reviewer_token_version=-1",
+                    "manifest_digest=decode('11','hex')", "permit_signature=decode('11','hex')",
+                    "signing_key_id='bad key'", "manifest_nonce=identity_nonce")) {
+                    stageAdmission(owner, operation, UUID.randomUUID());
+                    execute(owner, "UPDATE pg_temp.candidate_r3b SET " + mutation);
+                    assertEquals("23514", assertThrows(SQLException.class, () -> execute(owner,
+                        "INSERT INTO public.message_admission_r3b SELECT * FROM pg_temp.candidate_r3b")).getSQLState(), mutation);
+                }
+                for (String field : List.of("request_id", "permit_digest", "permit_nonce")) {
+                    stageAdmission(owner, operation, UUID.randomUUID());
+                    execute(owner, "UPDATE pg_temp.candidate_r3b SET " + field
+                        + "=(SELECT " + field + " FROM public.message_admission_r3b" + target + ")");
+                    assertEquals("23505", assertThrows(SQLException.class, () -> execute(owner,
+                        "INSERT INTO public.message_admission_r3b SELECT * FROM pg_temp.candidate_r3b")).getSQLState(), field);
+                }
                 UUID revoked = UUID.randomUUID();
                 stageAdmission(owner, operation, revoked);
                 execute(owner, "INSERT INTO public.message_admission_r3b SELECT * FROM pg_temp.candidate_r3b");
@@ -3381,9 +3582,15 @@ class ChatExecutionV106MigrationIT {
                 assertEquals("23514", assertThrows(SQLException.class, () -> execute(owner,
                     "UPDATE public.message_admission_r3b SET revoked=false WHERE operation_id=" + lit(revoked))).getSQLState());
                 assertEquals("23503", assertThrows(SQLException.class, () -> execute(owner, """
-                    INSERT INTO public.message_journal_r3b(operation_id,permit_id,tenant_id,chat_id,message_id,scope)
-                    SELECT operation_id,gen_random_uuid(),tenant_id,chat_id,message_id,scope
+                    INSERT INTO public.message_journal_r3b(operation_id,permit_id,tenant_id,chat_id,message_id,scope,owner_id,request_id,permit_digest)
+                    SELECT operation_id,gen_random_uuid(),tenant_id,chat_id,message_id,scope,owner_id,request_id,permit_digest
                     FROM public.message_admission_r3b
+                    """ + target)).getSQLState());
+                assertEquals("23503", assertThrows(SQLException.class, () -> execute(owner, """
+                    INSERT INTO public.message_journal_r3b(operation_id,permit_id,tenant_id,chat_id,message_id,scope,
+                        owner_id,request_id,permit_digest)
+                    SELECT operation_id,permit_id,tenant_id,chat_id,message_id,scope,owner_id,request_id,
+                        sha256(uuid_send(gen_random_uuid())) FROM public.message_admission_r3b
                     """ + target)).getSQLState());
                 for (String relation : List.of("user_roles", "chat_retention_holds_v86", "erasure_review_holds_v105")) {
                     owner.setAutoCommit(false);
@@ -3397,8 +3604,8 @@ class ChatExecutionV106MigrationIT {
                     assertEquals(original, text(owner, content));
                 }
                 assertEquals("23514", assertThrows(SQLException.class, () -> execute(owner, """
-                    INSERT INTO public.message_journal_r3b(operation_id,permit_id,tenant_id,chat_id,message_id,scope)
-                    SELECT operation_id,permit_id,tenant_id,chat_id,message_id,scope
+                    INSERT INTO public.message_journal_r3b(operation_id,permit_id,tenant_id,chat_id,message_id,scope,owner_id,request_id,permit_digest)
+                    SELECT operation_id,permit_id,tenant_id,chat_id,message_id,scope,owner_id,request_id,permit_digest
                     FROM public.message_admission_r3b
                     """ + target)).getSQLState());
                 // Simulate a later BEFORE trigger silently restoring OLD after the normal guard.
@@ -3426,6 +3633,14 @@ class ChatExecutionV106MigrationIT {
                 try {
                     assertTrue(LabMessageErasureJdbc.apply(worker, operation));
                     assertEquals(original, text(owner, content));
+                    // Revocation cannot race past the worker's admission row lock.
+                    execute(owner, "SET lock_timeout='500ms'");
+                    try {
+                        assertEquals("55P03", assertThrows(SQLException.class, () -> execute(owner,
+                            "UPDATE public.message_admission_r3b SET revoked=true" + target)).getSQLState());
+                    } finally {
+                        execute(owner, "RESET lock_timeout");
+                    }
                 } finally {
                     worker.rollback();
                     worker.setAutoCommit(true);
@@ -3491,7 +3706,9 @@ class ChatExecutionV106MigrationIT {
         execute(owner, "TRUNCATE pg_temp.candidate_r3b");
         execute(owner, "INSERT INTO pg_temp.candidate_r3b SELECT * FROM public.message_admission_r3b"
             + " WHERE operation_id=" + lit(source));
-        execute(owner, "UPDATE pg_temp.candidate_r3b SET operation_id=" + lit(candidate) + ",permit_id=gen_random_uuid()");
+        execute(owner, "UPDATE pg_temp.candidate_r3b SET operation_id=" + lit(candidate)
+            + ",permit_id=gen_random_uuid(),request_id=gen_random_uuid(),permit_digest=sha256(uuid_send(gen_random_uuid()))"
+            + ",identity_nonce=gen_random_uuid(),manifest_nonce=gen_random_uuid(),decision_nonce=gen_random_uuid(),permit_nonce=gen_random_uuid()");
     }
 
     @Test

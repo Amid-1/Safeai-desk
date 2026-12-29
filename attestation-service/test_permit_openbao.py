@@ -35,6 +35,10 @@ KEY = 'lab-permit-boundary'
 PEERS = ('lab-identity', 'lab-manifest', 'lab-decision', 'lab-permit')
 POLICY = 'safeai-permit-boundary-probe'
 CORE_KEY = 'lab-issuer-core'
+MESSAGE_KEY = 'lab-message-permit'
+MESSAGE_POLICY = 'safeai-message-permit-probe'
+MESSAGE_OFFLINE = 'MESSAGE PERMIT LAB OFFLINE PASS: real Ed25519; fail-closed local replay ledger; no released PERMIT'
+MESSAGE_LIVE = 'MESSAGE PERMIT LAB LIVE PASS: isolated OpenBao key; signed envelope; local replay barrier; no released PERMIT'
 CORE_POLICY = 'safeai-issuer-core-probe'
 FULL_POLICY = 'safeai-full-revalidation-probe'
 PG_IMAGE = 'pgvector/pgvector:0.8.7-pg16-trixie@sha256:9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a'
@@ -302,7 +306,8 @@ def compile_tests(classes):
               'LabCanonicalAdmission', 'LabDurableTrustFloor', 'LabDurableTrustFloorTest', 'LabCanonicalAdmissionFixture', 'LabCanonicalMfaFixture', 'LabCanonicalMfaTest',
               'LabCanonicalMfaJdbcFixture', 'LabCanonicalMfaJdbcIT')
     sources = [erasure / (name + '.java') for name in ('ChatExecutionPermitVerifier', 'ChatExecutionAuthorityReader',
-                                                      'ChatExecutionFrozenManifest', 'ChatExecutionTrustStore')]
+                                                      'ChatExecutionFrozenManifest', 'ChatExecutionTrustStore',
+                                                      'MessageExecutionPermitVerifier')]
     sources.append(erasure.parent / 'chat/service/ChatErasureLimits.java')
     sources.extend(sorted((HERE / 'src/main/java/ru/safeai/attestation').glob('*.java')))
     sources.extend(test / (name + '.java') for name in suites)
@@ -348,6 +353,12 @@ def compile_issuer(classes, build):
     root = HERE / 'lab/issuer-core'
     subprocess.run(['javac', '--release', '21', '-Xlint:all', '-Werror', '-proc:none', '-cp', compile_path, '-d', str(classes),
                     str(root / 'ru/safeai/attestation/LabIssuerCoreTransit.java'),
+                    str(root / 'ru/safeai/attestation/LabMessagePermitJournal.java'),
+                    str(root / 'ru/safeai/attestation/LabMessagePermitIssuer.java'),
+                    str(root / 'ru/safeai/attestation/LabMessagePermitTransit.java'),
+                    str(root / 'ru/safeai/attestation/LabMessagePermitIssuerTest.java'),
+                    str(root / 'ru/safeai/attestation/LabMessagePermitPostgres.java'),
+                    str(root / 'ru/safeai/attestation/LabMessagePermitPostgresTest.java'),
                     str(root / 'ru/safeai/gateway/erasure/LabPermitIssuerCoreProbe.java'),
                     str(root / 'ru/safeai/gateway/erasure/LabPermitDurableJournalProbe.java'),
                     str(root / 'ru/safeai/gateway/erasure/LabSigningOutcomeJournal.java'),
@@ -426,7 +437,7 @@ def verify_token_lookup(response: Mapping[str, object], uses: int, policy: str) 
 
 
 def scoped_token(port: int, root: str, uses: int, policy: str = POLICY) -> str:
-    require(policy in (POLICY, CORE_POLICY, FULL_POLICY), 'Unknown disposable policy')
+    require(policy in (POLICY, CORE_POLICY, FULL_POLICY, MESSAGE_POLICY), 'Unknown disposable policy')
     response = request(port, '/v1/auth/token/create', root, {
         'policies': [policy], 'no_default_policy': True, 'ttl': '2m', 'explicit_max_ttl': '2m',
         'renewable': False, 'num_uses': uses, 'type': 'service',
@@ -1206,7 +1217,199 @@ def require_local_docker_context(text: str) -> None:
     require(host.startswith('unix://'), message)
 
 
-def live(classes, core_classpath):
+def message_permit_live(classpath, port, root, pin):
+    request(port, '/v1/sys/policies/acl/' + MESSAGE_POLICY, root,
+            {'policy': POLICY_TEXT.replace(KEY, MESSAGE_KEY)}, expected=204)
+    message = {'input': base64.b64encode(b'SAFEAI_MESSAGE_LAB_ACL_DENIAL').decode('ascii'), 'key_version': '1'}
+    probe = scoped_token(port, root, 0, MESSAGE_POLICY)
+    try:
+        # Deliberately separate from the real one-shot token.
+        for peer in (*PEERS, KEY, CORE_KEY):
+            request(port, '/v1/transit/sign/' + peer, probe, message, expected=403)
+        request(port, '/v1/transit/export/signing-key/' + MESSAGE_KEY, probe, expected=403, method='GET')
+        request(port, '/v1/transit/keys/' + MESSAGE_KEY + '/rotate', probe, {}, expected=403)
+        request(port, '/v1/transit/sign/' + MESSAGE_KEY, probe, {**message, 'key_version': '2'}, expected=403)
+        request(port, '/v1/transit/sign/' + MESSAGE_KEY, probe, {**message, 'prehashed': True}, expected=403)
+        request(port, '/v1/transit/sign/' + MESSAGE_KEY, probe, {'batch_input': [message], 'key_version': '1'}, expected=403)
+        request(port, '/v1/auth/token/create', probe, {}, expected=403)
+    finally:
+        request(port, '/v1/auth/token/revoke', root, {'token': probe}, expected=204)
+    # The existing full-chat key policy must not reach the message key either.
+    core_probe = scoped_token(port, root, 1, CORE_POLICY)
+    request(port, '/v1/transit/sign/' + MESSAGE_KEY, core_probe, message, expected=403)
+    token = scoped_token(port, root, 1, MESSAGE_POLICY)
+    result = subprocess.run(['java', '-Dsun.net.http.retryPost=false', '-cp', classpath,
+                             'ru.safeai.attestation.LabMessagePermitIssuerTest', 'live', str(port), pin],
+                            input=token, text=True, capture_output=True, env=java_env(), timeout=25)
+    require(result.returncode == 0 and result.stdout.splitlines() == [MESSAGE_LIVE] and not result.stderr,
+            'Message permit lab Transit failed')
+    request(port, '/v1/transit/sign/' + MESSAGE_KEY, token, message, expected=403)
+    print(MESSAGE_LIVE)
+
+
+MESSAGE_JOURNAL_DB = 'safeai_message_permit_lab'
+MESSAGE_JOURNAL_ROLES = (
+    'safeai_message_source_publisher', 'safeai_message_source_reader', 'safeai_message_reserver',
+    'safeai_message_outcome_writer', 'safeai_message_outcome_verifier', 'safeai_message_journal_reader',
+)
+MESSAGE_JOURNAL_MARKERS = (
+    'MESSAGE JOURNAL JDBC LIVE PASS: exact witness; real OpenBao; committed start; concurrent replay; revocation; acknowledgement loss; no PERMIT',
+    'MESSAGE JOURNAL CRASH RESTORE PASS: two JVM halts; PostgreSQL crash; exact dump restore; cross-purpose replay denied; no PERMIT',
+)
+
+
+def message_journal_live(classpath, bao_port, root, pin):
+    """Dedicated PG16 cluster, no Backend or existing Attestation DB/roles/volumes."""
+    name = 'safeai-message-journal-' + uuid.uuid4().hex
+    network = name + '-net'
+    passwords = [secrets.token_urlsafe(32) for _ in MESSAGE_JOURNAL_ROLES]
+    admin = secrets.token_urlsafe(32)
+    publisher, source_reader, reserver, writer, verifier, reader = MESSAGE_JOURNAL_ROLES
+    message = {'input': base64.b64encode(b'SAFEAI_MESSAGE_JOURNAL_REPLAY').decode('ascii'), 'key_version': '1'}
+
+    def sql(statement, role='postgres', db=MESSAGE_JOURNAL_DB, single=False, denied=None):
+        require(db in (MESSAGE_JOURNAL_DB, 'postgres'), 'Unexpected message journal database')
+        args = ['docker', 'exec', '-i', name, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1',
+                '-v', 'VERBOSITY=verbose', '-U', role, '-d', db]
+        if single:
+            args.append('-1')
+        result = subprocess.run(args + ['-f', '-'], input=statement, text=True, capture_output=True, timeout=30)
+        if denied:
+            require(result.returncode != 0 and denied + ':' in result.stderr, 'Expected message journal SQL denial ' + denied)
+        else:
+            state = re.search(r'ERROR:\s+([0-9A-Z]{5}):', result.stderr)
+            require(result.returncode == 0, 'Message journal SQL failed' + (' SQLSTATE ' + state[1] if state else ''))
+        return result.stdout.strip()
+
+    def ready():
+        until = time.monotonic() + 90
+        while docker('exec', name, 'sh', '-c', 'test "$(cat /proc/1/comm)" = postgres && '
+                     'pg_isready -q -U postgres -d safeai_message_permit_lab', required=False, timeout=5).returncode:
+            require(time.monotonic() < until, 'Message journal PostgreSQL not ready')
+            time.sleep(0.5)
+
+    def invoke(mode, code, marker=None):
+        token = scoped_token(bao_port, root, 1, MESSAGE_POLICY)
+        result = subprocess.run(['java', '-Dsun.net.http.retryPost=false', '-cp', classpath,
+                                 'ru.safeai.attestation.LabMessagePermitPostgresTest', mode,
+                                 str(loopback_port(name)), str(bao_port), pin],
+                                input='\n'.join((*passwords, token)), text=True, capture_output=True,
+                                env=java_env(), timeout=90)
+        require(result.returncode == code and not result.stderr
+                and result.stdout.splitlines() == ([marker] if marker else []),
+                'Message journal JVM failed: ' + mode)
+        if mode == 'crash-before':
+            verify_token_lookup(request(bao_port, '/v1/auth/token/lookup', root, {'token': token}), 1, MESSAGE_POLICY)
+            request(bao_port, '/v1/auth/token/revoke', root, {'token': token}, expected=204)
+        request(bao_port, '/v1/transit/sign/' + MESSAGE_KEY, token, message, expected=403)
+        if marker:
+            print(marker)
+
+    def ledger_digest():
+        # Canonical ordered full row commitments across crash and actual pg_dump/restore.
+        return sql("""SET timezone='UTC';
+            SELECT encode(sha256(convert_to(jsonb_build_array(
+              (SELECT jsonb_agg(to_jsonb(s) ORDER BY operation_id) FROM message_permit_lab.sources s),
+              (SELECT jsonb_agg(to_jsonb(r) ORDER BY operation_id) FROM message_permit_lab.revocations r),
+              (SELECT jsonb_agg(to_jsonb(a) ORDER BY permit_id) FROM message_permit_lab.starts a),
+              (SELECT jsonb_agg(to_jsonb(u) ORDER BY ref) FROM message_permit_lab.used_refs u),
+              (SELECT jsonb_agg(to_jsonb(o) ORDER BY permit_id) FROM message_permit_lab.outcomes o)
+            )::text,'UTF8')),'hex');""")
+
+    def counts(expected):
+        actual = sql("""SELECT concat_ws(',',
+            (SELECT count(*) FROM message_permit_lab.sources),
+            (SELECT count(*) FROM message_permit_lab.revocations),
+            (SELECT count(*) FROM message_permit_lab.starts),
+            (SELECT count(*) FROM message_permit_lab.used_refs),
+            (SELECT count(*) FROM message_permit_lab.outcomes WHERE outcome='VERIFIED'),
+            (SELECT count(*) FROM message_permit_lab.outcomes WHERE outcome='UNKNOWN'),
+            (SELECT count(*) FROM message_permit_lab.outcomes));""")
+        require(actual == expected, 'Unexpected committed message journal counts')
+        require(sql("""SELECT NOT EXISTS (SELECT FROM message_permit_lab.starts a WHERE
+          (SELECT array_agg(u.ref ORDER BY u.ref) FROM message_permit_lab.used_refs u WHERE u.permit_id=a.permit_id)
+          IS DISTINCT FROM (SELECT array_agg(x ORDER BY x) FROM unnest(a.refs) x));""") == 't',
+                'Message journal reference binding differs')
+
+    zero = "ARRAY[]::uuid[],'invalid','invalid'"
+    deny_arg = "'00000000-0000-0000-0000-000000000001','invalid'"
+    try:
+        docker('pull', PG_IMAGE, timeout=300)
+        # Same loopback-only publication as the already accepted PG journal harness.
+        docker('network', 'create', network)
+        docker('run', '-d', '--name', name, '--pull', 'never', '--network', network, '--publish', '127.0.0.1::5432',
+               '-e', 'POSTGRES_DB=' + MESSAGE_JOURNAL_DB, '-e', 'POSTGRES_PASSWORD',
+               '-e', 'POSTGRES_HOST_AUTH_METHOD=scram-sha-256', '--log-driver', 'none', PG_IMAGE,
+               env={**os.environ, 'POSTGRES_PASSWORD': admin}, timeout=90)
+        ready()
+        require(160000 <= int(sql('SHOW server_version_num;')) < 170000, 'Expected PG16 message journal')
+        sql((HERE / 'sql/message-permit-lab/0001__isolated_message_journal.sql').read_text(encoding='utf-8'), single=True)
+        for actor_name, password in zip(MESSAGE_JOURNAL_ROLES, passwords, strict=True):
+            sql("ALTER ROLE " + actor_name + " LOGIN PASSWORD '" + password + "';")
+        # No actor may read or mutate raw rows, change DDL or cross a purpose boundary.
+        for actor_name in MESSAGE_JOURNAL_ROLES:
+            sql('SELECT * FROM message_permit_lab.starts;', actor_name, denied='42501')
+            sql('DELETE FROM message_permit_lab.used_refs;', actor_name, denied='42501')
+            sql('CREATE TABLE message_permit_lab.illegal(id int);', actor_name, denied='42501')
+        sql('SELECT message_permit_lab.reserve_start(' + zero + ');', publisher, denied='42501')
+        sql("SELECT message_permit_lab.check_source(NULL,NULL,NULL,NULL);", source_reader, denied='42501')
+        sql('SELECT message_permit_lab.finish_start(' + deny_arg + ",'VERIFIED','" + '1'*64 + "');", writer, denied='42501')
+        sql('SELECT message_permit_lab.finish_start(' + deny_arg + ",'UNKNOWN',NULL);", verifier, denied='42501')
+        sql("SET synchronous_commit=off; SELECT message_permit_lab.reserve_start(" + zero + ");", reserver, denied='42501')
+        # Catalog drift must fail before even processing an invalid reservation.
+        sql('GRANT SELECT ON message_permit_lab.starts TO ' + reserver + ';')
+        sql('SELECT message_permit_lab.reserve_start(' + zero + ');', reserver, denied='42501')
+        sql('REVOKE SELECT ON message_permit_lab.starts FROM ' + reserver + ';')
+        sql('ALTER TABLE message_permit_lab.starts DISABLE TRIGGER immutable;')
+        sql('SELECT message_permit_lab.reserve_start(' + zero + ');', reserver, denied='42501')
+        sql('ALTER TABLE message_permit_lab.starts ENABLE ALWAYS TRIGGER immutable;')
+        require(sql('SELECT message_permit_lab.reserve_start(' + zero + ');', reserver) == 'f',
+                'Valid ACL must reach input validation')
+        invoke('live', 0, MESSAGE_JOURNAL_MARKERS[0])
+        counts('9,2,6,42,3,2,5')
+        invoke('crash-before', 74)
+        invoke('crash-after', 76)
+        counts('11,2,8,56,3,2,5')
+        fingerprint = ledger_digest()
+        require(re.fullmatch(r'[0-9a-f]{64}', fingerprint) is not None, 'Invalid ledger digest')
+        # SIGKILL actual PostgreSQL; committed rows and burned references must survive WAL recovery.
+        docker('kill', '--signal=KILL', name)
+        docker('start', name)
+        ready()
+        require(ledger_digest() == fingerprint, 'Journal drift after PostgreSQL crash')
+        counts('11,2,8,56,3,2,5')
+        # Custom dump plus actual restore. Rename the disposable database, never drop or touch other DBs.
+        docker('exec', name, 'pg_dump', '-U', 'postgres', '-Fc', '--create', '-d', MESSAGE_JOURNAL_DB,
+               '-f', '/tmp/message-journal.dump', timeout=60)
+        sql('ALTER DATABASE safeai_message_permit_lab RENAME TO safeai_message_permit_old;', db='postgres')
+        docker('exec', name, 'pg_restore', '-U', 'postgres', '--create', '--exit-on-error', '-d', 'postgres',
+               '/tmp/message-journal.dump', timeout=60)
+        require(ledger_digest() == fingerprint, 'Restored ledger differs')
+        counts('11,2,8,56,3,2,5')
+        sql('SELECT * FROM message_permit_lab.starts;', reader, denied='42501')
+        require(sql('SELECT message_permit_lab.reserve_start(' + zero + ');', reserver) == 'f',
+                'Restored ACL invalid')
+        # Use a *fresh, unexpired* witness and one already burnt ref from a different purpose.
+        # This proves replay denial is due to the unique ledger, not the original attempt expiry.
+        used = sql('SELECT ref FROM message_permit_lab.used_refs ORDER BY ref LIMIT 1;')
+        require(str(uuid.UUID(used)) == used, 'Invalid restored ref')
+        ids = [str(uuid.uuid4()) for _ in range(7)]
+        ids[-1] = used
+        digest = hashlib.sha256(b'SAFEAI_MESSAGE_RESTORE_FIXTURE').hexdigest()
+        require(sql(f"SELECT message_permit_lab.publish_source('{ids[1]}','{ids[0]}','{digest}',clock_timestamp()+interval '60 seconds');",
+                    publisher) == 't', 'Fresh witness failed')
+        refs = 'ARRAY[' + ','.join("'" + value + "'::uuid" for value in ids) + ']'
+        require(sql(f"SELECT message_permit_lab.reserve_start({refs},'{digest}','{digest}');", reserver) == 'f',
+                'Restored reference was reusable')
+        counts('12,2,8,56,3,2,5')
+        print(MESSAGE_JOURNAL_MARKERS[1])
+    finally:
+        docker('rm', '-f', '-v', name, required=False)
+        require(docker('container', 'inspect', name, required=False).returncode != 0, 'Message journal container remains')
+        docker('network', 'rm', network)
+
+
+def live(classes, core_classpath, *, message_only=False):
     # Never use a remote Docker context or an existing Bao service.
     require(not os.environ.get('DOCKER_HOST') and not os.environ.get('DOCKER_CONTEXT'), 'Use the local Docker context')
     require_local_docker_context(docker('context', 'inspect').stdout)
@@ -1236,8 +1439,14 @@ def live(classes, core_classpath):
                     raise RuntimeError('Disposable OpenBao did not become ready') from None
                 time.sleep(0.25)
         request(port, '/v1/sys/mounts/transit', root, {'type': 'transit'}, expected=204)
-        pins = {key: create_key(port, root, key) for key in (*PEERS, KEY, CORE_KEY)}
+        pins = {key: create_key(port, root, key) for key in (*PEERS, KEY, CORE_KEY, MESSAGE_KEY)}
         require(len(set(pins.values())) == len(pins), 'Keys must be distinct')
+        if message_only:
+            request(port, '/v1/sys/policies/acl/' + CORE_POLICY, root,
+                    {'policy': POLICY_TEXT.replace(KEY, CORE_KEY)}, expected=204)
+            message_permit_live(core_classpath, port, root, pins[MESSAGE_KEY])
+            message_journal_live(core_classpath, port, root, pins[MESSAGE_KEY])
+            return  # Targeted output cannot satisfy the full CI report gate.
         request(port, '/v1/sys/policies/acl/' + POLICY, root, {'policy': POLICY_TEXT}, expected=204)
         assert_acl(port, root)
         token = scoped_token(port, root, 1)
@@ -1262,6 +1471,8 @@ def live(classes, core_classpath):
         request(port, '/v1/transit/sign/' + CORE_KEY, process_token,
                 {'input': base64.b64encode(b'SAFEAI_LAB_CORE_REPLAY_DENIAL').decode('ascii'), 'key_version': '1'}, expected=403)
         print(process_marker)
+        message_permit_live(core_classpath, port, root, pins[MESSAGE_KEY])
+        message_journal_live(core_classpath, port, root, pins[MESSAGE_KEY])
         durable_live(core_classpath, port, root, pins[CORE_KEY])
     finally:
         # Random unique names; no production volume or existing lab network is touched.
@@ -1277,11 +1488,22 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--offline', action='store_true')
     mode.add_argument('--live', action='store_true')
+    mode.add_argument('--message-journal-live', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='safeai-permit-boundary-') as tmp:
         classes = Path(tmp) / 'classes'
         classes.mkdir()
         compile_tests(classes)
+        if args.message_journal_live:
+            core_classpath = compile_issuer(classes, Path(tmp) / 'backend-build')
+            marker = 'MESSAGE JOURNAL OFFLINE PASS: exact source commitment; precision; distinct data sources; no PERMIT'
+            result = subprocess.run(['java', '-cp', core_classpath, 'ru.safeai.attestation.LabMessagePermitPostgresTest'],
+                                    text=True, capture_output=True, env=java_env(), timeout=45)
+            require(result.returncode == 0 and result.stdout.splitlines() == [marker] and not result.stderr,
+                    'Message journal offline checks failed')
+            print(marker)
+            live(classes, core_classpath, message_only=True)
+            return
         java(classes, ['offline'], OFFLINE_MARKER)
         core_classpath = compile_issuer(classes, Path(tmp) / 'backend-build')
         issuer_java(core_classpath, ['offline'], CORE_OFFLINE_MARKER)
@@ -1322,6 +1544,9 @@ def main():
              'CANONICAL ATTEMPT PASS: 9 scenarios including 8 concurrent callers; simulated MFA, KMS and journal; no released PERMIT'),
             ('ru.safeai.gateway.erasure.LabCanonicalProcessTest',
              'CANONICAL PROCESS PASS: V2; separate JVM; simulated Transit; no released PERMIT'),
+            ('ru.safeai.attestation.LabMessagePermitIssuerTest', MESSAGE_OFFLINE),
+            ('ru.safeai.attestation.LabMessagePermitPostgresTest',
+             'MESSAGE JOURNAL OFFLINE PASS: exact source commitment; precision; distinct data sources; no PERMIT'),
         ):
             timeout = 120 if suite in (
                 'ru.safeai.attestation.LabCanonicalWitnessPublisherTest',

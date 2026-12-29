@@ -2625,6 +2625,26 @@ class TrustedSourceFinalTests(unittest.TestCase):
                 log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
                 with self.assertRaises(ValueError): final.verify_permit_log(log)
 
+    def test_each_message_permit_evidence_marker_required(self):
+        log = self.repo / 'permit.log'
+        markers = [m for m in final.PERMIT_MARKERS if m.startswith('MESSAGE PERMIT LAB ')]
+        self.assertEqual(2, len(markers))
+        for marker in markers:
+            with self.subTest(marker=marker):
+                log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
+                with self.assertRaises(ValueError):
+                    final.verify_permit_log(log)
+
+    def test_each_message_journal_marker_required(self):
+        log = self.repo / 'permit.log'
+        markers = [m for m in final.PERMIT_MARKERS if m.startswith('MESSAGE JOURNAL ')]
+        self.assertEqual(3, len(markers))
+        for marker in markers:
+            with self.subTest(marker=marker):
+                log.write_text('\n'.join(m for m in final.PERMIT_MARKERS if m != marker) + '\n')
+                with self.assertRaises(ValueError):
+                    final.verify_permit_log(log)
+
     def test_full_requires_all_logs(self):
         for scope in ('attestation', 'full'):
             with self.assertRaises(ValueError): final.commands(scope, None, None, None)

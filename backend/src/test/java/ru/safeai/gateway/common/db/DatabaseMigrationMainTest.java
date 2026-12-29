@@ -172,8 +172,8 @@ class DatabaseMigrationMainTest {
 
     @Test
     void reviewedResourcesAndHistoryCoverExactlyCurrentMigrations() throws Exception {
-        assertEquals(112, RuntimeAclPolicy.REVIEWED_THROUGH);
-        assertEquals(112, RuntimeAclPolicy.verifyReviewedResources().size());
+        assertEquals(113, RuntimeAclPolicy.REVIEWED_THROUGH);
+        assertEquals(113, RuntimeAclPolicy.verifyReviewedResources().size());
         assertEquals("V92__organization_model_policy_budget_finite_values.sql",
                 RuntimeAclPolicy.verifyReviewedResources().get(92));
         assertEquals("V93__model_policy_preview_confirmations.sql", RuntimeAclPolicy.verifyReviewedResources().get(93));
@@ -196,8 +196,9 @@ class DatabaseMigrationMainTest {
         assertEquals("V110__execution_authority_hardening.sql", RuntimeAclPolicy.verifyReviewedResources().get(110));
         assertEquals("V111__execution_inventory_source.sql", RuntimeAclPolicy.verifyReviewedResources().get(111));
         assertEquals("V112__message_erasure_journal.sql", RuntimeAclPolicy.verifyReviewedResources().get(112));
-        assertTrue(RuntimeAclPolicy.historyQuery().contains("count(*)=112 AND count(DISTINCT version)=112"));
-        assertTrue(RuntimeAclPolicy.historyQuery().contains("BETWEEN 1 AND 112"));
+        assertEquals("V113__message_erasure_signed_admission.sql", RuntimeAclPolicy.verifyReviewedResources().get(113));
+        assertTrue(RuntimeAclPolicy.historyQuery().contains("count(*)=113 AND count(DISTINCT version)=113"));
+        assertTrue(RuntimeAclPolicy.historyQuery().contains("BETWEEN 1 AND 113"));
     }
 
     @Test
@@ -225,6 +226,11 @@ class DatabaseMigrationMainTest {
         assertRequiredTransactionConfiguration("/db/migration/V101__model_commitment_ledger_lookup.sql.conf");
     }
 
+    @Test
+    void v113TransactionConfigurationCannotBeRemovedOrChanged() throws Exception {
+        assertRequiredTransactionConfiguration("/db/migration/V113__message_erasure_signed_admission.sql.conf");
+    }
+
     private static void assertRequiredTransactionConfiguration(String config) throws Exception {
         byte[] content = readResource(config);
         assertNotNull(content, config);
@@ -234,7 +240,7 @@ class DatabaseMigrationMainTest {
         assertThrows(IllegalStateException.class, () -> RuntimeAclPolicy.verifyReviewedResources(
                 path -> config.equals(path) ? "executeInTransaction=false\n".getBytes(StandardCharsets.UTF_8)
                         : readResource(path)));
-        assertEquals(112, RuntimeAclPolicy.verifyReviewedResources().size());
+        assertEquals(113, RuntimeAclPolicy.verifyReviewedResources().size());
     }
 
     private static byte[] readResource(String resource) throws java.io.IOException {
@@ -335,7 +341,7 @@ class DatabaseMigrationMainTest {
 
         private void assertInvalidHistory() throws Exception {
             IllegalStateException failure = assertThrows(IllegalStateException.class, this::run);
-            assertEquals("ACL policy requires exactly V1-V112", failure.getMessage());
+            assertEquals("ACL policy requires exactly V1-V113", failure.getMessage());
             verify(aclStatement, never()).execute(aclPolicy());
             verify(aclConnection).rollback();
             verify(aclConnection, never()).commit();

@@ -35,10 +35,11 @@ public final class DatabaseMigrationMain {
              var statement = connection.createStatement();
              var result = statement.executeQuery("""
                      SELECT session_user='safeai_migrator' AND current_user=session_user
-                            AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
+                            AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication OR rolinherit)
                             AND current_setting('server_version_num')::int / 10000 = 16
                             AND (NOT has_schema_privilege('safeai_app','public','CREATE'))
-                            AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=pg_roles.oid),
+                            AND NOT EXISTS (SELECT 1 FROM pg_auth_members m
+                                            WHERE m.member=pg_roles.oid OR m.roleid=pg_roles.oid),
                             current_database()
                      FROM pg_roles WHERE rolname=current_user
                      """)) {
