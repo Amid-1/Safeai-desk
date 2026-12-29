@@ -569,7 +569,7 @@ sys.exit(99)
 @unittest.skipUnless(os.name == 'posix' and shutil.which('bash')
                      and shutil.which('sha256sum'), 'POSIX Bash and GNU SHA-256 required')
 class SastLauncherTests(unittest.TestCase):
-    PACKS = ('javascript', 'typescript', 'github-actions', 'default')
+    PACKS = ('javascript', 'typescript', 'github-actions', 'default', 'java')
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -587,7 +587,12 @@ class SastLauncherTests(unittest.TestCase):
         source = self.repo / self.target
         source.parent.mkdir()
         source.write_text('export const fixture = 1;\n', encoding='utf-8')
-        subprocess.run(['git', 'add', '--', self.target], cwd=self.repo, check=True)
+        for target in ('backend/Example.java', 'attestation-service/Example.java'):
+            java = self.repo / target
+            java.parent.mkdir()
+            java.write_text('class Example {}\n', encoding='utf-8')
+        subprocess.run(['git', 'add', '--', self.target, 'backend/Example.java',
+                        'attestation-service/Example.java'], cwd=self.repo, check=True)
         scripts = self.repo / '.github/scripts'
         scripts.mkdir(parents=True)
         shutil.copyfile(SCRIPTS / 'independent-security.py', scripts / 'independent-security.py')
@@ -600,19 +605,18 @@ class SastLauncherTests(unittest.TestCase):
         }
         self.lock.write_text(''.join(f'{self.digests[p]}  {p}.yml\n' for p in self.PACKS),
                              encoding='utf-8')
+        self.rules = self.lock.parent / 'semgrep-rules'
+        self.rules.mkdir()
+        for pack in self.PACKS:
+            (self.rules / f'{pack}.yml').write_text(pack + '\n', encoding='utf-8')
+        # A registry request must never be attempted, even if a rule is missing.
+        self.curl_trace = self.root / 'curl-attempt'
         curl = self.bin / 'curl'
         curl.write_text('''#!/usr/bin/env python3
 import os
 from pathlib import Path
-import sys
-args = sys.argv[1:]
-pack = next(a.rsplit('/', 1)[-1] for a in args if a.startswith('https://'))
-if pack == os.environ.get('FAIL_PACK'):
-    sys.exit(22)
-data = pack + '\\n'
-if pack == os.environ.get('CHANGED_PACK'):
-    data += 'changed\\n'
-Path(args[args.index('--output') + 1]).write_text(data, encoding='utf-8')
+Path(os.environ['FAKE_CURL_TRACE']).touch()
+raise SystemExit(99)
 ''', encoding='utf-8')
         curl.chmod(0o755)
         docker = self.bin / 'docker'
@@ -646,21 +650,22 @@ sys.exit(99)
 ''', encoding='utf-8')
         docker.chmod(0o755)
 
-    def launch(self, **overrides):
+    def launch(self, scope='frontend-and-workflows', **overrides):
         env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
-                   FAKE_DOCKER_TRACE=str(self.trace))
-        for key in ('FAIL_PACK', 'CHANGED_PACK', 'FAIL_SCAN'):
-            env.pop(key, None)
+                   FAKE_DOCKER_TRACE=str(self.trace), FAKE_CURL_TRACE=str(self.curl_trace))
+        env.pop('FAIL_SCAN', None)
         env.update(overrides)
         result = subprocess.run(
-            ['bash', str(SCRIPTS / 'run-independent-sast.sh'), 'frontend-and-workflows',
+            ['bash', str(SCRIPTS / 'run-independent-sast.sh'), scope,
              str(self.work), str(self.report)], cwd=self.repo, env=env,
             capture_output=True, text=True, timeout=30)
         status = json.loads((self.report / 'run-status.json').read_text(encoding='utf-8'))
+        self.assertFalse(self.curl_trace.exists())
         return result, status
 
     def test_digest_drift_fails_before_docker_and_exports_only_public_metadata(self):
-        result, status = self.launch(CHANGED_PACK='github-actions')
+        (self.rules / 'github-actions.yml').write_bytes(b'github-actions\nchanged\n')
+        result, status = self.launch()
         self.assertNotEqual(0, result.returncode)
         self.assertEqual('FAIL', status['status'])
         self.assertEqual('rule-digest', status['stage'])
@@ -672,16 +677,48 @@ sys.exit(99)
         self.assertFalse(self.trace.exists())
         self.assertEqual({'run-status.json'}, {p.name for p in self.report.iterdir()})
 
-    def test_rule_download_failure_reports_stage_and_stays_blocking(self):
-        result, status = self.launch(FAIL_PACK='typescript')
-        self.assertEqual(22, result.returncode)
+    def test_missing_rule_reports_stage_and_stays_blocking(self):
+        (self.rules / 'typescript.yml').unlink()
+        result, status = self.launch()
+        self.assertNotEqual(0, result.returncode)
         self.assertEqual('FAIL', status['status'])
-        self.assertEqual('rule-download', status['stage'])
+        self.assertEqual('rule-source', status['stage'])
         self.assertEqual('typescript', status['rule_pack'])
         self.assertEqual('', status['observed_sha256'])
         self.assertFalse(self.trace.exists())
 
-    def test_duplicate_lock_entry_fails_before_download_or_docker(self):
+    def test_symlink_rule_is_rejected_even_with_matching_bytes(self):
+        rule = self.rules / 'default.yml'
+        other = self.root / 'default.yml'
+        rule.rename(other)
+        rule.symlink_to(other)
+        result, status = self.launch()
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual('rule-source', status['stage'])
+        self.assertEqual('default', status['rule_pack'])
+        self.assertFalse(self.trace.exists())
+
+    def test_reused_work_directory_cannot_supply_extra_rules(self):
+        (self.work / 'rules').mkdir(parents=True)
+        (self.work / 'rules' / 'unreviewed.yml').write_text('extra', encoding='utf-8')
+        result, status = self.launch()
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual('prepare', status['stage'])
+        self.assertFalse(self.trace.exists())
+
+    def test_backend_scope_copies_only_java(self):
+        result, status = self.launch('backend-java')
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual('PASS', status['status'])
+        self.assertEqual({'java.yml'}, {p.name for p in (self.work / 'rules').iterdir()})
+
+    def test_attestation_scope_copies_only_java(self):
+        result, status = self.launch('attestation-java')
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual('PASS', status['status'])
+        self.assertEqual({'java.yml'}, {p.name for p in (self.work / 'rules').iterdir()})
+
+    def test_duplicate_lock_entry_fails_before_copy_or_docker(self):
         with self.lock.open('a', encoding='utf-8') as lock:
             lock.write(f'{self.digests["javascript"]}  javascript.yml\n')
         result, status = self.launch()
@@ -699,7 +736,10 @@ sys.exit(99)
         self.assertEqual(0, status['scanner_exit'])
         evidence = json.loads((self.report / 'findings.json').read_text(encoding='utf-8'))
         self.assertEqual('PASS', evidence['status'])
-        self.assertTrue((self.report / 'rules.sha256').is_file())
+        expected = {p + '.yml' for p in self.PACKS if p != 'java'}
+        self.assertEqual(expected, {p.name for p in (self.work / 'rules').iterdir()})
+        self.assertEqual(expected, {line.split()[-1] for line in
+                                    (self.report / 'rules.sha256').read_text().splitlines()})
 
     def test_scanner_crash_without_json_is_blocking_and_reported(self):
         result, status = self.launch(FAIL_SCAN='1')
@@ -711,6 +751,67 @@ sys.exit(99)
         self.assertIn('PRIVATE_EXAMPLE', (self.work / 'raw/scan.log').read_text(encoding='utf-8'))
         self.assertFalse((self.report / 'findings.json').exists())
         self.assertFalse((self.report / 'scan.log').exists())
+
+
+class ReviewedRuleSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            'restore_rules', SCRIPTS / 'restore-reviewed-semgrep-rules.py')
+        if spec is None or spec.loader is None:
+            raise ImportError('Cannot load rule snapshot restorer')
+        self.restorer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.restorer)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.security = self.root / '.github/security'
+        self.destination = self.security / 'semgrep-rules'
+        self.destination.mkdir(parents=True)
+        self.source = self.root / 'old-scan'
+        self.source.mkdir()
+        self.lock = self.security / 'semgrep-rules.sha256'
+        entries = []
+        for name in sorted(self.restorer.PACKS):
+            data = (name + '\r\n').encode()
+            (self.source / name).write_bytes(data)
+            entries.append(f'{hashlib.sha256(data).hexdigest()}  {name}\n')
+        self.lock.write_text(''.join(entries), encoding='ascii')
+        self.original_lock = self.lock.read_bytes()
+
+    def test_complete_snapshot_preserves_raw_bytes_and_lock(self):
+        self.assertEqual(5, self.restorer.restore(self.root, [self.source]))
+        self.assertEqual(self.original_lock, self.lock.read_bytes())
+        for name in self.restorer.PACKS:
+            self.assertEqual((self.source / name).read_bytes(),
+                             (self.destination / name).read_bytes())
+        self.assertEqual(5, self.restorer.restore(self.root, [], verify_only=True))
+
+    def test_mismatch_refuses_partial_import(self):
+        (self.source / 'default.yml').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'default.yml'):
+            self.restorer.restore(self.root, [self.source])
+        self.assertEqual([], list(self.destination.iterdir()))
+        self.assertEqual(self.original_lock, self.lock.read_bytes())
+
+    def test_wrong_existing_bytes_never_overwritten(self):
+        existing = self.destination / 'java.yml'
+        existing.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'java.yml'):
+            self.restorer.restore(self.root, [self.source])
+        self.assertEqual(b'changed', existing.read_bytes())
+        self.assertEqual([existing], list(self.destination.iterdir()))
+
+    def test_invalid_lock_is_rejected_before_copy(self):
+        with self.lock.open('ab') as stream:
+            stream.write(self.original_lock.splitlines()[0] + b'\n')
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            self.restorer.restore(self.root, [self.source])
+        self.assertEqual([], list(self.destination.iterdir()))
+
+    def test_verify_only_never_restores_missing_file(self):
+        with self.assertRaisesRegex(ValueError, 'No exact reviewed bytes'):
+            self.restorer.restore(self.root, [self.source], verify_only=True)
+        self.assertEqual([], list(self.destination.iterdir()))
 
 
 class WorkflowTests(unittest.TestCase):

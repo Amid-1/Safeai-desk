@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Candidate scanner: fetch public rules without mounting application code; scan offline.
+# Candidate scanner: use exact reviewed rule bytes from the checkout; scan offline.
 set -euo pipefail
 scope="$1"
 work="$2"
@@ -36,7 +36,9 @@ finish() {
 }
 trap 'finish "$?"' EXIT
 
-mkdir -p "$work/rules" "$work/raw"
+# Reject reused workspaces: stale rules or scanner output must never be accepted.
+mkdir -p "$work"
+mkdir "$work/rules" "$work/raw"
 stage=scope
 case "$scope" in
   backend-java|attestation-java) packs=(java) ;;
@@ -55,9 +57,13 @@ while IFS= read -r -d '' target; do
 done < "$work/targets.nul"
 (( ${#targets[@]} > 0 ))
 
-# Reproduce the exact registry bytes observed in the reviewed CI report.
-# Changed packs must fail closed until a new explicit review and lock update.
+# Use only the already reviewed, byte-for-byte snapshot. No registry request,
+# cache fallback, rule substitution or automatic lock update is permitted.
+rule_dir="$root/.github/security/semgrep-rules"
 lock="$root/.github/security/semgrep-rules.sha256"
+stage=rule-source
+[[ -d "$rule_dir" && ! -L "$rule_dir" ]]
+[[ -f "$lock" && ! -L "$lock" ]]
 for pack in "${packs[@]}"; do
   active_pack="$pack"
   expected_digest=
@@ -66,12 +72,12 @@ for pack in "${packs[@]}"; do
   locked="$(grep -E "^[0-9a-f]{64}  ${pack}\.yml$" "$lock")"
   [[ "$locked" =~ ^[0-9a-f]{64}\ \ [a-z-]+\.yml$ ]]
   expected_digest="${locked%% *}"
-  stage=rule-download
-  printf 'SAST: downloading pinned rule pack %s\n' "$pack"
-  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --max-time 120 --max-filesize 33554432 \
-    "https://semgrep.dev/c/p/$pack" --output "$work/rules/$pack.yml"
-  test -s "$work/rules/$pack.yml"
+  stage=rule-source
+  printf 'SAST: loading reviewed rule pack %s\n' "$pack"
+  source="$rule_dir/$pack.yml"
+  [[ -f "$source" && ! -L "$source" && -s "$source" ]]
+  stage=rule-copy
+  cp -- "$source" "$work/rules/$pack.yml"
   stage=rule-digest
   actual="$(cd "$work/rules" && sha256sum -- "$pack.yml")"
   digest="${actual%% *}"
