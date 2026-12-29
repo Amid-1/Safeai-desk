@@ -88,6 +88,12 @@ jobs:
         working-directory: .
         run: python3 .github/scripts/check-message-unified-reports.py backend/target/surefire-reports --authority
 
+      - name: R3b.5g.3 — отдельный исполнитель и сверка после остановки JVM
+        working-directory: .
+        run: |
+          python3 -B .github/scripts/test_message_unified_reports.py
+          python3 -B .github/scripts/check-message-unified-reports.py backend/target/surefire-reports --worker
+
       - name: R3b.5g.1 — контрольные сценарии без внешних учётных данных
         working-directory: .
         run: |

@@ -120,7 +120,11 @@ final class MessageIssuerSourceChecks implements AutoCloseable {
     }
 
     private boolean published(Envelope e, String sourceHash) throws SQLException {
-        return query(accounts().source(), true,"SELECT message_permit_lab.check_source(?,?,?,?)",
+        return published(accounts().source(), e, sourceHash);
+    }
+
+    private static boolean published(DataSource source, Envelope e, String sourceHash) throws SQLException {
+        return query(source, true,"SELECT message_permit_lab.check_source(?,?,?,?)",
                 e.binding().operationId(),e.permitId(),sourceHash,e.expiresAt().atOffset(ZoneOffset.UTC));
     }
 
@@ -144,9 +148,14 @@ final class MessageIssuerSourceChecks implements AutoCloseable {
     }
 
     boolean current(Envelope e, String sourceHash, String frameHash, String commitment) {
+        return current(accounts().source(), accounts().journal(), e, sourceHash, frameHash, commitment);
+    }
+
+    static boolean current(DataSource source, DataSource journal, Envelope e, String sourceHash,
+                           String frameHash, String commitment) {
         try {
-            return published(e,sourceHash)
-                    && query(accounts().journal(), true,CONFIRM,e.permitId(),frameHash,"VERIFIED",commitment);
+            return published(source, e, sourceHash)
+                    && query(journal, true, CONFIRM, e.permitId(), frameHash, "VERIFIED", commitment);
         } catch (SQLException failure) {
             return false;
         }

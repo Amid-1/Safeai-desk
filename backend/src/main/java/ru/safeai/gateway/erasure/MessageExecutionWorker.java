@@ -13,8 +13,8 @@ import static ru.safeai.gateway.erasure.MessageExecutionPermitVerifier.*;
 import static ru.safeai.gateway.erasure.MessageExecutionResourceReader.*;
 
 /**
- * One-shot coordinator. No bean, polling, endpoint, configuration switch or production
- * transaction provider. The sole write adapter lives in the disposable integration lab.
+ * Coordinator without runtime registration. MessageWorkerJob owns a single request.
+ * The SQL entry point is installed only in the disposable integration lab.
  * A reservation cannot be released. UNKNOWN permits observation only.
  */
 final class MessageExecutionWorker {
@@ -75,24 +75,45 @@ final class MessageExecutionWorker {
     }
 
     Outcome execute(Envelope envelope, List<Proof> evidence) {
+        return attempt(envelope, evidence, false);
+    }
+
+    // The guard returns false on both a rejected reservation and a lost acknowledgement.
+    // Isolated dispatch cannot promise that the external ledger remains untouched.
+    Outcome dispatch(Envelope envelope, List<Proof> evidence) {
+        return attempt(envelope, evidence, true);
+    }
+
+    private Outcome attempt(Envelope envelope, List<Proof> evidence, boolean isolated) {
         boolean commitStarted = false;
         try {
             var budget = new Budget(envelope);
             var proofs = List.copyOf(evidence);
-            var review = validate(envelope, proofs, budget);
-            if (!trust.reserve(envelope, review.permitId(), review.binding(), proofs)) return Outcome.DENIED;
+            if (proofs.size() != Purpose.values().length) return Outcome.DENIED;
+            var initial = validate(envelope, proofs, budget);
+            var review = initial.review();
+            if (!trust.reserve(envelope, review.permitId(), review.binding(), proofs)) {
+                return isolated ? Outcome.UNKNOWN : Outcome.DENIED;
+            }
             budget.now();
             try (Transaction tx = transactions.open(envelope, proofs)) {
+                budget.now();
                 if (!tx.lock()) return Outcome.DENIED;
-                validate(envelope, proofs, budget);
+                var locked = validate(envelope, proofs, budget);
+                if (!locked.consistentWith(initial)) return Outcome.DENIED;
+                budget.now();
                 if (!tx.apply()) return Outcome.DENIED;
                 // Separate connections still see the committed pre-image. Negative
                 // predicates must be protected by the same transaction until COMMIT.
-                validate(envelope, proofs, budget);
+                if (!validate(envelope, proofs, budget).consistentWith(locked)) return Outcome.DENIED;
+                budget.now();
                 commitStarted = true;
                 tx.commit();
             }
-            return trust.confirm(envelope, proofs) ? Outcome.LOCAL_CONTENT_MASKED : Outcome.UNKNOWN;
+            budget.now();
+            if (!trust.confirm(envelope, proofs)) return Outcome.UNKNOWN;
+            budget.now();
+            return Outcome.LOCAL_CONTENT_MASKED;
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             return commitStarted ? Outcome.UNKNOWN : Outcome.DENIED;
@@ -104,7 +125,20 @@ final class MessageExecutionWorker {
         return trust.reconcile(envelope, proofs) ? Outcome.LOCAL_CONTENT_MASKED : Outcome.UNKNOWN;
     }
 
-    private MessageReviewReader.Observation validate(Envelope e, List<Proof> proofs, Budget budget) throws Exception {
+    // A new observation can advance its read time, but may not silently replace the
+    // approved interval, role catalog epoch or resource while the binding stays fixed.
+    private record Check(MessageReviewReader.Observation review, Observation source) {
+        boolean consistentWith(Check previous) {
+            return review.approvedAt().equals(previous.review.approvedAt())
+                    && review.expiresAt().equals(previous.review.expiresAt())
+                    && review.roleCatalogEpoch() == previous.review.roleCatalogEpoch()
+                    && source.resource().equals(previous.source.resource())
+                    && !review.observedAt().isBefore(previous.review.observedAt())
+                    && !source.observedAt().isBefore(previous.source.observedAt());
+        }
+    }
+
+    private Check validate(Envelope e, List<Proof> proofs, Budget budget) throws Exception {
         budget.now();
         var decision = reviews.apply(e.binding().operationId()).orElseThrow();
         var b = decision.binding();
@@ -124,7 +158,7 @@ final class MessageExecutionWorker {
         Instant now = budget.now();
         if (!decision.matches(observed.resource(), now) || observed.observedAt().isAfter(now.plusSeconds(1))
                 || !now.isBefore(observed.observedAt().plusSeconds(5))) throw new IllegalStateException();
-        return decision;
+        return new Check(decision, observed);
     }
 
     private final class Budget {

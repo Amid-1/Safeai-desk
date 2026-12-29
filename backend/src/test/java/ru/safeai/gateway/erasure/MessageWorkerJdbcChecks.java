@@ -45,11 +45,21 @@ final class MessageWorkerJdbcChecks {
                                     MessageIssuerSourceChecks issuer, MessageReviewReader reader,
                                     MessageExecutionResourceReader resources, MessageReviewReader.Observation decision,
                                     MessageExecutionResourceReader.Resource resource) throws Exception {
+        return attested(directory, service, issuer, reader, resources, decision, resource).issued();
+    }
+
+    record Attested(Issued issued, MessageIdentityAuthority.SignedPair pair) { }
+
+    static Attested attested(Path directory, MessageIdentitySourceIT.Service service,
+                             MessageIssuerSourceChecks issuer, MessageReviewReader reader,
+                             MessageExecutionResourceReader resources, MessageReviewReader.Observation decision,
+                             MessageExecutionResourceReader.Resource resource) throws Exception {
         var b = decision.binding();
         var permit = decision.permitId();
         var pair = service.prepare(b,permit);
         var clock = Clock.tick(Clock.systemUTC(), java.time.Duration.ofNanos(1000));
-        var identity = service.current(b,pair,pair.consumedAt(),pair.consumedAt().plusSeconds(14));
+        var signed = MessageIdentityChecks.sign(b, pair, pair.consumedAt(), pair.consumedAt().plusSeconds(14));
+        var identity = new MessageIdentityAuthority(signed, signed::policy, service.reader, Clock.systemUTC());
         var f = new MessageTrustChecks.Fixture(directory,b,permit,pair.consumedAt(),
                 clock, (candidate,evidence,plan,snapshot,pin) -> {
             var fresh = reader.observe(b.operationId()).orElseThrow();
@@ -67,7 +77,7 @@ final class MessageWorkerJdbcChecks {
             issuer.reserve(candidate,evidence,plan,source,frame);
             assertFalse(issuer.current(candidate,source,frame,"00".repeat(32)));
         });
-        return new Issued(identity, f);
+        return new Attested(new Issued(identity, f), signed);
     }
 
     static void trial(PostgreSQLContainer pg, Connection root, Connection migrator, MessageReviewReader reader,
@@ -78,7 +88,7 @@ final class MessageWorkerJdbcChecks {
         var receipts = MessageReviewReaderIT.login(pg,root,"safeai_message_receipt_reader_lab");
         var writer = new DriverManagerDataSource(pg.getJdbcUrl(),"safeai_chat_erasure_worker",
                 "test-only-worker-password");
-        install(migrator);
+        install(migrator, false);
         var b = decision.binding();
         var permit = decision.permitId();
         var receiptReader = new MessageTrustReceiptReader(receipts);
@@ -114,10 +124,7 @@ final class MessageWorkerJdbcChecks {
             assertTrue(issuer.current(e,source,frame,commitment));
             assertFalse(issuer.current(e,source,frame,"00".repeat(32)));
             assertTrue(trust.current(e,permit,b,f.proofs));
-            try (var stmt = migrator.prepareStatement("INSERT INTO public.message_admission_r3b VALUES " + VALUES)) {
-                bind(stmt,1,e,f.proofs);
-                assertEquals(1, stmt.executeUpdate());
-            }
+            admit(migrator, e, f.proofs);
             f.publishMeasurement(measure.read());
             var changed = new java.util.ArrayList<>(f.proofs);
             changed.set(3,new Proof(p.purpose(),p.keyId(),p.nonce(),p.issuedAt(),p.expiresAt(),"00".repeat(64)));
@@ -180,7 +187,7 @@ final class MessageWorkerJdbcChecks {
     }
 
     // Test observer hashes the two disposable tables in one snapshot, outside the write transaction.
-    private static String measureBackend(Connection c) throws SQLException {
+    static String measureBackend(Connection c) throws SQLException {
         try (var s = c.prepareStatement("""
                 SELECT encode(sha256(convert_to(jsonb_build_array('MESSAGE_BACKEND_LAB_V1',
                     (SELECT jsonb_agg(a ORDER BY operation_id) FROM public.message_admission_r3b a),
@@ -194,22 +201,37 @@ final class MessageWorkerJdbcChecks {
         }
     }
 
-    private static void install(Connection c) throws Exception {
+    static void install(Connection c, boolean isolated) throws Exception {
         var base = Path.of("src/test/resources/erasure-pending");
         byte[] bytes = Files.readAllBytes(base.resolve("message-worker.sql"));
         assertEquals("4cb71a73e1bb60462164e1294a7fa762c1c2a3ed0ffae1594f8966b082d6886b",digest(bytes));
         // Reuse the exact disposable V106 worker in a second, explicitly named disposable DB.
         String original = new String(bytes,StandardCharsets.UTF_8);
         assertEquals(5,original.split("safeai_v106_disposable",-1).length);
+        String step = Files.readString(base.resolve("message-unified-worker.sql"));
         assertTrue(c.getAutoCommit());
+        assertEquals(DB, c.getCatalog());
+        if (isolated) {
+            original = original.replace("safeai_chat_erasure_worker", "safeai_message_worker");
+            step = step.replace("safeai_chat_erasure_worker", "safeai_message_worker")
+                    .replace("message_candidate_lab", "message_worker_step_r3b");
+        }
         c.setAutoCommit(false);
         try (var stmt = c.createStatement()) {
             stmt.execute(original.replace("safeai_v106_disposable",DB));
-            stmt.execute(Files.readString(base.resolve("message-unified-worker.sql")));
+            stmt.execute(step);
             c.commit();
         } finally {
             c.rollback();
             c.setAutoCommit(true);
+        }
+    }
+
+    static void admit(Connection migrator, Envelope e, List<Proof> proofs) throws Exception {
+        assertEquals(DB, migrator.getCatalog());
+        try (var stmt = migrator.prepareStatement("INSERT INTO public.message_admission_r3b VALUES " + VALUES)) {
+            bind(stmt, 1, e, proofs);
+            assertEquals(1, stmt.executeUpdate());
         }
     }
 

@@ -31,7 +31,7 @@ class MessageWitnessRecoveryIT {
     private static final String CHALLENGE = "77".repeat(32);
     @TempDir Path directory;
 
-    private record Database(PostgreSQLContainer pg, DriverManagerDataSource owner, DriverManagerDataSource publisher,
+    record Database(PostgreSQLContainer pg, DriverManagerDataSource owner, DriverManagerDataSource publisher,
                             DriverManagerDataSource reader) implements AutoCloseable {
         void seed(MessageWitnessHistory history) throws SQLException {
             try (var c = owner.getConnection(); var s = c.createStatement();
@@ -51,7 +51,7 @@ class MessageWitnessRecoveryIT {
         @Override public void close() { pg.close(); }
     }
 
-    private static Database start() throws Exception {
+    static Database start() throws Exception {
         var pg = new PostgreSQLContainer(DockerImageName.parse(IMAGE).asCompatibleSubstituteFor("postgres"))
                 .withDatabaseName(DB).withUsername("witness_fixture_root").withPassword(UUID.randomUUID().toString())
                 .withCommand("postgres", "-c", "fsync=on", "-c", "full_page_writes=on", "-c", "synchronous_commit=on");

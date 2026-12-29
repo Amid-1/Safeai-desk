@@ -35,14 +35,32 @@ AUTHORITY = {
         'rejectsUnseededCorruptOrOverprivilegedHistoryAndUnstableSigning',
     },
 }
+ISOLATED = PACKAGE + 'MessageWorkerIsolatedIT'
+CRASH_RECOVERY = 'reconcilesOnlyAfterCommittedJvmCrash'
+WORKER_MARKER = 'MESSAGE WORKER JDBC FIVE DATABASES MTLS JVM RECOVERY PASS'
+WORKER = {
+    PACKAGE + 'MessageWorkerDispatchTest': {
+        'concurrentDispatchUsesOneTransaction', 'ambiguousReservationDoesNotRetry',
+        'clockRollbackAndInterruptBlockCommit', 'recoveryUsesOnlyHistoricalEvidence',
+        'invalidInputAndRefusalConsumeJob',
+    },
+    ISOLATED: {'rejectsDriftAndRollsBackIncompleteSteps', CRASH_RECOVERY},
+}
 BAD = frozenset({'failure', 'error', 'skipped', 'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'})
 
 
-def verify_reports(directory: Path, *, authority: bool = False) -> int:
-    expected, suite, method, marker, prefix = (
-        (AUTHORITY, RECOVERY, RECOVERED, AUTHORITY_MARKER, 'MESSAGE AUTHORITY JDBC')
-        if authority else (EXPECTED, REVIEW, COMBINED, MARKER, 'MESSAGE UNIFIED JDBC')
-    )
+def verify_reports(directory: Path, *, authority: bool = False, worker: bool = False) -> int:
+    if authority and worker:
+        raise ValueError('Check authority and worker reports separately')
+    if worker:
+        expected, suite, method = WORKER, ISOLATED, CRASH_RECOVERY
+        marker, prefix = WORKER_MARKER, 'MESSAGE WORKER JDBC'
+    elif authority:
+        expected, suite, method = AUTHORITY, RECOVERY, RECOVERED
+        marker, prefix = AUTHORITY_MARKER, 'MESSAGE AUTHORITY JDBC'
+    else:
+        expected, suite, method = EXPECTED, REVIEW, COMBINED
+        marker, prefix = MARKER, 'MESSAGE UNIFIED JDBC'
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError('Missing or invalid Surefire directory')
     total = 0
@@ -67,7 +85,11 @@ def verify_reports(directory: Path, *, authority: bool = False) -> int:
         outputs = owner.findall('system-out') if owner is not None else []
         if cls == suite and len(outputs) != 1:
             raise ValueError('Missing or duplicate combined JDBC output')
-        for node in root.iter('system-out'):
+        for node in root.iter():
+            if node.tag not in ('system-out', 'system-err'):
+                continue
+            if len(node):
+                raise ValueError(f'Nested report output in {cls}')
             markers = [line for line in (node.text or '').splitlines() if line.startswith(prefix)]
             if markers != ([marker] if node in outputs else []):
                 raise ValueError(f'Invalid or misplaced combined JDBC evidence in {cls}')
@@ -78,16 +100,19 @@ def verify_reports(directory: Path, *, authority: bool = False) -> int:
 if __name__ == '__main__':
     try:
         authority_mode = sys.argv[2:] == ['--authority']
-        if len(sys.argv) != 2 and not authority_mode:
-            raise ValueError('Expected one Surefire report directory')
-        count = verify_reports(Path(sys.argv[1]), authority=authority_mode)
+        worker_mode = sys.argv[2:] == ['--worker']
+        if len(sys.argv) != 2 and not (authority_mode or worker_mode):
+            raise ValueError('Expected one Surefire report directory and optional --authority or --worker')
+        count = verify_reports(Path(sys.argv[1]), authority=authority_mode, worker=worker_mode)
     except ValueError as failure:
         print(f'MESSAGE UNIFIED REPORTS BLOCKED: {failure}', file=sys.stderr)
         sys.exit(1)
     except (OSError, ElementTree.ParseError):
         print('MESSAGE UNIFIED REPORTS BLOCKED: unreadable or malformed XML', file=sys.stderr)
         sys.exit(1)
-    if authority_mode:
+    if worker_mode:
+        print(f'MESSAGE WORKER REPORTS PASS: {len(WORKER)} suites, {count} cases, five databases and JVM recovery')
+    elif authority_mode:
         print(f'MESSAGE AUTHORITY REPORTS PASS: {len(AUTHORITY)} suites, {count} cases, JDBC and mutual TLS')
     else:
         print(f'MESSAGE UNIFIED REPORTS PASS: {len(EXPECTED)} suites, {count} cases, combined JDBC lab')

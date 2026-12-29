@@ -40,7 +40,7 @@ class MessageAuthorityPolicyTest {
             this(new MessageTrustChecks.Fixture(directory, Clock.tick(clock, Duration.ofNanos(1000))));
         }
 
-        private Fixture(MessageTrustChecks.Fixture source) throws Exception {
+        Fixture(MessageTrustChecks.Fixture source) throws Exception {
             this.source = source;
             policy = new MessageAuthorityPolicy(source.head, hex(source.witness), hex(proposer), hex(approver));
             genesis = policy.initial(source.snapshot);

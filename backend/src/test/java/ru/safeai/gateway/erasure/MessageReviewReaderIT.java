@@ -44,7 +44,13 @@ class MessageReviewReaderIT {
                  MessageExecutionResourceReader.Resource resource) throws Exception;
     }
 
+    record Readers(DriverManagerDataSource reviews, DriverManagerDataSource resources) { }
+
     static void scenario(Trial worker) throws Exception {
+        scenario(worker, ignored -> { });
+    }
+
+    static void scenario(Trial worker, java.util.function.Consumer<Readers> capture) throws Exception {
         try (var pg = new PostgreSQLContainer(DockerImageName.parse(IMAGE).asCompatibleSubstituteFor("postgres"))
                 .withDatabaseName(DB).withUsername("message_source_root").withPassword(UUID.randomUUID().toString())
                 .withCommand("postgres", "-c", "fsync=on", "-c", "full_page_writes=on", "-c", "synchronous_commit=on")) {
@@ -88,6 +94,7 @@ class MessageReviewReaderIT {
                     migrator.rollback();
                     migrator.setAutoCommit(true);
                 }
+                capture.accept(new Readers(readerSource, resourceSource));
                 var reader = new MessageReviewReader(readerSource, Clock.systemUTC());
                 var resourceReader = new MessageExecutionResourceReader(resourceSource, Clock.systemUTC());
                 var selector = new Selector(tenant, chat, message, MESSAGE_CONTENT);

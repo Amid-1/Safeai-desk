@@ -70,7 +70,27 @@ class MessageAuthorityLedgerIT {
         return database(floor, true);
     }
 
+    record Unseeded(PostgreSQLContainer pg, DriverManagerDataSource root, DriverManagerDataSource actor,
+                    DriverManagerDataSource reader) implements AutoCloseable {
+        Fixture bind(Head floor) {
+            return new Fixture(pg, root, actor, reader, floor);
+        }
+
+        @Override public void close() { pg.close(); }
+    }
+
     private static Fixture database(Head floor, boolean initialize) throws Exception {
+        var fixture = unseeded().bind(floor);
+        try {
+            if (initialize) fixture.initialize();
+            return fixture;
+        } catch (Exception | Error failure) {
+            fixture.close();
+            throw failure;
+        }
+    }
+
+    static Unseeded unseeded() throws Exception {
         var pg = new PostgreSQLContainer(DockerImageName.parse(IMAGE).asCompatibleSubstituteFor("postgres"))
                 .withDatabaseName(DB).withUsername("authority_fixture_root").withPassword(UUID.randomUUID().toString())
                 .withCommand("postgres", "-c", "fsync=on", "-c", "full_page_writes=on", "-c", "synchronous_commit=on");
@@ -86,10 +106,8 @@ class MessageAuthorityLedgerIT {
                 s.execute("ALTER ROLE " + READER + " LOGIN PASSWORD '" + observerPassword + "'");
                 c.commit();
             }
-            var fixture = new Fixture(pg, root, new DriverManagerDataSource(pg.getJdbcUrl(), ROLE, password),
-                    new DriverManagerDataSource(pg.getJdbcUrl(), READER, observerPassword), floor);
-            if (initialize) fixture.initialize();
-            return fixture;
+            return new Unseeded(pg, root, new DriverManagerDataSource(pg.getJdbcUrl(), ROLE, password),
+                    new DriverManagerDataSource(pg.getJdbcUrl(), READER, observerPassword));
         } catch (Exception | Error failure) {
             pg.close();
             throw failure;

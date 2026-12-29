@@ -118,6 +118,73 @@ class UnifiedMessageReportsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             VERIFY(self.directory, authority=True)
 
+    def worker_matrix(self) -> None:
+        for cls, methods in GATE['WORKER'].items():
+            suite = ElementTree.Element('testsuite', name=cls, tests=str(len(methods)),
+                                        failures='0', errors='0', skipped='0')
+            for method in sorted(methods):
+                case = ElementTree.SubElement(suite, 'testcase', classname=cls, name=method)
+                if method == GATE['CRASH_RECOVERY']:
+                    ElementTree.SubElement(case, 'system-out').text = GATE['WORKER_MARKER'] + '\n'
+            ElementTree.ElementTree(suite).write(self.directory / f'TEST-{cls}.xml')
+
+    def test_worker_requires_both_suites_and_all_seven_cases(self):
+        with self.assertRaises(ValueError):
+            VERIFY(self.directory, worker=True)
+        self.worker_matrix()
+        self.assertEqual(2, len(GATE['WORKER']))
+        self.assertEqual(7, VERIFY(self.directory, worker=True))
+        with self.assertRaises(ValueError):
+            VERIFY(self.directory, worker=True, authority=True)
+        for cls in GATE['WORKER']:
+            path = self.directory / f'TEST-{cls}.xml'
+            content = path.read_bytes()
+            path.unlink()
+            with self.subTest(cls=cls), self.assertRaises(ValueError):
+                VERIFY(self.directory, worker=True)
+            for tag in ('missing', 'duplicate', 'skipped', 'failure', 'flakyError', 'rerunFailure'):
+                suite = ElementTree.fromstring(content)
+                cases = suite.findall('testcase')
+                if tag == 'missing':
+                    suite.remove(cases[0])
+                elif tag == 'duplicate':
+                    cases[0].set('name', cases[1].attrib['name'])
+                else:
+                    ElementTree.SubElement(cases[0], tag)
+                ElementTree.ElementTree(suite).write(path)
+                with self.subTest(cls=cls, tag=tag), self.assertRaises(ValueError):
+                    VERIFY(self.directory, worker=True)
+            path.write_bytes(content)
+
+    def test_worker_requires_only_the_crash_case_to_report_recovery(self):
+        self.worker_matrix()
+        path = self.directory / ('TEST-' + GATE['ISOLATED'] + '.xml')
+        xml = ElementTree.parse(path)
+        cases = xml.findall('testcase')
+        owner = next(case for case in cases if case.get('name') == GATE['CRASH_RECOVERY'])
+        other = next(case for case in cases if case is not owner)
+        output, = owner.findall('system-out')
+        marker = GATE['WORKER_MARKER']
+        for invalid in ('', MARKER, GATE['AUTHORITY_MARKER'], marker + ' extra', (marker + '\n') * 2):
+            output.text = invalid
+            xml.write(path)
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                VERIFY(self.directory, worker=True)
+        output.text = marker
+        for location, tag in ((other, 'system-out'), (owner, 'system-out'), (other, 'system-err'),
+                              (xml.getroot(), 'system-out'), (output, 'extra')):
+            extra = ElementTree.SubElement(location, tag)
+            extra.text = marker
+            xml.write(path)
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                VERIFY(self.directory, worker=True)
+            location.remove(extra)
+        owner.remove(output)
+        other.append(output)
+        xml.write(path)
+        with self.assertRaises(ValueError):
+            VERIFY(self.directory, worker=True)
+
     def test_symlink_and_doctype_rejected(self):
         copy = self.path.rename(self.directory / 'copy.xml')
         self.path.symlink_to(copy)

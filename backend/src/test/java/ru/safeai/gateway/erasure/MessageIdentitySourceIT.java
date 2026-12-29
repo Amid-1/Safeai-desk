@@ -46,7 +46,7 @@ class MessageIdentitySourceIT {
     static final class Service implements AutoCloseable {
         private final PostgreSQLContainer container;
         private final DriverManagerDataSource root;
-        private final DataSource reader;
+        final DataSource reader;
         private final DataSource proposer;
         private final DataSource approver;
         private final DataSource stepUp;

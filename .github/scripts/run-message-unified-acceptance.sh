@@ -2,8 +2,8 @@
 # One local acceptance run. No deployment, permit release, staging, commit or push.
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--authority" ) ]]; then
-    echo "Expected no arguments or --authority" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--authority" && "$1" != "--worker" ) ]]; then
+    echo "Expected no arguments, --authority or --worker" >&2
     exit 2
 fi
 cd "$(git rev-parse --show-toplevel)"
@@ -34,8 +34,11 @@ python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
     suites=MessageExecutionPermitVerifierTest,MessageExecutionResourceReaderTest,MessageIndependentResourceIT
     suites+=,MessageIdentityAuthorityTest,MessageIdentitySourceIT,MessageReviewReaderTest,MessageReviewReaderIT
     suites+=,MessageTrustGuardTest,MessageExecutionWorkerTest
-    if [[ "${1-}" == "--authority" ]]; then
+    if [[ "${1-}" == "--authority" || "${1-}" == "--worker" ]]; then
         suites+=,MessageAuthorityPolicyTest,MessageAuthorityLedgerIT,MessageWitnessRecoveryIT
+    fi
+    if [[ "${1-}" == "--worker" ]]; then
+        suites+=,MessageWorkerDispatchTest,MessageWorkerIsolatedIT
     fi
     ./mvnw --batch-mode --no-transfer-progress "-Dtest=$suites" clean test
 )
