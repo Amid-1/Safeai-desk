@@ -1,7 +1,7 @@
 // frontend/src/features/chat/ui/ChatMessageViews.tsx
 /* frontend/src/features/chat/ui/ChatMessageViews.tsx */
 import type { KnowledgeMode } from '../api/chatApi'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { describeModelRouteDenial, MODEL_DECISION_ID_PATTERN } from '../../../shared/lib/modelRouteDenial'
 import type { AnswerPassport } from '../api/chatApi'
 import type { DisplayMessage, PendingTurn } from '../lib/chatPage.helpers'
@@ -20,11 +20,13 @@ import { getPendingLabel, getPendingShortLabel } from '../lib/chatPageSupport'
 type MessageViewProps = {
     message: DisplayMessage
     answerPassport?: AnswerPassport
+    requestAction?: ReactNode
 }
 
 export function MessageView({
     message,
     answerPassport,
+    requestAction,
 }: MessageViewProps) {
     const aiResponseLabel =
         getAiResponseLabel(message)
@@ -162,6 +164,7 @@ export function MessageView({
                     )}
                 </>
             )}
+            {requestAction}
         </article>
     )
 }

@@ -1,5 +1,5 @@
 -- SafeAI-Desk/backend/src/main/resources/db/acl/runtime-v90.sql
--- V1-V113. Доступ приложений к таблицам R3b закрыт.
+-- V1-V114. Разрешены заявки V114. Таблицы допуска и исполнения V113 закрыты.
 -- S=SELECT I=INSERT U=UPDATE D=DELETE. '-' means no table-level grants.
 -- Last two fields are comma-separated column-only INSERT / UPDATE.
 CREATE TEMP TABLE acl_matrix (
@@ -7,6 +7,7 @@ CREATE TEMP TABLE acl_matrix (
     insert_cols text NOT NULL, update_cols text NOT NULL
 ) ON COMMIT DROP;
 INSERT INTO acl_matrix VALUES
+('message_erasure_requests_v114','SI','','withdraw_key,withdraw_revision,withdrawn_at'),
 ('message_admission_r3b','-','',''),
 ('message_journal_r3b','-','',''),
 ('audit_event_types','-','',''),
@@ -105,7 +106,7 @@ BEGIN
                    WHERE n.nspname='public' AND c.relkind='S') THEN
         RAISE EXCEPTION 'Unsafe default ACL, runtime capability or inventory';
     END IF;
-    IF (SELECT count(*) FROM acl_matrix) <> 86 OR EXISTS (
+    IF (SELECT count(*) FROM acl_matrix) <> 87 OR EXISTS (
         SELECT name FROM acl_matrix EXCEPT
         SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
@@ -179,7 +180,7 @@ BEGIN
         JOIN pg_namespace n ON n.oid=p.pronamespace
         WHERE n.nspname='public' AND p.proowner=current_user::regrole
           AND NOT p.prosecdef AND p.prokind='f'
-          AND p.proname NOT IN ('guard_message_admission_r3b','reject_message_journal_change_r3b','reject_message_insert_r3b',
+          AND p.proname NOT IN ('guard_message_request_v114','guard_message_admission_r3b','reject_message_journal_change_r3b','reject_message_insert_r3b',
               'guard_chat_execution_cutover_v106','guard_chat_execution_intent_v106','guard_erasure_epochs_v106','bump_erasure_epochs_v106','guard_erasure_permit_v106','reserve_erasure_identifiers_v106','guard_erasure_identifiers_v106','check_permit_after_reservation_v107','lock_v105_chat_hold_v107','guard_combined_chat_holds_v107','guard_scoped_epochs_v107','bump_scoped_epochs_v107','audit_erasure_gate_v107','reject_gate_evidence_change_v107','guard_gate_audit_insert_v107','guard_erasure_review_v105','guard_erasure_hold_v105','guard_erasure_request_fence_v108','lock_erasure_hold_case_v108','guard_erasure_review_reason_v108','guard_execution_grant_event_v109','bump_execution_grant_epoch_v109','guard_role_catalog_epoch_v110')
     LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', r.signature);
@@ -719,6 +720,100 @@ BEGIN
     END LOOP;
 END;
 $v111_acl$;
+
+-- Only the owner and the application may hold the reviewed table capabilities.
+DO $v114_acl$
+DECLARE
+    t constant regclass := 'public.message_erasure_requests_v114'::regclass;
+    f constant regprocedure := 'public.guard_message_request_v114()'::regprocedure;
+BEGIN
+    LOCK TABLE public.message_erasure_requests_v114 IN SHARE MODE;
+    IF current_user<>'safeai_migrator' OR session_user<>current_user
+       OR NOT EXISTS (SELECT FROM pg_class WHERE oid=t AND relowner=current_user::regrole AND relkind='r'
+                     AND relpersistence='p' AND NOT (relrowsecurity OR relforcerowsecurity OR relispartition))
+       OR EXISTS (SELECT FROM pg_inherits WHERE inhparent=t OR inhrelid=t)
+       OR EXISTS (SELECT FROM pg_rewrite WHERE ev_class=t)
+       OR EXISTS (SELECT FROM pg_constraint WHERE contype='f' AND (conrelid=t OR confrelid=t))
+       OR EXISTS (SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid=t
+                  AND a.grantee<>c.relowner AND (a.grantee<>'safeai_app'::regrole OR a.is_grantable
+                      OR a.privilege_type NOT IN ('SELECT','INSERT')))
+       OR EXISTS (SELECT FROM pg_attribute c CROSS JOIN LATERAL aclexplode(c.attacl) a WHERE c.attrelid=t
+                  AND a.grantee<>current_user::regrole AND (a.grantee<>'safeai_app'::regrole OR a.is_grantable
+                      OR a.privilege_type<>'UPDATE' OR c.attname NOT IN ('withdraw_key','withdraw_revision','withdrawn_at')))
+    THEN RAISE EXCEPTION 'V114 unexpected request table privileges or dependencies'; END IF;
+    IF NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=f AND p.proowner=current_user::regrole
+                   AND NOT p.prosecdef AND p.prorettype='trigger'::regtype
+                   AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+                   AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+                   AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='42dad86801754ebe368c45a0ac7d7752543fd9de2ddd8bbc490c7420ef61201a'
+                   AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                                   WHERE a.grantee<>p.proowner))
+       OR (SELECT count(*) FROM pg_trigger WHERE tgrelid=t)<>2
+       OR (SELECT count(*) FROM pg_trigger WHERE tgrelid=t AND tgfoid=f AND tgenabled='O'
+             AND NOT tgisinternal AND tgqual IS NULL AND tgnargs=0 AND tgattr=''::int2vector
+             AND ((tgname='guard_message_request_v114' AND tgtype=31)
+               OR (tgname='no_truncate_message_requests_v114' AND tgtype=34)))<>2
+    THEN RAISE EXCEPTION 'V114 unexpected request transition guard'; END IF;
+END
+$v114_acl$;
+
+-- Recreate the reviewed shape in a separate namespace. Include index predicates,
+-- sort order and immediate uniqueness so a dropped or broadened partial index blocks startup.
+DO $shape114$
+DECLARE drift boolean;
+BEGIN
+    CREATE TEMP TABLE pg_temp.message_erasure_requests_v114 (
+        id uuid PRIMARY KEY,
+        organization_id uuid NOT NULL,
+        owner_id uuid NOT NULL,
+        chat_id uuid NOT NULL,
+        message_id uuid NOT NULL,
+        scope text NOT NULL CHECK (scope IN ('MESSAGE_CONTENT','AI_RESPONSE_CONTENT')),
+        submit_key uuid NOT NULL,
+        submit_revision text NOT NULL CHECK (submit_revision COLLATE "C" ~ '^[0-9a-f]{64}$'),
+        created_at timestamptz NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(created_at)),
+        withdraw_key uuid,
+        withdraw_revision text CHECK (withdraw_revision COLLATE "C" ~ '^[0-9a-f]{64}$'),
+        withdrawn_at timestamptz CHECK (isfinite(withdrawn_at) AND withdrawn_at>=created_at),
+        CONSTRAINT ck_message_request_ids_v114 CHECK (
+            NOT ('00000000-0000-0000-0000-000000000000'::uuid =
+                 ANY(ARRAY[id,organization_id,owner_id,chat_id,message_id,submit_key,coalesce(withdraw_key,submit_key)]))),
+        CONSTRAINT ck_message_request_withdrawal_v114 CHECK (num_nonnulls(withdraw_key,withdraw_revision,withdrawn_at) IN (0,3)),
+        CONSTRAINT uq_message_request_submit_v114 UNIQUE (organization_id,owner_id,submit_key),
+        CONSTRAINT uq_message_request_withdraw_v114 UNIQUE (organization_id,owner_id,withdraw_key)
+    ) ON COMMIT DROP;
+    CREATE UNIQUE INDEX uq_message_request_active_v114 ON pg_temp.message_erasure_requests_v114
+        (organization_id,owner_id,chat_id,message_id) WHERE withdrawn_at IS NULL;
+    CREATE INDEX ix_message_request_history_v114 ON pg_temp.message_erasure_requests_v114
+        (organization_id,owner_id,chat_id,message_id,created_at DESC,id DESC);
+
+    WITH relations(side,rel) AS (
+        VALUES ('actual','public.message_erasure_requests_v114'::regclass),
+               ('expected','pg_temp.message_erasure_requests_v114'::regclass)
+    ), items AS (
+        SELECT r.side, jsonb_build_array('column',a.attnum,a.attname,a.atttypid,a.atttypmod,a.attnotnull,
+            a.attidentity,a.attgenerated,a.attisdropped,a.attcollation,pg_get_expr(d.adbin,d.adrelid)) AS item
+        FROM relations r JOIN pg_attribute a ON a.attrelid=r.rel AND a.attnum>0
+        LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+        UNION ALL
+        SELECT r.side, jsonb_build_array('constraint',c.conname,c.contype,c.convalidated,c.condeferrable,
+            c.condeferred,c.conkey,pg_get_expr(c.conbin,c.conrelid))
+        FROM relations r JOIN pg_constraint c ON c.conrelid=r.rel
+        UNION ALL
+        SELECT r.side, jsonb_build_array('index',c.relname,c.relam,i.indisunique,i.indisprimary,
+            i.indisvalid,i.indisready,i.indislive,i.indimmediate,i.indnullsnotdistinct,
+            i.indkey::text,i.indoption::text,i.indclass::text,i.indcollation::text,i.indnkeyatts,i.indnatts,
+            pg_get_expr(i.indpred,i.indrelid),pg_get_expr(i.indexprs,i.indrelid))
+        FROM relations r JOIN pg_index i ON i.indrelid=r.rel JOIN pg_class c ON c.oid=i.indexrelid
+    )
+    SELECT EXISTS (
+        (SELECT item FROM items WHERE side='actual' EXCEPT ALL SELECT item FROM items WHERE side='expected')
+        UNION ALL
+        (SELECT item FROM items WHERE side='expected' EXCEPT ALL SELECT item FROM items WHERE side='actual')
+    ) INTO drift;
+    IF drift THEN RAISE EXCEPTION 'V114 request catalog mismatch'; END IF;
+END
+$shape114$;
 
 -- V113. The issuer and executor remain offline. No runtime privileges.
 DO $v113_acl$

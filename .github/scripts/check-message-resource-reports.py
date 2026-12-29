@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Require real V113 message source acceptance; no skipped or duplicate cases."""
+"""Require real V114 message source acceptance with no skipped or duplicate cases."""
 from pathlib import Path
 import sys
 from xml.etree import ElementTree
 
 CLASS = 'ru.safeai.gateway.erasure.MessageIndependentResourceIT'
 METHOD = 'independentMessageSourceRejectsScopeDriftAclAndCommittedHolds'
-MARKER = ('MESSAGE RESOURCE JDBC LIVE PASS: actual V113; tenant and scope; dependency drift; '
+MARKER = ('MESSAGE RESOURCE JDBC LIVE PASS: actual V114; tenant and scope; dependency drift; '
           'committed policy and hold; ACL; no PERMIT')
 
 
@@ -34,7 +34,7 @@ if __name__ == '__main__':
         if len(sys.argv) != 2:
             raise ValueError('Expected Surefire report directory')
         verify_reports(Path(sys.argv[1]))
-        print('MESSAGE RESOURCE REPORT PASS: actual V113 JDBC test; no PERMIT')
+        print('MESSAGE RESOURCE REPORT PASS: actual V114 JDBC test; no PERMIT')
     except (OSError, ValueError, ElementTree.ParseError):
         print('MESSAGE RESOURCE REPORT BLOCKED: missing, malformed or failed acceptance', file=sys.stderr)
         sys.exit(1)

@@ -26,7 +26,7 @@ class MessageResourceReportTests(unittest.TestCase):
                 with self.subTest(tag=tag), self.assertRaises(ValueError):
                     GATE['verify_reports'](path)
                 case.remove(item)
-            for content in ('', MARKER+'\n'+MARKER):
+            for content in ('', MARKER+'\n'+MARKER, MARKER.replace('actual V114', 'actual V113')):
                 out.text = content
                 ElementTree.ElementTree(suite).write(file)
                 with self.subTest(content=content), self.assertRaises(ValueError):

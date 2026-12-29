@@ -1,0 +1,42 @@
+/* frontend/src/features/chat/controller/MessageErasure.css */
+.message .message-request-link {
+    display: block;
+    margin: 10px 0 -4px auto;
+    border: 0;
+    padding: 6px 0;
+    background: transparent;
+    color: #334d78;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    text-align: end;
+    white-space: normal;
+    box-shadow: none;
+}
+
+.message .message-request-link:hover { color: #1d4ed8; text-decoration: underline; }
+.message .message-request-link:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 3px; }
+
+.message-request {
+    display: grid;
+    gap: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.message-request p, .message-request blockquote { margin: 0; }
+.message-request blockquote {
+    padding: 12px;
+    max-height: 8em;
+    overflow: auto;
+    background: #f1f5f9;
+    color: #475569;
+    border-inline-start: 3px solid #9faef6;
+    border-radius: 6px;
+}
+.message-request [role="status"] { font-weight: 650; color: #273f70; }
+.message-request [role="alert"] { color: #991b1b; }
+.message-request small { color: #475569; }
+.message-request label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.message-request input[type="checkbox"] { width: 18px; height: 18px; margin: 3px 0 0; flex: none; }
+.message-request-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

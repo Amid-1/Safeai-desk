@@ -107,6 +107,14 @@ REVIEWED_MANIFEST_PATHS = frozenset({
     'backend/src/main/resources/db/migration/V12__enforce_tenant_and_refresh_token_integrity.sql',
     'backend/src/main/resources/db/migration/V25__organization_auth_version.sql',
 })
+# These two source digests were independently verified against the accepted V114 tree.
+# Even a consistent edit to both source and manifest needs a new review.
+REVIEWED_MESSAGE_DIGESTS = frozenset({
+    ('913fe185c313607a4f8f31d06c91f0c3fcee1909e8813b62d9e119d212eca5a5',
+     '.github/scripts/run-message-api-acceptance.sh'),
+    ('3c14b8b6be5f16eebf5d9c075284da6fefae4b4389e9aae2082aea4571687276',
+     'backend/src/test/java/ru/safeai/gateway/chat/service/MessageErasureAccessTest.java'),
+})
 GITLEAKS_FINDINGS_EXIT = 42
 TRIVY_FINDINGS_EXIT = 42
 
@@ -159,13 +167,16 @@ def proven_manifest_digest(root: Path, finding: tuple[str, str, int]) -> bool:
     try:
         manifest = checked_file(root, path)
         lines = manifest.read_text(encoding='utf-8').splitlines()
-        if number > len(lines):
+        if not 1 <= number <= len(lines):
             return False
         match = re.fullmatch(r'\s*"([A-Za-z0-9._/-]+)":\s*"([0-9a-f]{64})",?\s*', lines[number - 1])
-        if match is None or match[1] not in REVIEWED_MANIFEST_PATHS:
+        if match is None:
+            return False
+        if match[1] not in REVIEWED_MANIFEST_PATHS and (match[2], match[1]) not in REVIEWED_MESSAGE_DIGESTS:
             return False
         raw = json_object(load_json(manifest), 'Invalid trusted source manifest')
-        if set(raw) != {'schema', 'scope', 'files'} or raw['schema'] != 1 or raw['scope'] != 'LAB_ONLY_NO_PERMIT':
+        if (set(raw) != {'schema', 'scope', 'files'} or type(raw['schema']) is not int
+                or raw['schema'] != 1 or raw['scope'] != 'LAB_ONLY_NO_PERMIT'):
             return False
         files = json_object(raw['files'], 'Invalid trusted source hashes')
         return (files.get(match[1]) == match[2]

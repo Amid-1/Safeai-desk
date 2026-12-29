@@ -2665,12 +2665,15 @@ class TrustedSourceFinalTests(unittest.TestCase):
         attestation = final.commands('attestation', *logs)
         self.assertIn('--full', backend[0])
         self.assertEqual(final.commands('full', *logs), backend + attestation)
-        self.assertEqual(len(backend), 8)
+        self.assertEqual(len(backend), 9)
         self.assertIn([".github/scripts/check-message-unified-reports.py", "backend/target/surefire-reports",
                        "--authority"], backend)
         self.assertIn([".github/scripts/check-message-unified-reports.py", "backend/target/surefire-reports",
                        "--worker"], backend)
         self.assertIn('.github/scripts/run-message-worker-acceptance.sh', final.FILES)
+        self.assertIn([".github/scripts/check-message-unified-reports.py", "backend/target/surefire-reports",
+                       "--api"], backend)
+        self.assertIn('.github/scripts/run-message-api-acceptance.sh', final.FILES)
         self.assertIn([".github/scripts/check-message-resource-reports.py", "backend/target/surefire-reports"], backend)
         self.assertIn([".github/scripts/check-message-unified-reports.py", "backend/target/surefire-reports"], backend)
         self.assertEqual(len(attestation), 2)

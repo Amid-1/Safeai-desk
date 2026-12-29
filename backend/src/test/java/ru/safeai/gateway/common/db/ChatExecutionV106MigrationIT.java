@@ -98,7 +98,7 @@ class ChatExecutionV106MigrationIT {
             }
             migrate(url);
             try (var c = connect(url, MIGRATOR)) {
-                assertEquals(113L, number(c, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(114L, number(c, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals("SEALED", text(c, "SELECT mode FROM public.chat_execution_cutover_v106"));
                 assertEquals("REVOKED", text(c, "SELECT state FROM public.erasure_execution_permits_v106 WHERE permit_id=" + lit(permit)));
                 assertEquals(8L, number(c, "SELECT count(*) FROM public.erasure_execution_identifiers_v106 WHERE permit_id=" + lit(permit)));
@@ -202,7 +202,7 @@ class ChatExecutionV106MigrationIT {
                  var worker = connect(url, WORKER); var knowledge = connect(url, KNOWLEDGE_WORKER);
                  var opA = connect(url, OPERATOR_A); var opB = connect(url, OPERATOR_B)) {
                 verifyV108Private(owner, app, worker, knowledge, opA, opB);
-                assertEquals(113L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(114L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals(authority, epoch(owner, "authority_epoch"));
                 assertEquals(holds, epoch(owner, "all_holds_epoch"));
                 assertEquals(438264452L, number(owner, "SELECT checksum FROM public.flyway_schema_history WHERE version='107' AND success"));
@@ -374,11 +374,22 @@ class ChatExecutionV106MigrationIT {
                 for (String action : List.of("APPROVED_REVIEW_ONLY", "REJECTED", "NEEDS_INFORMATION")) {
                     app.setAutoCommit(false);
                     try {
-                        actorProof(app, LEGAL_A, action, 1, "v108-null-reason-test");
-                        String sql = "UPDATE public.erasure_reviews_v105 SET review_state='" + action
-                            + "',review_version=review_version+1,updated_by_user_id=" + lit(LEGAL_A)
-                            + ",last_event_code='" + action + "',last_key='v108-null-reason-test',reason_code=NULL,updated_at=transaction_timestamp() WHERE request_id=" + lit(REQUEST);
-                        var failure = expectSqlFailure(app, sql);
+                        String operationKey = UUID.randomUUID().toString();
+                        actorProof(app, LEGAL_A, action, 1, operationKey);
+                        SQLException failure;
+                        try (var stmt = app.prepareStatement("""
+                                UPDATE public.erasure_reviews_v105
+                                   SET review_state=?, review_version=review_version+1, updated_by_user_id=?,
+                                       last_event_code=?, last_key=?, reason_code=NULL, updated_at=transaction_timestamp()
+                                 WHERE request_id=?
+                                """)) {
+                            stmt.setString(1, action);
+                            stmt.setObject(2, LEGAL_A);
+                            stmt.setString(3, action);
+                            stmt.setString(4, operationKey);
+                            stmt.setObject(5, REQUEST);
+                            failure = assertThrows(SQLException.class, stmt::executeUpdate);
+                        }
                         assertEquals("23514", failure.getSQLState(), failure.getMessage());
                         assertTrue(failure.getMessage().contains("V108_REVIEW_REASON_REQUIRED"), failure.getMessage());
                     } finally {
@@ -534,7 +545,7 @@ class ChatExecutionV106MigrationIT {
             try (var owner = connect(url, MIGRATOR); var app = connect(url, APP);
                  var worker = connect(url, WORKER); var knowledge = connect(url, KNOWLEDGE_WORKER);
                  var operatorA = connect(url, OPERATOR_A); var operatorB = connect(url, OPERATOR_B)) {
-                assertEquals(113L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(114L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals("LEGACY_COMPATIBILITY", text(owner, "SELECT mode FROM public.chat_execution_cutover_v106"));
                 assertEquals(initialAuthority, epoch(owner, "authority_epoch"));
                 assertEquals(initialHolds, epoch(owner, "all_holds_epoch"));
@@ -605,7 +616,7 @@ class ChatExecutionV106MigrationIT {
             try (var owner = connect(url, MIGRATOR); var app = connect(url, APP);
                  var source = connect(url, sourceLogin); var worker = connect(url, WORKER);
                  var knowledge = connect(url, KNOWLEDGE_WORKER); var opA = connect(url, OPERATOR_A)) {
-                assertEquals(113L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(114L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals(before, epoch(owner, "authority_epoch"));
                 assertEquals(sourceLogin, text(source, "SELECT session_user"));
                 assertEquals("LEGACY_COMPATIBILITY", text(owner, "SELECT mode FROM public.chat_execution_cutover_v106"));
@@ -908,7 +919,7 @@ class ChatExecutionV106MigrationIT {
             try (var root = connect(url, pg.getUsername()); var owner = connect(url, MIGRATOR);
                     var app = connect(url, APP); var authority = connect(url, "safeai_erasure_authority_source");
                     var worker = connect(url, WORKER)) {
-                assertEquals(history, text(owner, "SELECT string_agg(version||':'||checksum,',' ORDER BY installed_rank) FROM public.flyway_schema_history WHERE version IS NOT NULL AND version NOT IN ('111','112','113')"));
+                assertEquals(history, text(owner, "SELECT string_agg(version||':'||checksum,',' ORDER BY installed_rank) FROM public.flyway_schema_history WHERE version IS NOT NULL AND version NOT IN ('111','112','113','114')"));
                 assertEquals(1L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='111' AND success"));
                 assertFalse(flag(root, "SELECT rolcanlogin FROM pg_roles WHERE rolname='" + login + "'"));
                 for (var deniedRole : List.of(app, authority, worker, owner)) {
@@ -2207,7 +2218,7 @@ class ChatExecutionV106MigrationIT {
             execute(root, "GRANT CONNECT ON DATABASE " + target + " TO safeai_app,safeai_erasure_authority_source,safeai_erasure_inventory_source");
             try (var restored = connect(url, MIGRATOR)) {
                 assertEquals(target, text(restored, "SELECT current_database()"));
-                assertEquals(113L, number(restored, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
+                assertEquals(114L, number(restored, "SELECT count(*) FROM public.flyway_schema_history WHERE version IS NOT NULL AND success"));
                 assertEquals(24237440L, number(restored, "SELECT checksum FROM public.flyway_schema_history WHERE version='111'"));
                 assertEquals(expected, backendRestoreCheckpoint(restored));
                 assertEquals(stale ? "GRANTED" : "REVOKED", text(restored,
@@ -2376,6 +2387,7 @@ class ChatExecutionV106MigrationIT {
             assertNotNull(getResource("db/migration/V111__execution_inventory_source.sql"));
             assertNotNull(getResource("db/migration/V112__message_erasure_journal.sql"));
             assertNotNull(getResource("db/migration/V113__message_erasure_signed_admission.sql"));
+            assertNotNull(getResource("db/migration/V114__message_erasure_requests.sql"));
             assertNotNull(getResource("db/acl/reviewed-migrations.sha256"));
             assertNull(getResource(TEST_V0), "Production migration path must never contain test V0");
             assertFalse(getResources(TEST_V0).hasMoreElements());
@@ -3144,6 +3156,8 @@ class ChatExecutionV106MigrationIT {
             try (var owner = connect(url, MIGRATOR); var worker = connect(url, WORKER); var app = connect(url, APP)) {
                 assertEquals(1L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='112' AND success"));
                 assertEquals(1L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='113' AND success"));
+                assertEquals(1L, number(owner, "SELECT count(*) FROM public.flyway_schema_history WHERE version='114' AND success"));
+                verifyMessageRequestIsolation(owner, app, worker);
                 assertTrue(flag(owner, "SELECT to_regprocedure('public.apply_message_r3b(uuid)') IS NULL"));
                 denied(owner, "23514", "INSERT INTO public.message_admission_r3b DEFAULT VALUES");
                 denied(owner, "23514", "INSERT INTO public.message_journal_r3b DEFAULT VALUES");
@@ -3260,7 +3274,7 @@ class ChatExecutionV106MigrationIT {
                     byte[] bytes = input.readAllBytes();
                     assertEquals("4cb71a73e1bb60462164e1294a7fa762c1c2a3ed0ffae1594f8966b082d6886b",
                         HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
-                    var script = lab.resolve("V113_1__lab_message_worker.sql");
+                    var script = lab.resolve("V114_1__lab_message_worker.sql");
                     Files.write(script, bytes);
                     try (var resources = new ProductionResources()) {
                         resources.assertIsolated();
@@ -3268,7 +3282,7 @@ class ChatExecutionV106MigrationIT {
                             .locations("classpath:db/migration", "filesystem:" + lab.toAbsolutePath())
                             .schemas("public").defaultSchema("public").createSchemas(false)
                             .baselineOnMigrate(false).cleanDisabled(true).outOfOrder(false)
-                            .validateMigrationNaming(true).target("113.1").load();
+                            .validateMigrationNaming(true).target("114.1").load();
                         flyway.getConfigurationExtension(PostgreSQLConfigurationExtension.class)
                             .setTransactionalLock(false);
                         assertEquals(1, flyway.migrate().migrationsExecuted);
@@ -3276,7 +3290,7 @@ class ChatExecutionV106MigrationIT {
                         assertEquals(0, flyway.migrate().migrationsExecuted);
                         assertEquals(1L, number(owner, """
                             SELECT count(*) FROM public.flyway_schema_history
-                            WHERE version='113.1' AND script='V113_1__lab_message_worker.sql' AND success
+                            WHERE version='114.1' AND script='V114_1__lab_message_worker.sql' AND success
                             """));
                         Files.writeString(script, "\n-- checksum drift\n", java.nio.file.StandardOpenOption.APPEND);
                         assertFalse(flyway.validateWithResult().validationSuccessful);
@@ -3289,6 +3303,42 @@ class ChatExecutionV106MigrationIT {
                 verifyMessageRestore(pg, owner);
             }
         }
+    }
+
+    private static void verifyMessageRequestIsolation(Connection owner, Connection app, Connection worker)
+            throws Exception {
+        denied(worker, "42501", "SELECT id FROM public.message_erasure_requests_v114");
+        denied(app, "42501", "DELETE FROM public.message_erasure_requests_v114");
+        denied(app, "42501", "UPDATE public.message_erasure_requests_v114 SET submit_key=gen_random_uuid()");
+        denied(app, "42501", "TRUNCATE public.message_erasure_requests_v114");
+        String guard;
+        try (var input = ChatExecutionV106MigrationIT.class.getResourceAsStream("/db/acl/runtime-v90.sql")) {
+            assertNotNull(input);
+            String acl = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+            int start = acl.indexOf("DO $v114_acl$");
+            int end = acl.indexOf("$shape114$;", start);
+            assertTrue(start > 0 && end > start);
+            guard = acl.substring(start, end + "$shape114$;".length());
+        }
+        execute(owner, guard);
+        for (String drift : List.of(
+                "DROP INDEX public.uq_message_request_active_v114",
+                "ALTER TABLE public.message_erasure_requests_v114 DROP CONSTRAINT ck_message_request_withdrawal_v114",
+                "ALTER TABLE public.message_erasure_requests_v114 DISABLE TRIGGER guard_message_request_v114",
+                "GRANT SELECT(id) ON public.message_erasure_requests_v114 TO safeai_chat_erasure_worker",
+                "GRANT EXECUTE ON FUNCTION public.guard_message_request_v114() TO safeai_app")) {
+            owner.setAutoCommit(false);
+            try {
+                execute(owner, drift);
+                var error = assertThrows(SQLException.class, () -> execute(owner, guard), drift);
+                assertEquals("P0001", error.getSQLState());
+                assertTrue(error.getMessage().contains("V114"), error.getMessage());
+            } finally {
+                owner.rollback();
+                owner.setAutoCommit(true);
+            }
+        }
+        execute(owner, guard);
     }
 
     private static void assertV113RequiresReadCommitted(Connection owner, String sql, String message) throws SQLException {
@@ -3506,11 +3556,11 @@ class ChatExecutionV106MigrationIT {
                 assertEquals("false", text(worker, call));
                 execute(owner, """
                     INSERT INTO public.message_admission_r3b(operation_id,permit_id,tenant_id,owner_id,chat_id,message_id,scope,chat_version,token_version,
-                  auth_version,policy_version,authority_epoch,holds_epoch,issued_at,expires_at,revoked,
-                  deployment_id,request_id,case_id,reviewer_id,approver_id,case_version,review_version,
-                  reviewer_token_version,approver_token_version,intake_digest,manifest_digest,evidence_digest,
-                  trust_revision,trust_digest,signing_key_id,identity_nonce,manifest_nonce,decision_nonce,
-                  permit_nonce,permit_signature,permit_digest)
+                        auth_version,policy_version,authority_epoch,holds_epoch,issued_at,expires_at,revoked,
+                        deployment_id,request_id,case_id,reviewer_id,approver_id,case_version,review_version,
+                        reviewer_token_version,approver_token_version,intake_digest,manifest_digest,evidence_digest,
+                        trust_revision,trust_digest,signing_key_id,identity_nonce,manifest_nonce,decision_nonce,
+                        permit_nonce,permit_signature,permit_digest)
                     SELECT %s,gen_random_uuid(),s.organization_id,s.user_id,s.id,%s,'%s',s.version,
                       u.token_version,o.auth_version,p.version,e.authority_epoch,e.all_holds_epoch,
                       now(),now()+interval '2 minutes',false,

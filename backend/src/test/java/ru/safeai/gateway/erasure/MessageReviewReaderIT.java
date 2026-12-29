@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static ru.safeai.gateway.erasure.MessageExecutionPermitVerifier.Scope.*;
 import static ru.safeai.gateway.erasure.MessageExecutionResourceReader.Selector;
 
-/** Actual PostgreSQL 16, V1-V113, committed live fixture rows; never a production DB. */
+/** Actual PostgreSQL 16, V1-V114, committed live fixture rows; never a production DB. */
 @Tag("integration")
 class MessageReviewReaderIT {
     private static final String IMAGE = "pgvector/pgvector:0.8.7-pg16-trixie@sha256:"
@@ -62,7 +62,7 @@ class MessageReviewReaderIT {
                     .cleanDisabled(true).baselineOnMigrate(false).validateOnMigrate(true);
             cfg.getConfigurationExtension(PostgreSQLConfigurationExtension.class).setTransactionalLock(false);
             var flyway = cfg.load();
-            assertEquals(113, flyway.migrate().migrationsExecuted);
+            assertEquals(114, flyway.migrate().migrationsExecuted);
             flyway.validate();
             PostgresTestMigrationBootstrap.verifyMigratedSchema(new JdbcTemplate(ds), false);
             var rootSource = new DriverManagerDataSource(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword());

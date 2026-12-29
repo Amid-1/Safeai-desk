@@ -297,6 +297,35 @@ class ReviewedFindingTests(unittest.TestCase):
         self.assertEqual('FAIL', security.secrets_report([finding], 42, self.root)['status'])
 
 
+    def test_message_manifest_requires_reviewed_pair_and_source_bytes(self) -> None:
+        location = '.github/trusted-source-v3-lab.sha256.json'
+        manifest = self.root / location
+        self.assertEqual(2, len(security.REVIEWED_MESSAGE_DIGESTS))
+        for digest, relative in security.REVIEWED_MESSAGE_DIGESTS:
+            with self.subTest(source=relative):
+                source = self.root / relative
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes((SCRIPTS.parents[1] / relative).read_bytes())
+                self.assertEqual(digest, hashlib.sha256(source.read_bytes()).hexdigest())
+                data = {'schema': 1, 'scope': 'LAB_ONLY_NO_PERMIT', 'files': {relative: digest}}
+                manifest.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+                line = next(i for i, row in enumerate(manifest.read_text().splitlines(), 1) if digest in row)
+                finding = {'RuleID': 'generic-api-key', 'File': location, 'StartLine': line}
+                report = security.secrets_report([finding], 42, self.root)
+                self.assertEqual('PASS', report['status'])
+                self.assertEqual('verified_trusted_source_digest', report['reviewed_findings'][0]['reason'])
+                self.assertEqual(1, len(report['findings']))
+                for findings in ([finding, finding], [{**finding, 'RuleID': 'private-key'}],
+                                 [{**finding, 'StartLine': line + 1}], [{**finding, 'File': relative}]):
+                    self.assertEqual('FAIL', security.secrets_report(findings, 42, self.root)['status'])
+                source.write_bytes(b'changed source\n')
+                self.assertEqual('FAIL', security.secrets_report([finding], 42, self.root)['status'])
+                changed = hashlib.sha256(source.read_bytes()).hexdigest()
+                manifest.write_text(json.dumps({**data, 'files': {relative: changed}}, indent=2) + '\n',
+                                    encoding='utf-8')
+                self.assertEqual('FAIL', security.secrets_report([finding], 42, self.root)['status'])
+
+
 class SnapshotTests(unittest.TestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()

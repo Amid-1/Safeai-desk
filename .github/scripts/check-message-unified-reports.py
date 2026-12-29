@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Require the complete R3b independent source and worker test matrix."""
+"""Require complete R3b source, authority, worker and request API test reports."""
 from pathlib import Path
 import sys
 from xml.etree import ElementTree
@@ -46,13 +46,30 @@ WORKER = {
     },
     ISOLATED: {'rejectsDriftAndRollsBackIncompleteSteps', CRASH_RECOVERY},
 }
+CHAT = 'ru.safeai.gateway.chat.service.'
+HTTP = CHAT + 'MessageErasureHttpIT'
+SUBMISSION = 'submitsAndWithdrawsWithoutChangingContent'
+API_MARKER = 'MESSAGE API JDBC JWT V114 REQUESTS PASS'
+API = {
+    HTTP: {
+        SUBMISSION, 'protectsOtherChatsAndTenants', 'rejectsStaleInputAndConflictingRetries',
+        'refusesSubmissionUnderHoldButAllowsWithdrawal', 'serializesConcurrentSubmissions',
+        'rejectsInvalidCommandsAndInactiveTurns', 'enforcesAppPrivileges',
+    },
+    CHAT + 'MessageErasureAccessTest': {
+        'disabledByDefault', 'rejectsElevatedOrDisabledActors', 'productionCannotEnableRequests',
+    },
+}
 BAD = frozenset({'failure', 'error', 'skipped', 'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'})
 
 
-def verify_reports(directory: Path, *, authority: bool = False, worker: bool = False) -> int:
-    if authority and worker:
-        raise ValueError('Check authority and worker reports separately')
-    if worker:
+def verify_reports(directory: Path, *, authority: bool = False, worker: bool = False, api: bool = False) -> int:
+    if sum((authority, worker, api)) > 1:
+        raise ValueError('Check authority, worker and API reports separately')
+    if api:
+        expected, suite, method = API, HTTP, SUBMISSION
+        marker, prefix = API_MARKER, 'MESSAGE API JDBC'
+    elif worker:
         expected, suite, method = WORKER, ISOLATED, CRASH_RECOVERY
         marker, prefix = WORKER_MARKER, 'MESSAGE WORKER JDBC'
     elif authority:
@@ -101,16 +118,19 @@ if __name__ == '__main__':
     try:
         authority_mode = sys.argv[2:] == ['--authority']
         worker_mode = sys.argv[2:] == ['--worker']
-        if len(sys.argv) != 2 and not (authority_mode or worker_mode):
-            raise ValueError('Expected one Surefire report directory and optional --authority or --worker')
-        count = verify_reports(Path(sys.argv[1]), authority=authority_mode, worker=worker_mode)
+        api_mode = sys.argv[2:] == ['--api']
+        if len(sys.argv) != 2 and not (authority_mode or worker_mode or api_mode):
+            raise ValueError('Expected one Surefire report directory and optional --authority, --worker or --api')
+        count = verify_reports(Path(sys.argv[1]), authority=authority_mode, worker=worker_mode, api=api_mode)
     except ValueError as failure:
         print(f'MESSAGE UNIFIED REPORTS BLOCKED: {failure}', file=sys.stderr)
         sys.exit(1)
     except (OSError, ElementTree.ParseError):
         print('MESSAGE UNIFIED REPORTS BLOCKED: unreadable or malformed XML', file=sys.stderr)
         sys.exit(1)
-    if worker_mode:
+    if api_mode:
+        print(f'MESSAGE API REPORTS PASS: {len(API)} suites, {count} cases, JWT and V114 requests')
+    elif worker_mode:
         print(f'MESSAGE WORKER REPORTS PASS: {len(WORKER)} suites, {count} cases, five databases and JVM recovery')
     elif authority_mode:
         print(f'MESSAGE AUTHORITY REPORTS PASS: {len(AUTHORITY)} suites, {count} cases, JDBC and mutual TLS')

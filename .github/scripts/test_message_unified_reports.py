@@ -118,20 +118,20 @@ class UnifiedMessageReportsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             VERIFY(self.directory, authority=True)
 
-    def worker_matrix(self) -> None:
-        for cls, methods in GATE['WORKER'].items():
+    def write_matrix(self, matrix: dict[str, set[str]], owner: str, marker: str) -> None:
+        for cls, methods in matrix.items():
             suite = ElementTree.Element('testsuite', name=cls, tests=str(len(methods)),
                                         failures='0', errors='0', skipped='0')
             for method in sorted(methods):
                 case = ElementTree.SubElement(suite, 'testcase', classname=cls, name=method)
-                if method == GATE['CRASH_RECOVERY']:
-                    ElementTree.SubElement(case, 'system-out').text = GATE['WORKER_MARKER'] + '\n'
+                if method == owner:
+                    ElementTree.SubElement(case, 'system-out').text = marker + '\n'
             ElementTree.ElementTree(suite).write(self.directory / f'TEST-{cls}.xml')
 
     def test_worker_requires_both_suites_and_all_seven_cases(self):
         with self.assertRaises(ValueError):
             VERIFY(self.directory, worker=True)
-        self.worker_matrix()
+        self.write_matrix(GATE['WORKER'], GATE['CRASH_RECOVERY'], GATE['WORKER_MARKER'])
         self.assertEqual(2, len(GATE['WORKER']))
         self.assertEqual(7, VERIFY(self.directory, worker=True))
         with self.assertRaises(ValueError):
@@ -157,7 +157,7 @@ class UnifiedMessageReportsTests(unittest.TestCase):
             path.write_bytes(content)
 
     def test_worker_requires_only_the_crash_case_to_report_recovery(self):
-        self.worker_matrix()
+        self.write_matrix(GATE['WORKER'], GATE['CRASH_RECOVERY'], GATE['WORKER_MARKER'])
         path = self.directory / ('TEST-' + GATE['ISOLATED'] + '.xml')
         xml = ElementTree.parse(path)
         cases = xml.findall('testcase')
@@ -184,6 +184,57 @@ class UnifiedMessageReportsTests(unittest.TestCase):
         xml.write(path)
         with self.assertRaises(ValueError):
             VERIFY(self.directory, worker=True)
+
+    def test_api_requires_http_and_access_control_suites(self):
+        self.write_matrix(GATE['WORKER'], GATE['CRASH_RECOVERY'], GATE['WORKER_MARKER'])
+        with self.assertRaises(ValueError):
+            VERIFY(self.directory, api=True)
+        self.write_matrix(GATE['API'], GATE['SUBMISSION'], GATE['API_MARKER'])
+        self.assertEqual(2, len(GATE['API']))
+        self.assertEqual(10, VERIFY(self.directory, api=True))
+        with self.assertRaises(ValueError):
+            VERIFY(self.directory, api=True, worker=True)
+        for cls in GATE['API']:
+            path = self.directory / f'TEST-{cls}.xml'
+            content = path.read_bytes()
+            path.unlink()
+            with self.subTest(cls=cls), self.assertRaises(ValueError):
+                VERIFY(self.directory, api=True)
+            for change in ('missing', 'duplicate', 'skipped', 'error', 'flakyFailure', 'rerunError'):
+                suite = ElementTree.fromstring(content)
+                cases = suite.findall('testcase')
+                if change == 'missing':
+                    suite.remove(cases[0])
+                elif change == 'duplicate':
+                    cases[0].set('name', cases[1].attrib['name'])
+                else:
+                    ElementTree.SubElement(cases[0], change)
+                ElementTree.ElementTree(suite).write(path)
+                with self.subTest(cls=cls, change=change), self.assertRaises(ValueError):
+                    VERIFY(self.directory, api=True)
+            path.write_bytes(content)
+
+    def test_api_requires_v114_jdbc_jwt_marker_only_on_submission(self):
+        marker = 'MESSAGE API JDBC JWT V114 REQUESTS PASS'
+        self.write_matrix(GATE['API'], 'submitsAndWithdrawsWithoutChangingContent', marker)
+        self.assertEqual(10, VERIFY(self.directory, api=True))
+        path = self.directory / 'TEST-ru.safeai.gateway.chat.service.MessageErasureHttpIT.xml'
+        xml = ElementTree.parse(path)
+        output, = xml.findall('.//system-out')
+        for invalid in ('', GATE['WORKER_MARKER'], marker.replace('V114', 'V113'),
+                        marker + ' extra', (marker + '\n') * 2):
+            output.text = invalid
+            xml.write(path)
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                VERIFY(self.directory, api=True)
+        output.text = marker
+        other = next(case for case in xml.findall('testcase') if case.get('name') != GATE['SUBMISSION'])
+        ElementTree.SubElement(other, 'system-out').text = marker
+        for original in (marker, ''):
+            output.text = original
+            xml.write(path)
+            with self.subTest(original=original), self.assertRaises(ValueError):
+                VERIFY(self.directory, api=True)
 
     def test_symlink_and_doctype_rejected(self):
         copy = self.path.rename(self.directory / 'copy.xml')

@@ -2,8 +2,8 @@
 # One local acceptance run. No deployment, permit release, staging, commit or push.
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--authority" && "$1" != "--worker" ) ]]; then
-    echo "Expected no arguments, --authority or --worker" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--authority" && "$1" != "--worker" && "$1" != "--api" ) ]]; then
+    echo "Expected no arguments, --authority, --worker or --api" >&2
     exit 2
 fi
 cd "$(git rev-parse --show-toplevel)"
@@ -34,11 +34,15 @@ python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
     suites=MessageExecutionPermitVerifierTest,MessageExecutionResourceReaderTest,MessageIndependentResourceIT
     suites+=,MessageIdentityAuthorityTest,MessageIdentitySourceIT,MessageReviewReaderTest,MessageReviewReaderIT
     suites+=,MessageTrustGuardTest,MessageExecutionWorkerTest
-    if [[ "${1-}" == "--authority" || "${1-}" == "--worker" ]]; then
+    if [[ $# -eq 1 ]]; then
         suites+=,MessageAuthorityPolicyTest,MessageAuthorityLedgerIT,MessageWitnessRecoveryIT
     fi
-    if [[ "${1-}" == "--worker" ]]; then
+    if [[ "${1-}" == "--worker" || "${1-}" == "--api" ]]; then
         suites+=,MessageWorkerDispatchTest,MessageWorkerIsolatedIT
+    fi
+    if [[ "${1-}" == "--api" ]]; then
+        suites+=,MessageErasureHttpIT,MessageErasureInventoryIT,MessageErasureAccessTest
+        suites+=,DatabaseMigrationMainTest,RuntimeAclPolicyTest
     fi
     ./mvnw --batch-mode --no-transfer-progress "-Dtest=$suites" clean test
 )

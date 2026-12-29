@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static ru.safeai.gateway.erasure.MessageExecutionPermitVerifier.Scope.*;
 import static ru.safeai.gateway.erasure.MessageExecutionResourceReader.Selector;
 
-/** Actual PostgreSQL 16, V1-V113, committed live fixture rows; never a production DB. */
+/** Actual PostgreSQL 16, V1-V114, committed live fixture rows; never a production DB. */
 @Tag("integration")
 class MessageIndependentResourceIT {
     private static final String IMAGE = "pgvector/pgvector:0.8.7-pg16-trixie@sha256:"
@@ -41,7 +41,7 @@ class MessageIndependentResourceIT {
                     .cleanDisabled(true).baselineOnMigrate(false).validateOnMigrate(true);
             cfg.getConfigurationExtension(PostgreSQLConfigurationExtension.class).setTransactionalLock(false);
             var flyway = cfg.load();
-            assertEquals(113, flyway.migrate().migrationsExecuted);
+            assertEquals(114, flyway.migrate().migrationsExecuted);
             flyway.validate();
             PostgresTestMigrationBootstrap.verifyMigratedSchema(new JdbcTemplate(ds), false);
             var rootSource = new DriverManagerDataSource(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword());
@@ -167,7 +167,7 @@ class MessageIndependentResourceIT {
                 assertTrue(flag(migrator,"SELECT to_regprocedure('public.apply_message_r3b(uuid)') IS NULL"));
             }
         }
-        System.out.println("MESSAGE RESOURCE JDBC LIVE PASS: actual V113; tenant and scope; dependency drift; committed policy and hold; ACL; no PERMIT");
+        System.out.println("MESSAGE RESOURCE JDBC LIVE PASS: actual V114; tenant and scope; dependency drift; committed policy and hold; ACL; no PERMIT");
     }
 
     private static void seed(Connection c,UUID tenant,UUID user,UUID chat,UUID first,UUID neighbor) throws SQLException {
