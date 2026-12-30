@@ -177,6 +177,9 @@ SET LOCAL lock_timeout='3s';
 SELECT pg_advisory_xact_lock(114,729);
 DO $guard$
 BEGIN
+ IF EXISTS (SELECT FROM public.flyway_schema_history WHERE version='116')
+    OR to_regclass('knowledge_guard.signing_attempt') IS NOT NULL
+ THEN RAISE EXCEPTION 'V116 requires independent reconciliation'; END IF;
  IF ({LATCH}) IS DISTINCT FROM '{identifier(challenge)}'
     OR extract(epoch FROM clock_timestamp()) >= {int(plan['expires'])}
  THEN RAISE EXCEPTION 'restore generation changed'; END IF;

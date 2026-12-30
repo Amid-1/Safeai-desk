@@ -208,12 +208,12 @@ public final class PostgresTestMigrationBootstrap {
                         SELECT current_database()='safeai_test' AND current_user='safeai_migrator'
                             AND session_user=current_user
                             AND (SELECT nspowner=current_user::regrole FROM pg_namespace WHERE nspname='public')
-                            AND (SELECT count(*)=115 AND count(DISTINCT version)=115
+                            AND (SELECT count(*)=116 AND count(DISTINCT version)=116
                                 AND bool_and(success AND installed_by='safeai_migrator')
                                 FROM public.flyway_schema_history WHERE version IS NOT NULL)
                         """)) {
                     if (!rs.next() || !rs.getBoolean(1)) {
-                        throw new IllegalStateException("Invoker ACL requires complete disposable V115 history");
+                        throw new IllegalStateException("Invoker ACL requires complete disposable V116 history");
                     }
                 }
                 st.execute(acl.substring(start, finish + end.length()));
@@ -259,7 +259,7 @@ public final class PostgresTestMigrationBootstrap {
     public static void verifyMigratedSchema(JdbcTemplate jdbc, boolean recordedV0) {
         Boolean history = jdbc.queryForObject("""
                 SELECT count(*) FILTER (WHERE version='0' AND success)=?
-                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,115) v) AND success)=115
+                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,116) v) AND success)=116
                     AND bool_and(success AND (version='0' OR installed_by='safeai_migrator'))
                 FROM public.flyway_schema_history WHERE version IS NOT NULL
                 """, Boolean.class, recordedV0 ? 1 : 0);
@@ -292,6 +292,7 @@ public final class PostgresTestMigrationBootstrap {
                     || !Files.isRegularFile(migrations.resolve("V110__execution_authority_hardening.sql"))
                     || !Files.isRegularFile(migrations.resolve("V112__message_erasure_journal.sql"))
                     || !Files.isRegularFile(migrations.resolve("V113__message_erasure_signed_admission.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V116__knowledge_signing_journal.sql"))
                     || !Files.isRegularFile(migrations.resolve("V115__knowledge_permit.sql"))
                     || !Files.isRegularFile(migrations.resolve("V114__message_erasure_requests.sql"))
                     || !Files.isRegularFile(migrations.resolve("V111__execution_inventory_source.sql"))

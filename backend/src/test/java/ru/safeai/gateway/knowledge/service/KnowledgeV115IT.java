@@ -53,6 +53,18 @@ class KnowledgeV115IT {
         candidate.validate();
         assertEquals("115", candidate.info().current().getVersion().getVersion());
         assertEquals(0, candidate.migrate().migrationsExecuted);
+        var journal = config.target("116").load();
+        assertEquals(1, journal.migrate().migrationsExecuted);
+        journal.validate();
+        assertEquals(0, journal.migrate().migrationsExecuted);
+        assertEquals(Boolean.TRUE, root.queryForObject("""
+                SELECT NOT has_table_privilege('safeai_app','knowledge_guard.signing_attempt','SELECT')
+                  AND NOT has_table_privilege('safeai_knowledge_verifier','knowledge_guard.signing_result','INSERT')
+                  AND NOT has_function_privilege('safeai_knowledge_erasure_worker',
+                      'knowledge_guard.record_v116(uuid,uuid,uuid,bigint,bigint,text,bytea,bytea)','EXECUTE')
+                  AND has_function_privilege('safeai_knowledge_verifier',
+                      'knowledge_guard.record_v116(uuid,uuid,uuid,bigint,bigint,text,bytea,bytea)','EXECUTE')
+                """, Boolean.class));
         assertEquals(Boolean.TRUE, root.queryForObject("""
                 SELECT NOT has_schema_privilege('safeai_app','knowledge_guard','USAGE')
                    AND NOT has_function_privilege('safeai_knowledge_erasure_worker',
