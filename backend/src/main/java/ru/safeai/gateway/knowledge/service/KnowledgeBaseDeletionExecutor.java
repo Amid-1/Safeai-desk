@@ -170,10 +170,17 @@ public class KnowledgeBaseDeletionExecutor {
         }
     }
 
+    private String claimSql(String sql) {
+        if (!requiredGate().signedMode()) return sql;
+        return sql.replace("WHERE state", "WHERE knowledge_guard.ready_v117(id) AND state")
+                .replace("WHERE id=?", "WHERE knowledge_guard.ready_v117(id) AND id=?")
+                .replace("WHERE id = ?", "WHERE knowledge_guard.ready_v117(id) AND id = ?");
+    }
+
     private Claim claim() {
         if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
-        List<Claim> claimed = jdbc.query("""
+        List<Claim> claimed = jdbc.query(claimSql("""
                 WITH candidate AS (
                     SELECT id FROM public.knowledge_base_deletions_v82
                     WHERE state='DELETING' AND next_attempt_at<=clock_timestamp()
@@ -186,7 +193,7 @@ public class KnowledgeBaseDeletionExecutor {
                   FROM candidate WHERE op.id=candidate.id
                 RETURNING op.id,op.knowledge_base_id,op.organization_id,
                           op.requested_by_user_id,op.expected_version,op.lease_token,op.attempts
-                """, (rs, n) -> new Claim(
+                """), (rs, n) -> new Claim(
                 rs.getObject("id", UUID.class), rs.getObject("knowledge_base_id", UUID.class),
                 rs.getObject("organization_id", UUID.class),
                 rs.getObject("requested_by_user_id", UUID.class),
@@ -198,7 +205,7 @@ public class KnowledgeBaseDeletionExecutor {
     private Claim claim(UUID operationId) {
         if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
-        List<Claim> claimed = jdbc.query("""
+        List<Claim> claimed = jdbc.query(claimSql("""
                 WITH candidate AS (
                     SELECT id
                     FROM public.knowledge_base_deletions_v82
@@ -216,7 +223,7 @@ public class KnowledgeBaseDeletionExecutor {
                   FROM candidate WHERE op.id=candidate.id
                 RETURNING op.id,op.knowledge_base_id,op.organization_id,
                           op.requested_by_user_id,op.expected_version,op.lease_token,op.attempts
-                """, (rs, n) -> new Claim(
+                """), (rs, n) -> new Claim(
                 rs.getObject("id", UUID.class), rs.getObject("knowledge_base_id", UUID.class),
                 rs.getObject("organization_id", UUID.class),
                 rs.getObject("requested_by_user_id", UUID.class),
@@ -297,6 +304,7 @@ public class KnowledgeBaseDeletionExecutor {
             return;
         }
 
+        if (requiredGate().signedMode()) jdbc.execute("SET LOCAL synchronous_commit=on");
         permit(claim).reserve(jdbc, requiredGate(), true);
         // Transaction-local fencing: V82 trigger checks the same live DB lease.
         jdbc.queryForObject("SELECT set_config('safeai.knowledge.base_erasure_operation', ?, true)",
@@ -348,7 +356,7 @@ public class KnowledgeBaseDeletionExecutor {
     private void fail(Claim claim, Exception error) {
         String code = error.getClass().getSimpleName().toUpperCase(Locale.ROOT);
         int nextAttempt = claim.attempts() + 1;
-        String status = error instanceof ru.safeai.gateway.common.exception.ConflictException
+        String status = requiredGate().signedMode() || error instanceof ru.safeai.gateway.common.exception.ConflictException
                 || nextAttempt >= MAX_FAILURES ? "NEEDS_REVIEW" : "DELETING";
         int backoff = Math.min(900, 10 * (1 << Math.min(nextAttempt, 6)));
         int updated = jdbc.update("""

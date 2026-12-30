@@ -19,7 +19,9 @@ WORKER = "safeai_knowledge_erasure_worker"
 VERIFIER = "safeai_knowledge_verifier"
 
 
-def main(tmp: Path, ide_model_dir: Path | None = None) -> None:
+def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = False) -> None:
+    if signed_v117 and ide_model_dir is not None:
+        raise ValueError("V117 drill cannot export V116 IDE models")
     if ide_model_dir is not None:
         ide_model_dir = ide_model_dir.resolve()
         if ide_model_dir.is_relative_to(ROOT.parents[1]) or ide_model_dir.exists():
@@ -78,6 +80,10 @@ def main(tmp: Path, ide_model_dir: Path | None = None) -> None:
         sql("BEGIN;\n" + migration.read_text() + "\nCOMMIT;", "safeai_migrator")
         sql("INSERT INTO flyway_schema_history(version,success,installed_by,script) VALUES"
             "('116',true,'safeai_migrator','V116__knowledge_signing_journal.sql');")
+        if signed_v117:
+            from test_signed_cluster import exercise
+            exercise(tmp, env, run, sql)
+            return
         capture_ide_model("knowledge-v116-lab.sql")
         op, token, org, q = sql("SELECT d.id,d.lease_token,d.organization_id,x.id FROM "
                                  "knowledge_document_deletions_v78 d,erasure_requests_v103 x;").split('|')
@@ -348,7 +354,7 @@ def main(tmp: Path, ide_model_dir: Path | None = None) -> None:
         # Временный кластер слушает только loopback. Проверяем отказ без TLS,
         # затем изолированно проверяем остальные условия в тестовой копии SQL.
         status = json.loads(sql(replica_audit.STATUS))
-        plan.update(database=status[1], cluster=status[0], ledger_sha256=hashlib.sha256(b"").hexdigest())
+        plan.update(schema=116,database=status[1], cluster=status[0], ledger_sha256=hashlib.sha256(b"").hexdigest())
         state = ((status[2],status[3]), replica_audit.digest_lines(sql(recovery.CHECK).splitlines()),
                  replica_audit.digest_lines(sql(replica_audit.TRUST).splitlines()))
         release_statement, parameters = replica_audit.release_sql(plan, state)
@@ -393,8 +399,11 @@ def main(tmp: Path, ide_model_dir: Path | None = None) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ide-model-dir", type=Path,
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--signed-v117", action="store_true",
+                      help="Run the independent signed-execution V117 drill")
+    mode.add_argument("--ide-model-dir", type=Path,
                         help="After all tests pass, export schema-only models from the disposable cluster")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        main(Path(directory), options.ide_model_dir)
+        main(Path(directory), options.ide_model_dir, signed_v117=options.signed_v117)

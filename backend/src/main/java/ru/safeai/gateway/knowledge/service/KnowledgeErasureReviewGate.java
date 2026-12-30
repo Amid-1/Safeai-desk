@@ -20,25 +20,44 @@ final class KnowledgeErasureReviewGate {
     private final boolean production;
     private final boolean legacyTest;
     private final String pin;
+    private final KnowledgeSignedPermit.Trust signedTrust;
 
     KnowledgeErasureReviewGate(JdbcTemplate reader, Environment environment) {
         this.reader = reader;
         production = ProductionEnvironmentCondition.isProduction(environment);
         pin = environment.getProperty("safeai.knowledge.permit.spki", "");
-        legacyTest = !production && pin.isEmpty()
+        boolean signed = Boolean.TRUE.equals(environment.getProperty("safeai.knowledge.signed.enabled", Boolean.class, false));
+        if (signed && !pin.isBlank()) throw new IllegalStateException("LAB and signed Knowledge pins cannot coexist");
+        signedTrust = signed ? new KnowledgeSignedPermit.Trust(
+                environment.getProperty("safeai.knowledge.signed.deployment"),
+                environment.getProperty("safeai.knowledge.signed.key"),
+                environment.getProperty("safeai.knowledge.signed.version", Integer.class, 0),
+                environment.getProperty("safeai.knowledge.signed.revision", Long.class, 0L),
+                environment.getProperty("safeai.knowledge.signed.issuer-spki"),
+                environment.getProperty("safeai.knowledge.signed.approver-spki")) : null;
+        legacyTest = !signed && !production && pin.isEmpty()
                 && java.util.Arrays.equals(environment.getActiveProfiles(), new String[]{"test"});
     }
 
     boolean blocksClaims() {
-        return production || (!legacyTest && pin.isBlank());
+        return signedTrust == null && (production || (!legacyTest && pin.isBlank()));
     }
 
     boolean legacyTest() {
         return legacyTest;
     }
 
+    boolean signedMode() {
+        return signedTrust != null;
+    }
+
+    KnowledgeSignedPermit.Trust signedTrust() {
+        if (signedTrust == null) throw new IllegalStateException("Signed Knowledge permit unavailable");
+        return signedTrust;
+    }
+
     String pin() {
-        if (blocksClaims() || legacyTest) throw new SecurityException("PERMIT unavailable");
+        if (blocksClaims() || legacyTest || signedMode()) throw new SecurityException("PERMIT unavailable");
         return pin;
     }
 

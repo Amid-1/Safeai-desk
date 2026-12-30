@@ -3,9 +3,13 @@
 import argparse
 import json
 import re
+import sys
 import time
 from pathlib import Path
 from collections.abc import Iterable
+
+# Anchor the namespace import independently of recovery.py and the working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import recovery
 from independent import approval_bytes
@@ -67,6 +71,36 @@ SELECT NOT EXISTS (
  AND NOT EXISTS (SELECT FROM knowledge_guard.fence WHERE active IS NOT NULL)
  AND NOT EXISTS (SELECT FROM knowledge_guard.permit WHERE completed IS NULL OR lease IS NULL)
 """
+# V117 включает одноразовое потребление и режим cutover в независимую контрольную точку.
+CATALOG_V117 = Path(__file__).with_name("catalog_v117.sql").read_text(encoding="utf-8").strip()
+CATALOG_PIN_V117 = "f897e24c7b0165630b5a51f977474189eed6f21427171978493661a9670b533a"
+GUARD_PIN_V117 = "45e4aa0b18cd4d2f09ce5bc0c381fc7052a553fe04778e8270b0013c28db6e79"
+EXECUTION_V117 = """
+SELECT json_build_array('mode',deployment,activation_id,extract(epoch FROM activated_at))
+ FROM knowledge_guard.mode_v117
+UNION ALL
+SELECT json_build_array('execution',op,tenant,lease,extract(epoch FROM reserved_at),
+ reserved_tx::text,checked_tx::text,extract(epoch FROM completed_at)) FROM knowledge_guard.execution_v117
+"""
+INTEGRITY_V117 = INTEGRITY + """
+ AND NOT EXISTS (SELECT FROM knowledge_guard.fence WHERE signed_active IS NOT NULL)
+ AND NOT EXISTS (SELECT FROM knowledge_guard.execution_v117 e
+    JOIN knowledge_guard.signing_attempt a ON a.operation_id=e.op
+    WHERE e.completed_at IS NULL OR e.tenant<>a.tenant_id
+       OR NOT EXISTS (SELECT FROM knowledge_guard.mode_v117 m WHERE m.deployment=a.deployment_id)
+       OR NOT EXISTS (SELECT FROM public.knowledge_erasure_commit_outbox_v89 r
+           WHERE r.operation_id=e.op AND r.organization_id=e.tenant
+            AND r.knowledge_base_id::text=split_part(a.message,'|',8)
+            AND coalesce(r.document_id::text,'BASE')=split_part(a.message,'|',9)
+            AND r.requested_by_user_id::text=split_part(a.message,'|',10)
+            AND r.expected_version::text=split_part(a.message,'|',11)))
+"""
+def catalog_contract(plan):
+    if plan["schema"] == 117:
+        return CATALOG_V117, CATALOG_PIN_V117, GUARD_PIN_V117, INTEGRITY_V117
+    require(plan["schema"] == 116, "unknown schema")
+    return CATALOG, CATALOG_PIN, GUARD_PIN, INTEGRITY
+
 DATA = recovery.CHECK[recovery.CHECK.index("WITH ops AS"):].split(";")[0]
 
 
@@ -111,12 +145,13 @@ def snapshot(plan, receipts, trust) -> SnapshotState:
     primary: SnapshotState | None = None
     seen: set[tuple[str, int]] = set()
     required = lsn(plan["minimum_lsn"])
+    catalog, catalog_pin, guard_pin, integrity = catalog_contract(plan)
     for index, service in enumerate(plan["databases"]):
         def status() -> tuple[tuple[str, int], int, int]:
             result, = rows(service, STATUS)
             cluster, db, addr, port, standby, pos, tls, live, version, settled, attempts, signed = json.loads(result)
             require(cluster == plan["cluster"] and db == plan["database"] and addr and port
-                    and standby is (index != 0) and tls is True and live is True and version == "116"
+                    and standby is (index != 0) and tls is True and live is True and version == str(plan["schema"])
                     and settled is True and attempts == signed and lsn(pos) >= required, "database state")
             if (not isinstance(addr, str) or not addr or type(port) is not int
                     or not 0 < port < 65536 or type(signed) is not int or signed < 0):
@@ -128,8 +163,8 @@ def snapshot(plan, receipts, trust) -> SnapshotState:
         if index == 0:
             required = position
         require(rows(service, recovery.LATCH) == [plan["challenge"]], "restore generation")
-        require(rows(service, CATALOG) == [CATALOG_PIN] and rows(service, GUARD) == [GUARD_PIN]
-                and rows(service, INTEGRITY) == ["t"], "catalog or identity drift")
+        require(rows(service, catalog) == [catalog_pin] and rows(service, GUARD) == [guard_pin]
+                and rows(service, integrity) == ["t"], "catalog or identity drift")
         database_trust = rows(service, TRUST)
         expected = [[p["revision"], p["deployment"], p["key"], p["version"], p["issuer"],
                      p["approver"], p["enabled"]] for p in trust]
@@ -137,6 +172,9 @@ def snapshot(plan, receipts, trust) -> SnapshotState:
         data = rows(service, recovery.CHECK)
         compare(receipts, data)
         state = (endpoint, digest_lines(data), digest_lines(database_trust))
+        if plan["schema"] == 117:
+            execution = digest_lines(rows(service, EXECUTION_V117))
+            require(execution == plan["execution_sha256"], "independent execution checkpoint")
         if index == 0:
             primary = state
         else:
@@ -190,7 +228,8 @@ def scan(location, key, uploads, expires):
 
 
 def audit(plan, receipts, topology, trust):
-    require(plan["domain"] == "SAFEAI-KNOWLEDGE-RESTORE-2" and plan["schema"] == 116
+    require((plan["domain"], plan["schema"]) in (("SAFEAI-KNOWLEDGE-RESTORE-2", 116),
+            ("SAFEAI-KNOWLEDGE-RESTORE-3", 117))
             and type(plan["expires"]) is int and len(plan["databases"]) >= 2, "restore contract")
     keys = recovery.validate(dict(plan, domain="SAFEAI-RESTORE-1"), receipts)
     require(set(topology) == {"cluster", "database", "databases", "replicas"}
@@ -214,14 +253,20 @@ def audit(plan, receipts, topology, trust):
 def release_sql(plan, state: SnapshotState):
     # Значения передаются через строгий список символов query(). Имена объектов фиксированы.
     (addr, port), data_hash, trust_hash = state
+    catalog, catalog_pin, guard_pin, integrity = catalog_contract(plan)
+    signed = plan["schema"] == 117
+    execution_tables = "knowledge_guard.mode_v117,knowledge_guard.execution_v117," if signed else ""
     params = dict(challenge=plan["challenge"], cluster=plan["cluster"], database=plan["database"],
                   address=addr.encode().hex(), port=port, expires=plan["expires"], data=data_hash,
-                  trust=trust_hash, ledger=plan["ledger_sha256"], catalog=CATALOG_PIN, guard=GUARD_PIN)
+                  trust=trust_hash, ledger=plan["ledger_sha256"], catalog=catalog_pin, guard=guard_pin, schema=plan["schema"])
+    if signed:
+        params["execution"] = plan["execution_sha256"]
     sources = sorted(set(re.findall(r"public[.][a-z0-9_]+", DATA)))
     def fingerprint(statement):
         return ("(SELECT encode(sha256(convert_to(coalesce(string_agg(v::text||chr(10),'' "
                 "ORDER BY v::text COLLATE \"C\"),''),'UTF8')),'hex') FROM (" +
                 statement.strip().rstrip(";") + ") z(v))")
+    execution_check = ("OR " + fingerprint(EXECUTION_V117) + " IS DISTINCT FROM :'execution'") if signed else ""
     sql = f"""
 BEGIN;
 SET LOCAL lock_timeout='3s';
@@ -231,7 +276,7 @@ SET LOCAL row_security=off;
 SET LOCAL synchronous_commit=on;
 SELECT pg_advisory_xact_lock(114,729);
 LOCK TABLE knowledge_guard.trust_v116,knowledge_guard.claim_v116,knowledge_guard.signing_attempt,
- knowledge_guard.signing_result,knowledge_guard.fence,knowledge_guard.permit,public.flyway_schema_history,
+ knowledge_guard.signing_result,knowledge_guard.fence,knowledge_guard.permit,{execution_tables}public.flyway_schema_history,
  {",".join(sources)} IN SHARE MODE;
 DO $release$
 BEGIN
@@ -242,12 +287,13 @@ BEGIN
  OR EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend'
            AND pid<>pg_backend_pid())
  OR (SELECT version FROM public.flyway_schema_history WHERE version IS NOT NULL
-     ORDER BY installed_rank DESC LIMIT 1) IS DISTINCT FROM '116'
+     ORDER BY installed_rank DESC LIMIT 1) IS DISTINCT FROM :'schema'
  OR ({recovery.LATCH.strip().rstrip(';')}) IS DISTINCT FROM :'challenge'
- OR ({CATALOG}) IS DISTINCT FROM :'catalog' OR ({GUARD}) IS DISTINCT FROM :'guard'
- OR ({INTEGRITY}) IS NOT TRUE OR {fingerprint(DATA)} IS DISTINCT FROM :'data'
+ OR ({catalog}) IS DISTINCT FROM :'catalog' OR ({GUARD}) IS DISTINCT FROM :'guard'
+ OR ({integrity}) IS NOT TRUE OR {fingerprint(DATA)} IS DISTINCT FROM :'data'
  OR {fingerprint(TRUST)} IS DISTINCT FROM :'trust'
  OR {fingerprint(LEDGER)} IS DISTINCT FROM :'ledger'
+ {execution_check}
  THEN RAISE EXCEPTION 'Reconciliation changed'; END IF;
  PERFORM knowledge_guard.assert_catalog_v116();
  IF extract(epoch FROM clock_timestamp())>=:'expires'::bigint THEN RAISE EXCEPTION 'Expired'; END IF;

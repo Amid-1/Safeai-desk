@@ -30,6 +30,7 @@ public class KnowledgeErasureReleaseInvariantVerifier {
     private final boolean objectLockDrillApproved;
     private final boolean multiReplicaDrillApproved;
     private final String releaseApprovalId;
+    private final boolean signedEnabled;
 
     public KnowledgeErasureReleaseInvariantVerifier(
             @Value("${safeai.knowledge.deletion.accept-enabled:false}") boolean documentAccept,
@@ -43,7 +44,8 @@ public class KnowledgeErasureReleaseInvariantVerifier {
             @Value("${safeai.knowledge.erasure-release.derived-data-scope-approved:false}") boolean derivedDataScopeApproved,
             @Value("${safeai.knowledge.erasure-release.object-lock-drill-approved:false}") boolean objectLockDrillApproved,
             @Value("${safeai.knowledge.erasure-release.multi-replica-drill-approved:false}") boolean multiReplicaDrillApproved,
-            @Value("${safeai.knowledge.erasure-release.approval-id:}") String releaseApprovalId
+            @Value("${safeai.knowledge.erasure-release.approval-id:}") String releaseApprovalId,
+            @Value("${safeai.knowledge.signed.enabled:false}") boolean signedEnabled
     ) {
         this.documentAccept = documentAccept;
         this.documentExecutor = documentExecutor;
@@ -57,11 +59,14 @@ public class KnowledgeErasureReleaseInvariantVerifier {
         this.objectLockDrillApproved = objectLockDrillApproved;
         this.multiReplicaDrillApproved = multiReplicaDrillApproved;
         this.releaseApprovalId = releaseApprovalId;
+        this.signedEnabled = signedEnabled;
     }
 
     @PostConstruct
     void verify() {
-        assertReleaseReady(documentAccept || documentExecutor || baseAccept || baseExecutor,
+        boolean active = documentAccept || documentExecutor || baseAccept || baseExecutor;
+        if (active && !signedEnabled) throw new IllegalStateException("Production Knowledge requires V117 signed execution");
+        assertReleaseReady(active,
                 journalEnabled, objectLockRequired, restoreDrillApproved,
                 providerBoundaryApproved, derivedDataScopeApproved,
                 objectLockDrillApproved, multiReplicaDrillApproved, releaseApprovalId);

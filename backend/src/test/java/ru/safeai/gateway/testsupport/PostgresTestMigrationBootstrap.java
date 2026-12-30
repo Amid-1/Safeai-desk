@@ -182,7 +182,7 @@ public final class PostgresTestMigrationBootstrap {
     /** Apply only the reviewed production invoker-routine grants to the shared fixture.
      * The fixture uses ordinary Flyway, not DatabaseMigrationMain's post-Flyway ACL step.
      * Never apply this to an external database, or silently repair drift during a test. */
-    static synchronized void installReviewedInvokerAcl(PostgreSQLContainer container) {
+    public static synchronized void installReviewedInvokerAcl(PostgreSQLContainer container) {
         if (!container.isRunning() || !"safeai_test".equals(container.getDatabaseName())
                 || !"safeai".equals(container.getUsername()) || container.getContainerId() == null) {
             throw new IllegalStateException("Expected shared disposable PostgreSQL fixture");
@@ -208,12 +208,12 @@ public final class PostgresTestMigrationBootstrap {
                         SELECT current_database()='safeai_test' AND current_user='safeai_migrator'
                             AND session_user=current_user
                             AND (SELECT nspowner=current_user::regrole FROM pg_namespace WHERE nspname='public')
-                            AND (SELECT count(*)=116 AND count(DISTINCT version)=116
+                            AND (SELECT count(*)=117 AND count(DISTINCT version)=117
                                 AND bool_and(success AND installed_by='safeai_migrator')
                                 FROM public.flyway_schema_history WHERE version IS NOT NULL)
                         """)) {
                     if (!rs.next() || !rs.getBoolean(1)) {
-                        throw new IllegalStateException("Invoker ACL requires complete disposable V116 history");
+                        throw new IllegalStateException("Invoker ACL requires complete disposable V117 history");
                     }
                 }
                 st.execute(acl.substring(start, finish + end.length()));
@@ -259,7 +259,7 @@ public final class PostgresTestMigrationBootstrap {
     public static void verifyMigratedSchema(JdbcTemplate jdbc, boolean recordedV0) {
         Boolean history = jdbc.queryForObject("""
                 SELECT count(*) FILTER (WHERE version='0' AND success)=?
-                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,116) v) AND success)=116
+                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,117) v) AND success)=117
                     AND bool_and(success AND (version='0' OR installed_by='safeai_migrator'))
                 FROM public.flyway_schema_history WHERE version IS NOT NULL
                 """, Boolean.class, recordedV0 ? 1 : 0);
@@ -292,6 +292,7 @@ public final class PostgresTestMigrationBootstrap {
                     || !Files.isRegularFile(migrations.resolve("V110__execution_authority_hardening.sql"))
                     || !Files.isRegularFile(migrations.resolve("V112__message_erasure_journal.sql"))
                     || !Files.isRegularFile(migrations.resolve("V113__message_erasure_signed_admission.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V117__knowledge_signed_execution.sql"))
                     || !Files.isRegularFile(migrations.resolve("V116__knowledge_signing_journal.sql"))
                     || !Files.isRegularFile(migrations.resolve("V115__knowledge_permit.sql"))
                     || !Files.isRegularFile(migrations.resolve("V114__message_erasure_requests.sql"))

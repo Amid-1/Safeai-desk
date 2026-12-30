@@ -76,5 +76,16 @@ class KnowledgeV115IT {
                    AND has_function_privilege('safeai_knowledge_erasure_worker',
                        'knowledge_guard.reserve(uuid,uuid,boolean)','EXECUTE')
                 """, Boolean.class));
+        var executor = config.target("117").load();
+        assertEquals(1, executor.migrate().migrationsExecuted);
+        executor.validate();
+        assertEquals(0, executor.migrate().migrationsExecuted);
+        assertEquals(Boolean.TRUE, root.queryForObject("""
+                SELECT NOT EXISTS (SELECT FROM knowledge_guard.mode_v117)
+                   AND NOT has_function_privilege('safeai_app','knowledge_guard.reserve_v117(uuid,uuid,boolean)','EXECUTE')
+                   AND NOT has_function_privilege('safeai_knowledge_verifier','knowledge_guard.finish_v117(uuid,uuid)','EXECUTE')
+                   AND has_function_privilege('safeai_knowledge_erasure_worker','knowledge_guard.reserve_v117(uuid,uuid,boolean)','EXECUTE')
+                   AND NOT has_table_privilege('safeai_knowledge_erasure_worker','knowledge_guard.execution_v117','INSERT')
+                """, Boolean.class));
     }
 }

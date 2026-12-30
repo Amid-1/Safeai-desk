@@ -316,7 +316,10 @@ public class KnowledgeDocumentDeletionExecutor {
                     && org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
                 throw new IllegalStateException("Reservation must commit independently");
             }
-            transactions.executeWithoutResult(tx -> permit(claim).reserve(jdbc, requiredGate(), true));
+            transactions.executeWithoutResult(tx -> {
+                if (requiredGate().signedMode()) jdbc.execute("SET LOCAL synchronous_commit=on");
+                permit(claim).reserve(jdbc, requiredGate(), true);
+            });
             checkReview(claim);
             requireTombstoneJournal().publishDocumentIntent(
                     claim.id(),
@@ -374,9 +377,9 @@ public class KnowledgeDocumentDeletionExecutor {
                         long now = System.nanoTime();
                         long previous = lastHeartbeat.get();
 
-                        if (now - previous >=
+                        if (requiredGate().signedMode() || (now - previous >=
                                 java.util.concurrent.TimeUnit.SECONDS.toNanos(20)
-                                && lastHeartbeat.compareAndSet(previous, now)) {
+                                && lastHeartbeat.compareAndSet(previous, now))) {
 
                             fenceObject(claim, key);
                         }
@@ -453,11 +456,18 @@ public class KnowledgeDocumentDeletionExecutor {
     /**
      * Штатный захват следующей готовой операции.
      */
+    private String claimSql(String sql) {
+        if (!requiredGate().signedMode()) return sql;
+        return sql.replace("WHERE state", "WHERE knowledge_guard.ready_v117(id) AND state")
+                .replace("WHERE id=?", "WHERE knowledge_guard.ready_v117(id) AND id=?")
+                .replace("WHERE id = ?", "WHERE knowledge_guard.ready_v117(id) AND id = ?");
+    }
+
     private Claim claim() {
         if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
 
-        List<Claim> results = jdbc.query("""
+        List<Claim> results = jdbc.query(claimSql("""
                 WITH candidate AS (
                     SELECT id
                       FROM public.knowledge_document_deletions_v78
@@ -486,7 +496,7 @@ public class KnowledgeDocumentDeletionExecutor {
                           d.expected_version,
                           d.lease_token,
                           d.attempts
-                """, CLAIM_ROW_MAPPER, token);
+                """), CLAIM_ROW_MAPPER, token);
 
         return results.isEmpty() ? null : results.getFirst();
     }
@@ -500,7 +510,7 @@ public class KnowledgeDocumentDeletionExecutor {
         if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
 
-        List<Claim> results = jdbc.query("""
+        List<Claim> results = jdbc.query(claimSql("""
                 WITH candidate AS (
                     SELECT id
                       FROM public.knowledge_document_deletions_v78
@@ -530,7 +540,7 @@ public class KnowledgeDocumentDeletionExecutor {
                           d.expected_version,
                           d.lease_token,
                           d.attempts
-                """, CLAIM_ROW_MAPPER, operationId, token);
+                """), CLAIM_ROW_MAPPER, operationId, token);
 
         return results.isEmpty() ? null : results.getFirst();
     }
@@ -1074,7 +1084,7 @@ public class KnowledgeDocumentDeletionExecutor {
 
         String newState = blockedByRetention
                 ? "BLOCKED_BY_RETENTION"
-                : error instanceof ru.safeai.gateway.common.exception.ConflictException || claim.attempts() >= MAX_ATTEMPTS
+                : requiredGate().signedMode() || error instanceof ru.safeai.gateway.common.exception.ConflictException || claim.attempts() >= MAX_ATTEMPTS
                     ? "NEEDS_REVIEW"
                     : "DELETING";
 

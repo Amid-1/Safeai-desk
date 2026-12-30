@@ -17,13 +17,22 @@ import java.util.UUID;
 record KnowledgePermit(UUID operation, UUID tenant, UUID base, UUID document, UUID actor, long version, UUID lease) {
     void reserve(JdbcTemplate worker, KnowledgeErasureReviewGate gate, boolean first) {
         if (gate.legacyTest()) return;
+        if (gate.signedMode()) {
+            String envelope = worker.queryForObject("SELECT knowledge_guard.reserve_v117(?,?,?)",
+                    String.class, operation, lease, first);
+            KnowledgeSignedPermit.verify(new KnowledgeSignedPermit.Target(operation, tenant, base, document, actor, version),
+                    envelope, gate.signedTrust(), Instant.now().getEpochSecond());
+            return;
+        }
         String envelope = worker.queryForObject("SELECT knowledge_guard.reserve(?,?,?)",
                 String.class, operation, lease, first);
         verify(envelope, gate.pin(), Instant.now().getEpochSecond());
     }
 
     void finish(JdbcTemplate worker, KnowledgeErasureReviewGate gate) {
-        if (!gate.legacyTest()) {
+        if (gate.signedMode()) {
+            worker.queryForObject("SELECT knowledge_guard.finish_v117(?,?)", Object.class, operation, lease);
+        } else if (!gate.legacyTest()) {
             worker.queryForObject("SELECT knowledge_guard.finish(?,?)", Object.class, operation, lease);
         }
     }
