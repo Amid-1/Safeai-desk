@@ -54,7 +54,7 @@ export default function ErasureReviewCenterPage() {
         void loadCapabilities(ac.signal).then(v=>{
             if(ac.signal.aborted)return
             setCap(v)
-            if(v.platform){void loadRegistry(false,'ATTENTION','',0,ac.signal).then(result=>{
+            if(v.platform && expectedPlatform !== false){void loadRegistry(false,'ATTENTION','',0,ac.signal).then(result=>{
                 if(!ac.signal.aborted)setAttention(result.items.slice(0,5))
             }).catch(e=>recordError('Реестр заявок',e))}
         }).catch(e=>recordError('Возможности пользователя',e))
@@ -85,15 +85,39 @@ export default function ErasureReviewCenterPage() {
         <SystemState cap={confirmedCap} />
         <div className="er2-metrics-grid" aria-busy={loading}>{metrics.map(m=><div key={m.key} className={`er2-metric er2-metric--${m.tone}`}>
             <span className="er2-metric-label"><DataManagementIcon name={m.icon}/>{m.label}</span><strong>{loading?'…':visibleSummary?.[m.key]?.toLocaleString('ru-RU')??'—'}</strong></div>)}</div>
+        {visibleSummary && cap && cap.platform === platform && (!workspace || (!workspace.loading && !workspace.failed)) &&
+            (platform || cap.tenantRegistry) &&
+            <section className="er2-card lifecycle-actions" aria-label="Работа с заявками">
+                <h2>{platform ? 'Заявки по платформе' : 'Заявки вашей организации'}</h2>
+                <div>
+                    <article>
+                        <Link to={platform ? '/admin/erasure/registry' : '/admin/erasure/intake'}>Открыть реестр</Link>
+                        <p>Проверьте статус регистрации и откройте карточку заявки.</p>
+                    </article>
+                    {cap.approvalsEnabled && cap.reviewQueue && (!workspace || workspace.capabilities?.reviewQueue) &&
+                        <article>
+                            <Link to="/admin/erasure/requests">Перейти к согласованиям</Link>
+                            <p>Решения и юридические удержания требуют разных полномочий. Свою заявку согласовать нельзя.</p>
+                        </article>}
+                    {platform && <article>
+                        <Link to="/admin/erasure/registry?state=HELD">Проверить удержания</Link>
+                        <p>Активное юридическое удержание блокирует решение по заявке.</p>
+                    </article>}
+                    {(platform || (cap.reviewQueue && (!workspace || workspace.capabilities?.reviewQueue))) &&
+                        <article>
+                            <Link to="/admin/erasure/history">Открыть историю изменений</Link>
+                            <p>Здесь видны события регистрации и рассмотрения. Они не подтверждают удаление данных.</p>
+                        </article>}
+                </div>
+            </section>}
         {platform&&visibleSummary&&<p className="er2-muted">Зарегистрированы: {visibleSummary.registered}. Отозваны: {visibleSummary.withdrawn}. Переданы на рассмотрение: {visibleSummary.reviewed}. Удержания могут пересекаться с другими статусами.</p>}
-        <div className="er2-dashboard-grid">
-            <section className="er2-card"><h2>{platform?'Требуют внимания':'Заявки организации'}</h2>
-                {platform?(!attention?.length?<p className="er2-attention-empty">{attention===null?((secondaryErrors['Реестр заявок']||secondaryErrors['Возможности пользователя'])?'Не удалось загрузить список.':'Загрузка списка…'):'Нет заявок, требующих внимания.'}</p>:
+        {platform && cap?.platform && !scopeMismatch && <div className="er2-dashboard-grid">
+            <section className="er2-card"><h2>Требуют внимания</h2>
+                {(!attention?.length?<p className="er2-attention-empty">{attention===null?((secondaryErrors['Реестр заявок']||secondaryErrors['Возможности пользователя'])?'Не удалось загрузить список.':'Загрузка списка…'):'Нет заявок, требующих внимания.'}</p>:
                     <div className="er2-table-wrap"><table className="er2-table"><thead><tr><th>Заявка / организация</th><th>Статус</th></tr></thead><tbody>{attention.map(x=><tr key={x.requestId}>
-                        <td><WorkspaceLink to={`/admin/erasure/registry/${x.requestId}`}>{RESOURCE_NAMES[x.resourceType]??'Объект'}</WorkspaceLink><small>{x.organization} · {x.requestId.slice(0,8)}</small></td><td>{registryState(x.state)}{x.holdActive&&<small>Удержание</small>}</td></tr>)}</tbody></table></div>):
-                    <p>Здесь можно найти заявку на удаление и проверить её статус. {confirmedCap?.approvalsEnabled === false ? "Рассмотрение отключено. Заявки сохраняются без решения." : "Для принятия решений нужен отдельный доступ к рассмотрению. Свою заявку согласовать нельзя."}</p>}
-                <div className="er2-attention-footer">{cap?.platform&&platform?<Link to="/admin/erasure/registry?state=ATTENTION">Все заявки →</Link>:cap?.tenantRegistry&&!platform?<Link to="/admin/erasure/intake">Все заявки →</Link>:<span className="er2-muted">Реестр недоступен до подтверждения доступа.</span>}</div>
+                        <td><WorkspaceLink to={`/admin/erasure/registry/${x.requestId}`}>{RESOURCE_NAMES[x.resourceType]??'Объект'}</WorkspaceLink><small>{x.organization} · {x.requestId.slice(0,8)}</small></td><td>{registryState(x.state)}{x.holdActive&&<small>Удержание</small>}</td></tr>)}</tbody></table></div>)}
+                <div className="er2-attention-footer"><Link to="/admin/erasure/registry?state=ATTENTION">Все заявки, требующие внимания →</Link></div>
             </section>
-        </div>
+        </div>}
     </section>
 }

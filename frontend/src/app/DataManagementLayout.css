@@ -68,3 +68,7 @@
 .er2-system-state p { margin: 10px 0 0; font-size: 13px; }
 @media(max-width:520px) { .er2-system-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (min-width: 1280px) { .data-management-main .er2-center .er2-metrics-grid { grid-template-columns: repeat(4,minmax(0,1fr)); } }
+.lifecycle-actions > div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:20px; }
+.lifecycle-actions article { border-top:1px solid #dfe6ef; padding-top:16px; }
+.lifecycle-actions a { color:#234fc4; font-weight:600; }
+.lifecycle-actions article p { color:#52637b; font-size:14px; line-height:1.55; margin:8px 0 0; }
