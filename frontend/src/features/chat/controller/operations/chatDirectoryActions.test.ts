@@ -30,7 +30,6 @@ function mount(overrides: Partial<Parameters<typeof createDirectoryActions>[0]> 
         : overrides.activeChat
     let listError = ''
     let creating = false
-    const openChat = vi.fn(async () => undefined)
     const setChats = (next: typeof chats | ((previous: typeof chats) => typeof chats)) => {
         chats = applyReactStateUpdate(chats, next)
     }
@@ -38,7 +37,7 @@ function mount(overrides: Partial<Parameters<typeof createDirectoryActions>[0]> 
         activeChat = applyReactStateUpdate(activeChat, next)
     }
     const deps: Parameters<typeof createDirectoryActions>[0] = {
-        chats, activeChat, pendingTurns: {}, moreChatsLoading: false,
+        activeChat, pendingTurns: {}, moreChatsLoading: false,
         chatToRename: chats[0]!, renamingChatId: null, archivingChatId: null,
         chatPage: 0, chatHasNext: true,
         openRequestSequenceRef: { current: 0 },
@@ -67,14 +66,13 @@ function mount(overrides: Partial<Parameters<typeof createDirectoryActions>[0]> 
         setHistoryPage: vi.fn(),
         setHistoryHasNext: vi.fn(),
         chatPageSize: 50,
-        openChat,
         finishPendingTurn: vi.fn(),
         sendInFlightRef: { current: new Set() },
         reconciliationControllersRef: { current: new Map() },
         ...overrides,
     }
     const actions = createDirectoryActions(deps)
-    return { ...actions, deps, openChat,
+    return { ...actions, deps,
         get chats() { return chats }, get activeChat() { return activeChat },
         get error() { return listError }, get creating() { return creating } }
 }
@@ -148,6 +146,15 @@ describe('Каталог чатов', () => {
         })
         await h.handleArchiveChat(chat())
         expect(archiveMock).not.toHaveBeenCalled()
+    })
+
+    it('сохраняет чаты, добавленные во время архивации', async () => {
+        const h = mount()
+        const operation = h.handleArchiveChat(chat())
+        const other = chat({ id: 'another' })
+        h.deps.setChats(current => [...current, other])
+        expect(await operation).toBe(true)
+        expect(h.chats).toEqual([other])
     })
 
     it('архивирует чат через backend и удаляет его из списка', async () => {

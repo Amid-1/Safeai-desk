@@ -10,7 +10,6 @@ import { isSafeToPrepareNewRequest, mergeChats } from '../../lib/chatPage.helper
 import type { ChatControllerDependencies } from './chatControllerTypes'
 
 export function createDirectoryActions(deps: Pick<ChatControllerDependencies,
-    | 'chats'
     | 'activeChat'
     | 'pendingTurns'
     | 'moreChatsLoading'
@@ -45,12 +44,23 @@ export function createDirectoryActions(deps: Pick<ChatControllerDependencies,
     | 'setHistoryPage'
     | 'setHistoryHasNext'
     | 'chatPageSize'
-    | 'openChat'
     | 'finishPendingTurn'
     | 'sendInFlightRef'
     | 'reconciliationControllersRef'
 >) {
-    const { chats, activeChat, pendingTurns, moreChatsLoading, chatToRename, renamingChatId, archivingChatId, chatPage, chatHasNext, openRequestSequenceRef, historyRequestSequenceRef, openControllerRef, historyControllerRef, createInFlightRef, pendingTurnsRef, activeChatRef, scrollIntentRef, setChats, setActiveChat, setDrafts, setListError, setMoreChatsLoading, setChatCreating, setChatToArchive, setRenamingChatId, setArchivingChatId, setOpeningChatId, setHistoryLoading, setChatPage, setChatHasNext, setHistoryPage, setHistoryHasNext, chatPageSize } = deps
+    const {
+        activeChat, pendingTurns, moreChatsLoading,
+        chatToRename, renamingChatId, archivingChatId,
+        chatPage, chatHasNext, openRequestSequenceRef,
+        historyRequestSequenceRef, openControllerRef, historyControllerRef,
+        createInFlightRef, pendingTurnsRef, activeChatRef,
+        scrollIntentRef, setChats, setActiveChat,
+        setDrafts, setListError, setMoreChatsLoading,
+        setChatCreating, setChatToArchive, setRenamingChatId,
+        setArchivingChatId, setOpeningChatId, setHistoryLoading,
+        setChatPage, setChatHasNext, setHistoryPage,
+        setHistoryHasNext, chatPageSize,
+    } = deps
 
     async function loadMoreChats() {
         if (
@@ -227,11 +237,7 @@ export function createDirectoryActions(deps: Pick<ChatControllerDependencies,
             await archiveChat(chat.id)
             if (pending) deps.finishPendingTurn(chat.id)
 
-            const remainingChats = chats.filter(
-                (item) => item.id !== chat.id,
-            )
-
-            setChats(remainingChats)
+            setChats(current => current.filter(item => item.id !== chat.id))
             setDrafts((current) => {
                 const next = { ...current }
                 delete next[chat.id]
@@ -243,7 +249,6 @@ export function createDirectoryActions(deps: Pick<ChatControllerDependencies,
                 deps.setChatError('')
                 deps.setSendError('')
                 setActiveChat(null)
-
             }
             return true
         } catch (error) {

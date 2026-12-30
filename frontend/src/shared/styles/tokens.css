@@ -1,7 +1,7 @@
 /* frontend/src/shared/styles/tokens.css */
 /* Общие семантические токены. Цвет статуса не заменяет его текст. */
 :root {
-    --safeai-font: Arial, sans-serif;
+    --safeai-font: Arial;
     --safeai-blue: #2457d6;
     --safeai-blue-hover: #1947bd;
     --safeai-indigo: #4f46e5;

@@ -4,6 +4,7 @@
 // ============================================================
 
 import {
+    type ReactNode,
     useEffect,
     useId,
     useRef,
@@ -14,7 +15,7 @@ import Modal from './Modal'
 type ConfirmDialogProps = {
     title: string
     className?: string
-    message: React.ReactNode
+    message: ReactNode
 
     confirmText?: string
     danger?: boolean
