@@ -1,7 +1,7 @@
 // frontend/src/features/chat/ui/ChatMessageViews.tsx
 /* frontend/src/features/chat/ui/ChatMessageViews.tsx */
 import type { KnowledgeMode } from '../api/chatApi'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { describeModelRouteDenial, MODEL_DECISION_ID_PATTERN } from '../../../shared/lib/modelRouteDenial'
 import type { AnswerPassport } from '../api/chatApi'
 import type { DisplayMessage, PendingTurn } from '../lib/chatPage.helpers'
@@ -28,6 +28,20 @@ export function MessageView({
     answerPassport,
     requestAction,
 }: MessageViewProps) {
+    const [copyStatus, setCopyStatus] = useState('')
+    useEffect(() => {
+        if (copyStatus !== 'Скопировано') return
+        const timer = window.setTimeout(() => setCopyStatus(''), 2000)
+        return () => window.clearTimeout(timer)
+    }, [copyStatus])
+    async function copyAnswer() {
+        try {
+            await navigator.clipboard.writeText(getVisibleMessageContent(message))
+            setCopyStatus('Скопировано')
+        } catch {
+            setCopyStatus('Выделите текст и скопируйте вручную.')
+        }
+    }
     const aiResponseLabel =
         getAiResponseLabel(message)
     const mockModel =
@@ -46,7 +60,7 @@ export function MessageView({
             <div className="message__header">
                 <span className="message__avatar" aria-hidden="true">
                     {message.role === 'ASSISTANT'
-                        ? 'AI'
+                        ? 'S'
                         : message.role === 'USER'
                             ? 'ВЫ'
                             : 'SYS'}
@@ -92,6 +106,7 @@ export function MessageView({
 
             {message.role === 'ASSISTANT' && (
                 <>
+                    <div className="answer-tools">
                     <details className="answer-details">
                         <summary>
                             <span className="answer-details__icon" aria-hidden="true">
@@ -131,6 +146,14 @@ export function MessageView({
                             </div>
                         </dl>
                     </details>
+                    {getVisibleMessageContent(message) && <button type="button" aria-label="Скопировать ответ"
+                        title="Скопировать ответ" onClick={() => void copyAnswer()}>
+                        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+                            <rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 13H2V2h10v2"/>
+                        </svg>
+                    </button>}
+                    <small role="status">{copyStatus}</small>
+                    </div>
                     {answerPassport && (
                         <details className="answer-passport">
                             <summary>

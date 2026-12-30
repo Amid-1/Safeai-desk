@@ -13,7 +13,8 @@ import Modal from './Modal'
 
 type ConfirmDialogProps = {
     title: string
-    message: string
+    className?: string
+    message: React.ReactNode
 
     confirmText?: string
     danger?: boolean
@@ -30,6 +31,7 @@ type ConfirmDialogProps = {
 function ConfirmDialog({
     title,
     message,
+    className,
     confirmText = 'Подтвердить',
     danger = false,
     loading = false,
@@ -118,6 +120,7 @@ function ConfirmDialog({
 
     return (
         <Modal
+            className={className}
             title={title}
             onClose={handleCancel}
             closeDisabled={busy}

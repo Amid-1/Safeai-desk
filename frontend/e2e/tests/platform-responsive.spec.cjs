@@ -305,10 +305,15 @@ async function openNavigation(page) {
     await expect(page.locator('.topbar')).toBeVisible()
     const menu = page.getByRole('button', {name: 'Меню', exact: true})
     if (await menu.isVisible() && await menu.getAttribute('aria-expanded') !== 'true') await menu.click()
-    return page.getByRole('navigation', {name: 'Основная навигация'})
+    const nav = page.getByRole('navigation', {name: 'Основная навигация'})
+    const admin = nav.getByRole('button', {name: 'Администрирование', exact: true})
+    if (await admin.isVisible() && await admin.getAttribute('aria-expanded') !== 'true') await admin.click()
+    return nav
 }
 
 async function closeNavigation(page) {
+    const admin = page.getByRole('button', {name: 'Администрирование', exact: true})
+    if (await admin.isVisible() && await admin.getAttribute('aria-expanded') === 'true') await admin.click()
     const menu = page.getByRole('button', {name: 'Меню', exact: true})
     if (await menu.isVisible() && await menu.getAttribute('aria-expanded') === 'true') await menu.click()
 }
@@ -494,7 +499,7 @@ const routes = [
     },
     {
         path: '/chat', link: 'Чат', roles: ['ADMIN', 'USER'], exercise: async page => {
-            await page.getByRole('button', {name: 'Создать чат'}).click()
+            await page.getByRole('button', {name: 'Новый чат'}).click()
             const dialog = page.getByRole('dialog', {name: 'Создать чат'})
             await dialog.getByLabel('Название чата').fill('Проверка адаптивности')
             await closeModal(page, dialog)
@@ -652,7 +657,61 @@ test('retention policy remains usable on phone and desktop, cancel sends no muta
     expect(requests.filter(path => path === '/api/admin/retention')).toHaveLength(1)
 })
 
-test('chat deletion entry point archives first and respects server refusal', async ({page}) => {
+test('R3b.8.1 search and chat request entry remain read-only across layouts', async ({page}, testInfo) => {
+    await fixture(page, 'ADMIN')
+    const writes = []
+    const item = {id: chat, title: 'Тестовый чат', createdAt: date, updatedAt: date}
+    await page.route('**/api/**', async route => {
+        const path = new URL(route.request().url()).pathname
+        if (route.request().method() !== 'GET' && path !== '/api/auth/csrf') writes.push(path)
+        if (path === '/api/erasure/requests/notifications') return route.fulfill({json: {
+            canRequest: true, registryCount: 2, reviewCount: null, personal: [], review: []
+        }})
+        if (path === '/api/erasure/requests/capabilities') return route.fulfill({json: {
+            platform: false, tenantRegistry: true, personalRequests: true,
+            reviewQueue: false, requestsEnabled: true, approvalsEnabled: false
+        }})
+        if (path === '/api/erasure/requests') return route.fulfill({json: {items: [], hasNext: false}})
+        if (path === '/api/chats/archived') return route.fulfill({json: paged([])})
+        if (path === '/api/chats') return route.fulfill({json: paged([item])})
+        return route.fallback()
+    })
+    await page.setViewportSize({width: 1440, height: 900})
+    await page.goto('/chat')
+    await page.getByRole('button', {name: 'Открыть чат «Тестовый чат»'}).click()
+    const composer = page.getByPlaceholder('Введите сообщение. Ctrl+Enter — отправить')
+    await composer.fill('Несохранённый черновик')
+    const search = page.getByRole('searchbox', {name: 'Поиск по истории чатов'})
+    await search.fill('нет совпадений')
+    await expect(page.getByText('В загруженных чатах ничего не найдено.')).toBeVisible()
+    await expect(composer).toHaveValue('Несохранённый черновик')
+    await search.fill('')
+    await expect(page.getByRole('link', {name: 'Мои заявки на удаление'})).toBeVisible()
+    await expect(page.getByRole('navigation', {name: 'Основная навигация'}).getByRole('link', {name: /Управление данными/})).toBeVisible()
+    await expect.poll(() => page.locator('#main-navigation').evaluate(nav => nav.scrollWidth - nav.clientWidth)).toBeLessThanOrEqual(1)
+    await testInfo.attach('chat-desktop', {body: await page.screenshot(), contentType: 'image/png'})
+    const actions = page.getByRole('button', {name: 'Действия с открытым чатом'})
+    await actions.click()
+    await expect(page.getByRole('link', {name: 'Оформить заявку на удаление чата…'})).toBeVisible()
+    await expect(page.getByRole('button', {name: /Удалить содержимое/})).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(actions).toBeFocused()
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+        await page.setViewportSize({width, height})
+        await noPageOverflow(page)
+        await reachable(composer)
+        await expect(composer).toHaveValue('Несохранённый черновик')
+    }
+    await actions.click()
+    await page.getByRole('link', {name: 'Оформить заявку на удаление чата…'}).click()
+    await expect(page).toHaveURL(/\/my\/erasure-requests$/)
+    await expect(page.getByRole('heading', {name: 'Мои заявки на удаление'})).toBeVisible()
+    await expect(page.getByLabel('Чат', {exact: true})).toHaveValue(chat)
+    await noPageOverflow(page)
+    expect(writes).toEqual([])
+})
+
+test('active chat has no privileged erasure; archive checks server refusal', async ({page}) => {
     await fixture(page, 'ADMIN')
     const item = {id: chat, title: 'Тестовый чат', createdAt: date, updatedAt: date}
     let archived = false
@@ -679,11 +738,23 @@ test('chat deletion entry point archives first and respects server refusal', asy
     })
     await page.goto('/chat')
     await page.getByRole('button', {name: 'Действия с чатом «Тестовый чат»'}).click()
-    await page.getByRole('button', {name: 'Удалить содержимое…', exact: true}).click()
-    await page.getByRole('button', {name: 'Архивировать и продолжить'}).click()
-    const archive = page.getByRole('dialog', {name: 'Архив чатов'})
+    await expect(page.getByRole('button', {name: /Удалить содержимое/})).toHaveCount(0)
+    expect(archived).toBe(false)
+    await page.getByRole('button', {name: 'Архивировать…', exact: true}).click()
+    const archiveConfirm = page.getByRole('dialog', {name: 'Архивировать чат?'})
+    await archiveConfirm.getByRole('button', {name: 'Архивировать чат', exact: true}).click()
+    await expect(archiveConfirm).toHaveCount(0)
+    await expect(page).toHaveURL(/\/chat\/archive$/)
+    const archive = page.getByRole('region', {name: 'Архив чатов'})
     await expect(archive.getByRole('heading', {name: item.title})).toBeVisible()
-    await archive.getByRole('button', {name: 'Удалить содержимое чата…'}).click()
+    expect(deleteRequests).toBe(0)
+    const archiveSearch = archive.getByRole('searchbox', {name: 'Поиск по архиву чатов'})
+    await archiveSearch.fill('нет совпадений')
+    await expect(archive.getByText('В загруженных чатах ничего не найдено.')).toBeVisible()
+    await archiveSearch.fill('')
+    await archive.getByRole('button', {name: item.title, exact: true}).click()
+    await expect(archive.getByRole('heading', {name: item.title})).toBeVisible()
+    await archive.getByRole('button', {name: 'Проверить возможность удаления'}).click()
     await expect(archive.getByRole('alert')).toContainText('Удаление отключено на сервере.')
     expect(archived).toBe(true)
     expect(deleteRequests).toBe(0)
@@ -693,8 +764,8 @@ test('regular user cannot enter permanent erasure from the chat menu', async ({p
     await fixture(page, 'USER')
     await page.goto('/chat')
     await page.getByRole('button', {name: 'Действия с чатом «Тестовый чат»'}).click()
-    await expect(page.getByRole('button', {name: 'Архивировать', exact: true})).toBeVisible()
-    await expect(page.getByRole('button', {name: 'Удалить содержимое…', exact: true})).toHaveCount(0)
+    await expect(page.getByRole('button', {name: 'Архивировать…', exact: true})).toBeVisible()
+    await expect(page.getByRole('button', {name: /Удалить содержимое/})).toHaveCount(0)
 })
 
 test('mobile shell keyboard navigation and visual evidence', async ({page}, testInfo) => {
@@ -712,13 +783,18 @@ test('mobile shell keyboard navigation and visual evidence', async ({page}, test
     await menu.focus()
     await page.keyboard.press('Enter')
     await expect(nav).toBeVisible()
+    await nav.getByRole('button', {name: 'Администрирование'}).click()
     await expect(nav.getByRole('link', {name: 'Организации'})).toHaveAttribute('aria-current', 'page')
     await noPageOverflow(page)
     await testInfo.attach('shell-mobile', {body: await page.screenshot(), contentType: 'image/png'})
     await page.keyboard.press('Escape')
+    await expect(nav.getByRole('button', {name: 'Администрирование'})).toHaveAttribute('aria-expanded', 'false')
+    await menu.focus()
+    await page.keyboard.press('Escape')
     await expect(nav).toBeHidden()
     await expect(menu).toBeFocused()
     await page.keyboard.press('Enter')
+    await openNavigation(page)
     await nav.getByRole('link', {name: 'Пользователи'}).click()
     await expect(page).toHaveURL(/\/admin\/users$/)
     await expect(nav).toBeHidden()
@@ -753,8 +829,10 @@ test('shared organization dialog geometry is independent of visiting users', asy
 
     const initial = await measure()
     const nav = await openNavigation(page)
+    await openNavigation(page)
     await nav.getByRole('link', {name: 'Пользователи'}).click()
     await expect(page.getByRole('searchbox')).toBeVisible()
+    await openNavigation(page)
     await nav.getByRole('link', {name: 'Организации'}).click()
     expect(await measure()).toEqual(initial)
 })

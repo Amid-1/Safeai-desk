@@ -1,12 +1,13 @@
 // frontend/src/features/chat/controller/ChatSidebar.tsx
-import {useCallback, useId, useRef, useState} from 'react'
+import {useContext, useId, useRef, useState} from 'react'
 import type {SubmitEvent} from 'react'
+import {Link} from 'react-router-dom'
+import {ErasureEntryContext} from '../../../shared/ui/erasureEntryContext'
 import Modal from '../../../shared/ui/Modal'
-import ConfirmDialog from '../../../shared/ui/ConfirmDialog'
-import {useAuth} from '../../auth/state/useAuth'
-import type {Chat} from '../api/chatApi'
-import ChatArchiveModal from './ChatArchiveModal'
+
 import ChatHistoryRow from '../ui/ChatHistoryRow'
+
+import {groupHistory} from '../lib/chatHistoryDisplay'
 import type {ChatPageController} from './useChatPageController'
 
 type ChatSidebarProps = {
@@ -22,7 +23,7 @@ type ChatSidebarProps = {
         | 'moreChatsLoading'
         | 'clock'
         | 'handleCreateChat'
-        | 'handleArchiveChat'
+        | 'setSelectedTrustItem'
         | 'setChatToRename'
         | 'setChatToArchive'
         | 'openChat'
@@ -44,29 +45,21 @@ export default function ChatSidebar({controller}: ChatSidebarProps) {
         moreChatsLoading,
         clock,
         handleCreateChat,
-        handleArchiveChat,
         setChatToRename,
         setChatToArchive,
         openChat,
         loadMoreChats,
-        setReloadToken,
     } = controller
 
+    const canRequest = useContext(ErasureEntryContext)
     const [creating, setCreating] = useState(false)
-    const [archiveOpen, setArchiveOpen] = useState(false)
-    const [eraseTarget, setEraseTarget] = useState<Chat | null>(null)
-    const [archiveSelection, setArchiveSelection] = useState<string | undefined>()
-    const {currentUser} = useAuth()
-    const canErase = currentUser?.roles.includes('ADMIN') ?? false
+    const [query, setQuery] = useState('')
+    const groups = groupHistory(chats, query, clock)
     const [title, setTitle] = useState('')
     const [error, setError] = useState('')
     const titleId = useId()
     const hintId = useId()
     const titleRef = useRef<HTMLInputElement>(null)
-    const archiveChanged = useCallback(() => {
-        setReloadToken(value => value + 1)
-    }, [setReloadToken])
-
     async function submit(event: SubmitEvent<HTMLFormElement>) {
         event.preventDefault()
         const normalized = title.replace(/\s+/g, ' ').trim()
@@ -85,7 +78,7 @@ export default function ChatSidebar({controller}: ChatSidebarProps) {
     }
 
     return (
-        <aside className="card sidebar chat-sidebar">
+        <aside id="chat-directory" className="card sidebar chat-sidebar">
             <button
                 type="button"
                 onClick={() => {
@@ -97,7 +90,7 @@ export default function ChatSidebar({controller}: ChatSidebarProps) {
             >
                 {chatCreating
                     ? 'Создание...'
-                    : 'Создать чат'}
+                    : 'Новый чат'}
             </button>
 
             {creating && (
@@ -135,71 +128,25 @@ export default function ChatSidebar({controller}: ChatSidebarProps) {
                 </Modal>
             )}
 
-            <button type="button" className="secondary-button"
-                    onClick={() => {
-                        setArchiveSelection(undefined)
-                        setArchiveOpen(true)
-                    }}>Архив чатов
-            </button>
-            {eraseTarget && canErase && <ConfirmDialog
-                title="Перейти к удалению содержимого?"
-                message={`Чат «${eraseTarget.title}» сначала будет архивирован. `
-                    + 'Несохранённые черновики будут удалены. '
-                    + 'Удаление содержимого требует отдельной проверки сервера и подтверждения.'}
-                confirmText="Архивировать и продолжить"
-                loading={archivingChatId === eraseTarget.id}
-                onCancel={() => setEraseTarget(null)}
-                onConfirm={async () => {
-                    if (!await handleArchiveChat(eraseTarget)) {
-                        throw new Error('Дождитесь завершения запроса.')
-                    }
-                    setArchiveSelection(eraseTarget.id)
-                    setEraseTarget(null)
-                    setArchiveOpen(true)
-                }}
-            />}
-            {archiveOpen && <ChatArchiveModal
-                onClose={() => setArchiveOpen(false)}
-                onChanged={archiveChanged}
-                initialChatId={archiveSelection}
-            />}
-            <div className="chat-sidebar__heading">
-                <div>
-                    <span className="chat-sidebar__eyebrow">История</span>
-                    <h2>Ваши чаты</h2>
-                </div>
-                <span className="chat-count">{chats.length}</span>
-            </div>
-
+            <input type="search" className="chat-history-search" aria-label="Поиск по истории чатов"
+                placeholder="Поиск по чатам" value={query} onChange={event => setQuery(event.target.value)} />
             <div className="chat-list">
-                {chatsLoading && (
-                    <p className="muted">
-                        Загрузка чатов...
-                    </p>
-                )}
-
-                {!chatsLoading
-                    && chats.length === 0
-                    && (
-                        <p>Чатов пока нет.</p>
-                    )}
-
-                {chats.map((chat) => (
-                    <ChatHistoryRow
-                        key={chat.id}
-                        chat={chat}
-                        active={activeChat?.id === chat.id}
-                        pending={pendingTurns[chat.id]}
-                        now={clock}
-                        opening={openingChatId === chat.id}
-                        archiving={archivingChatId === chat.id}
-                        onOpen={(chatId) => void openChat(chatId)}
-                        onRename={setChatToRename}
-                        onArchive={setChatToArchive}
-                        onErase={canErase ? setEraseTarget : undefined}
-                    />
-                ))}
-
+                {chatsLoading && <p className="muted" role="status">Загрузка чатов…</p>}
+                {!chatsLoading && chats.length === 0 && <p>Чатов пока нет.</p>}
+                {!chatsLoading && chats.length > 0 && groups.length === 0 &&
+                    <p role="status">В загруженных чатах ничего не найдено.</p>}
+                {groups.map(group => <section key={group.label} className="chat-history-group" aria-label={group.label}>
+                    <h3>{group.label}</h3>
+                    {group.items.map(chat => (
+                        <ChatHistoryRow key={chat.id} chat={chat} active={activeChat?.id === chat.id}
+                            pending={pendingTurns[chat.id]} now={clock} opening={openingChatId === chat.id}
+                            archiving={archivingChatId === chat.id} onOpen={id => void openChat(id)}
+                            onRename={setChatToRename} onArchive={setChatToArchive} />
+                    ))}
+                </section>)}
+                {query.trim() && chatHasNext && <p className="muted chat-search-note">
+                    Поиск по загруженным чатам. Загрузите ещё, чтобы расширить поиск.
+                </p>}
                 {chatHasNext && (
                     <button
                         type="button"
@@ -215,6 +162,14 @@ export default function ChatSidebar({controller}: ChatSidebarProps) {
                     </button>
                 )}
             </div>
+            <Link className="chat-sidebar__requests" to="/chat/archive">
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <path d="M2 3h16v4H2zM4 7v10h12V7M8 10h4"/>
+                </svg>Архив чатов</Link>
+            {canRequest && <Link className="chat-sidebar__requests" to="/my/erasure-requests">
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <path d="M4 2h8l4 4v12H4zM11 2v5h5M7 10h6M7 14h4"/>
+                </svg>Мои заявки на удаление</Link>}
         </aside>
     )
 }

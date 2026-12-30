@@ -67,3 +67,4 @@
 .er2-system-grid dd { margin: 0; font-weight: 650; color: #1c2e4c; font-size: 14px; }
 .er2-system-state p { margin: 10px 0 0; font-size: 13px; }
 @media(max-width:520px) { .er2-system-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 1280px) { .data-management-main .er2-center .er2-metrics-grid { grid-template-columns: repeat(4,minmax(0,1fr)); } }

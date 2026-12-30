@@ -257,6 +257,28 @@ describe(
             expect(screen.getByRole('main')).toHaveFocus()
         })
 
+        it.each([ADMIN, SUPER_ADMIN])('сохраняет административные ссылки и границы ролей: $email', async user => {
+            setAuth(user, 'authenticated')
+            renderAt(user === SUPER_ADMIN ? '/admin/dashboard' : '/chat')
+            const admin = await screen.findByRole('button', {name: 'Администрирование'})
+            expect(admin).toHaveAttribute('aria-expanded', 'false')
+            expect(screen.getByRole('link', {name: /Управление данными/})).toHaveAttribute('href', '/admin/erasure')
+            fireEvent.click(admin)
+            expect(screen.getByRole('link', {name: 'Пользователи'})).toHaveAttribute('href', '/admin/users')
+            if (user === SUPER_ADMIN) expect(screen.getByRole('link', {name: 'Организации'})).toHaveAttribute('href', '/admin/organizations')
+            else expect(screen.queryByRole('link', {name: 'Организации'})).not.toBeInTheDocument()
+            fireEvent.keyDown(admin, {key: 'Escape'})
+            expect(admin).toHaveAttribute('aria-expanded', 'false')
+        })
+
+        it('обычному пользователю административное меню недоступно', async () => {
+            setAuth(USER, 'authenticated')
+            renderAt('/chat')
+            await screen.findByTestId('chat-page')
+            expect(screen.queryByRole('button', {name: 'Администрирование'})).not.toBeInTheDocument()
+            expect(screen.queryByRole('link', {name: /Управление данными/})).not.toBeInTheDocument()
+        })
+
         it('Escape закрывает мобильное меню, а ссылка пропуска переводит фокус в main', async () => {
             setAuth(ADMIN, 'authenticated')
             renderAt('/chat')
@@ -577,11 +599,10 @@ describe(
 
                 renderAt(path)
 
+                // Nested lazy layout and page may resolve in separate Suspense passes.
                 expect(
                     await screen
-                        .findByTestId(
-                            testId,
-                        ),
+                        .findByTestId(testId, {}, {timeout: 5000}),
                 ).toBeInTheDocument()
             },
         )

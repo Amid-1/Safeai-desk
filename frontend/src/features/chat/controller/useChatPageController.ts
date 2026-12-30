@@ -32,6 +32,7 @@ export function useChatPageController() {
         chatsLoading: state.chatsLoading,
         moreChatsLoading: state.moreChatsLoading,
         chatCreating: state.chatCreating,
+        archiveHasDraft: Boolean(state.chatToArchive && state.drafts[state.chatToArchive.id]),
         chatToArchive: state.chatToArchive,
         chatToRename: state.chatToRename,
         renamingChatId: state.renamingChatId,

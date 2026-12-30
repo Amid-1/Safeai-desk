@@ -37,7 +37,7 @@ export default function ChatMessageComposer({ controller }: Props) {
                 <label htmlFor="chat-message">Сообщение</label>
                 <textarea
                     id="chat-message"
-                    rows={3}
+                    rows={2}
                     value={activeDraft}
                     onChange={(event) => setDraft(activeChat.id, event.target.value)}
                     onKeyDown={handleTextareaKeyDown}
@@ -46,7 +46,7 @@ export default function ChatMessageComposer({ controller }: Props) {
                     disabled={activeChatBusy || activeChatHasPending}
                     aria-describedby="chat-message-counter"
                 />
-                <small id="chat-message-counter" className="muted">
+                <small hidden={!activeDraft.length} id="chat-message-counter" className="muted">
                     {activeDraft.length}{' / '}{capabilities.maxMessageChars} символов
                 </small>
             </div>
@@ -56,7 +56,10 @@ export default function ChatMessageComposer({ controller }: Props) {
                 onClick={() => void handleSendMessage()}
                 disabled={!canSend}
             >
-                {activeChatBusy ? 'Ожидание...' : 'Отправить'}
+                <span className="chat-hidden-label">{activeChatBusy ? 'Ожидание...' : 'Отправить'}</span>
+                <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                    <path d="M12 20V4m-7 7 7-7 7 7"/>
+                </svg>
             </button>
         </div>
     )

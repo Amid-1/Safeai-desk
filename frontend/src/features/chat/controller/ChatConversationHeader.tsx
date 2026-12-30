@@ -1,50 +1,27 @@
 // frontend/src/features/chat/controller/ChatConversationHeader.tsx
+import ChatHero from './ChatHero'
 import ErasureRequestLink from '../../../shared/ui/ErasureRequestLink'
-import type { ChatPageController } from './useChatPageController'
-import ChatTitleEditor from '../ui/ChatTitleEditor'
-import { CHAT_TRUST_ITEMS } from './chatTrustInfo'
-import { isMockModel } from '../lib/chatPage.helpers'
+import ActionDisclosure from '../../../shared/ui/ActionDisclosure'
+import type {ChatPageController} from './useChatPageController'
+import {isSafeToPrepareNewRequest} from '../lib/chatPage.helpers'
 
-type Props = {
-    controller: ChatPageController
-}
-
-export default function ChatConversationHeader({ controller }: Props) {
-    const { activeChat, lastAssistantModel, handleRenameChat, setSelectedTrustItem } = controller
+export default function ChatConversationHeader({controller}: {controller: ChatPageController}) {
+    const {activeChat, pendingTurns, archivingChatId, openingChatId, setChatToRename, setChatToArchive} = controller
     if (!activeChat) return null
+    const pending = pendingTurns[activeChat.id]
+    const blocked = Boolean(pending && !isSafeToPrepareNewRequest(pending.status))
+        || archivingChatId === activeChat.id || openingChatId === activeChat.id
 
-    const modelIsMock = lastAssistantModel != null && isMockModel(lastAssistantModel)
-
-    return (
-        <div className="chat-panel__header">
-            <div>
-                <ChatTitleEditor
-                    key={activeChat.id}
-                    title={activeChat.title}
-                    onSave={handleRenameChat}
-                />
-            </div>
-            <div className="chat-panel__indicators">
-                <ErasureRequestLink target={{ type: 'CHAT', id: activeChat.id }} />
-                {lastAssistantModel && (
-                    <span
-                        className={modelIsMock
-                            ? 'chat-panel__model-badge chat-panel__model-badge--mock'
-                            : 'chat-panel__model-badge'}
-                        title={`Модель последнего ответа: ${lastAssistantModel}`}
-                    >
-                        {modelIsMock ? 'Тестовый ответ' : 'Ответ AI-модели'}
-                    </span>
-                )}
-                <button
-                    type="button"
-                    className="chat-panel__status"
-                    onClick={() => setSelectedTrustItem(CHAT_TRUST_ITEMS[0])}
-                    title="Информация об изоляции и защите данных"
-                >
-                    О защите данных
-                </button>
-            </div>
-        </div>
-    )
+    return <div className="chat-panel__header">
+        <div><h2 title={activeChat.title}>{activeChat.title}</h2></div>
+        <ChatHero onSelectTrustItem={controller.setSelectedTrustItem}/>
+        <ActionDisclosure key={activeChat.id} label="Действия с открытым чатом" text={<span aria-hidden="true">⋯</span>}
+            className="chat-header-actions">
+            <button type="button" onClick={() => setChatToRename(activeChat)}>Переименовать</button>
+            <button type="button" disabled={blocked}
+                    onClick={() => setChatToArchive(activeChat)}>Архивировать…</button>
+            {!blocked && <ErasureRequestLink target={{type: 'CHAT', id: activeChat.id}} />}
+            {blocked && <small>Дождитесь завершения текущего действия.</small>}
+        </ActionDisclosure>
+    </div>
 }

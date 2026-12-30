@@ -50,7 +50,7 @@ export function createDirectoryActions(deps: Pick<ChatControllerDependencies,
     | 'sendInFlightRef'
     | 'reconciliationControllersRef'
 >) {
-    const { chats, activeChat, pendingTurns, moreChatsLoading, chatToRename, renamingChatId, archivingChatId, chatPage, chatHasNext, openRequestSequenceRef, historyRequestSequenceRef, openControllerRef, historyControllerRef, createInFlightRef, pendingTurnsRef, activeChatRef, scrollIntentRef, setChats, setActiveChat, setDrafts, setListError, setMoreChatsLoading, setChatCreating, setChatToArchive, setRenamingChatId, setArchivingChatId, setOpeningChatId, setHistoryLoading, setChatPage, setChatHasNext, setHistoryPage, setHistoryHasNext, chatPageSize, openChat } = deps
+    const { chats, activeChat, pendingTurns, moreChatsLoading, chatToRename, renamingChatId, archivingChatId, chatPage, chatHasNext, openRequestSequenceRef, historyRequestSequenceRef, openControllerRef, historyControllerRef, createInFlightRef, pendingTurnsRef, activeChatRef, scrollIntentRef, setChats, setActiveChat, setDrafts, setListError, setMoreChatsLoading, setChatCreating, setChatToArchive, setRenamingChatId, setArchivingChatId, setOpeningChatId, setHistoryLoading, setChatPage, setChatHasNext, setHistoryPage, setHistoryHasNext, chatPageSize } = deps
 
     async function loadMoreChats() {
         if (
@@ -243,10 +243,7 @@ export function createDirectoryActions(deps: Pick<ChatControllerDependencies,
                 deps.setChatError('')
                 deps.setSendError('')
                 setActiveChat(null)
-                const nextChat = remainingChats[0]
-                if (nextChat) {
-                    await openChat(nextChat.id)
-                }
+
             }
             return true
         } catch (error) {

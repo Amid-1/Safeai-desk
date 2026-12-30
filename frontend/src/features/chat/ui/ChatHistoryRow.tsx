@@ -20,9 +20,7 @@ import {
     getPendingLabel,
     getPendingShortLabel,
 } from '../lib/chatPageSupport'
-import {
-    formatDateTime,
-} from '../../../shared/lib/format'
+import {historyTime} from '../lib/chatHistoryDisplay'
 import ErasureRequestLink from '../../../shared/ui/ErasureRequestLink'
 import './ChatHistoryRow.css'
 
@@ -36,7 +34,6 @@ type ChatHistoryRowProps = {
     onOpen: (chatId: string) => void
     onRename: (chat: Chat) => void
     onArchive: (chat: Chat) => void
-    onErase?: (chat: Chat) => void
 }
 
 /**
@@ -53,7 +50,6 @@ export default function ChatHistoryRow({
     onOpen,
     onRename,
     onArchive,
-    onErase,
 }: ChatHistoryRowProps) {
     const blocked = Boolean(pending && !isSafeToPrepareNewRequest(pending.status))
     const [actionsOpen, setActionsOpen] = useState(false)
@@ -65,6 +61,8 @@ export default function ChatHistoryRow({
         if (!actionsOpen) {
             return
         }
+
+        rowRef.current?.querySelector('.chat-history-actions')?.scrollIntoView?.({block: 'nearest'})
 
         function closeOnOutsideClick(event: PointerEvent) {
             if (event.target instanceof Node
@@ -101,13 +99,17 @@ export default function ChatHistoryRow({
                 onClick={() => onOpen(chat.id)}
                 title={`Открыть чат «${chat.title}»`}
                 aria-label={`Открыть чат «${chat.title}»`}
+                aria-current={active ? 'true' : undefined}
             >
-                <span className="chat-item__icon" aria-hidden="true">✦</span>
+                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+                     strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 17V5q0-2 2-2h10q2 0 2 2v8q0 2-2 2H6Z"/>
+                </svg>
                 <span className="chat-item__body">
                     <strong title={chat.title}>
                         {opening ? 'Открытие...' : chat.title}
                     </strong>
-                    <small>{formatDateTime(chat.updatedAt)}</small>
+                    <small>{historyTime(chat.updatedAt)}</small>
                     {pending && (
                         <span
                             className="chat-item__pending"
@@ -146,7 +148,9 @@ export default function ChatHistoryRow({
                             onRename(chat)
                         }}
                     >
-                        Переименовать
+                        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+                            <path d="M3 17l1-4L14 3l3 3L7 16zM12 5l3 3"/>
+                        </svg>Переименовать
                     </button>
                     <button
                         type="button"
@@ -159,20 +163,11 @@ export default function ChatHistoryRow({
                             onArchive(chat)
                         }}
                     >
-                        Архивировать
+                        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+                            <path d="M2 3h16v4H2zM4 7v10h12V7M8 10h4"/>
+                        </svg>Архивировать…
                     </button>
                     {!blocked && !archiving && !opening && <ErasureRequestLink target={{ type: 'CHAT', id: chat.id }} />}
-                    {onErase && <button
-                        type="button"
-                        className="chat-delete-action"
-                        disabled={blocked || archiving}
-                        onClick={() => {
-                            setActionsOpen(false)
-                            onErase(chat)
-                        }}
-                    >
-                        Удалить содержимое…
-                    </button>}
                     {blocked && (
                         <small>Архивировать чат можно, когда определится результат запроса.</small>
                     )}

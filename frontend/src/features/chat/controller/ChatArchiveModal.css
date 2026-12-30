@@ -122,3 +122,82 @@
 .chat-archive__separate-erasure > strong { font-size: 13px; }
 .chat-archive__separate-erasure > p { font-size: 12px; line-height: 1.5; margin: 5px 0 9px; }
 .chat-archive__blocked { color: #814812; background: #fff4e5; border-radius: 8px; padding: 9px 10px; overflow-wrap: anywhere; }
+/* Privileged archive actions remain separate from routine restoration/intake. */
+.chat-archive__messages { border-color: #e3e8ef; background: #fafbfd; }
+.chat-archive__message { white-space: normal; }
+.chat-archive__message p { white-space: pre-wrap; margin: 8px 0; }
+.chat-archive__message .message__demo-badge { margin-left: 8px; }
+.chat-archive__separate-erasure { border-color: #ead7da; background: #fffafa; }
+.chat-archive__confirm-delete { background: #b4232d; }
+.chat-archive__confirm-delete:hover:not(:disabled) { background: #941b26; }
+@media (max-width: 650px) {
+    .chat-archive__layout { max-height: none; }
+    .chat-archive__details { overflow: visible; padding: 0; }
+    .chat-archive__actions > * { max-width: 100%; }
+}
+
+.chat-archive__directory {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.chat-archive__directory > input { width: 100%; min-width: 0; min-height: 40px; }
+.chat-archive__list { min-height: 0; }
+.chat-archive__request {
+    margin-top: 14px;
+    padding: 12px;
+    border: 1px solid #dce5f2;
+    border-radius: 10px;
+    background: #f7f9fd;
+}
+.chat-archive__request > strong { font-size: 13px; }
+.chat-archive__request > p { font-size: 12px; margin: 5px 0 9px; }
+.chat-archive__request .erasure-context-link {
+    display: inline-block;
+    color: #2455bb;
+    font-weight: 650;
+    overflow-wrap: anywhere;
+}
+
+.content:has(.archive-page), .content:has(#new-case-title) { background: white; }
+.archive-page { max-width: 1400px; margin: auto; padding: clamp(12px,3vw,48px); overflow-wrap: anywhere; }
+.archive-page .archive-back { padding-left: 0; background: transparent; color: #2449bf; }
+.archive-page h1 { margin: 22px 0 0; }
+.archive-page .chat-archive__layout { border-top: 1px solid #dde4ee; padding-top: 24px; max-height: none; }
+.archive-page .chat-archive__list { max-height: 55vh; }
+.archive-page .chat-archive__list button { padding: 15px; border: none; background: white; }
+.archive-page .chat-archive__list button[aria-pressed=true] { background: #eaf0ff; color: #2648c3; }
+.archive-page .chat-archive__messages { border: none; background: white; padding: 0; max-height: 44vh; }
+.archive-page .chat-archive__request { border: none; border-top: 1px solid #dde4ee; border-radius: 0; background: white; }
+.archive-page .chat-archive__separate-erasure { background: #f8fafc; border-color: #dde4ee; padding: 20px; }
+.archive-page section > strong { font-size: 17px; }
+.archive-page section > p { font-size: 15px; }
+.chat-archive__erase > p { background: #f5f7fb; padding: 16px; line-height: 1.65; }
+.chat-archive__erase strong { overflow-wrap: anywhere; }
+@media(min-width: 800px) {
+    .archive-page .chat-archive__directory { border-right: 1px solid #dde4ee; padding-right: 24px; }
+    .archive-page .chat-archive__details { padding-left: 24px; display: grid; grid-template-columns: minmax(0,1fr) auto; align-content: start; gap: 16px; }
+    .archive-page .chat-archive__details > * { grid-column: 1 / -1; }
+    .archive-page .chat-archive__details > h3 { grid-area: 1 / 1; }
+    .archive-page .chat-archive__details > .chat-archive__actions { grid-area: 1 / 2; }
+}
+
+.archive-page { padding-top: 12px; }
+.archive-page .chat-archive > .muted, .archive-page .chat-archive__details .muted { font-weight: 400; color: #52647a; }
+.archive-page .chat-archive__list strong { font-weight: 500; }
+.archive-page .chat-archive__list [aria-pressed=true] strong { font-weight: 650; }
+.archive-page .chat-archive__request .erasure-context-link,
+.archive-page .chat-archive__separate-erasure .chat-delete-action {
+    padding: 11px 16px; border: 1px solid #cbd6e5; border-radius: 9px; color: #344b6b;
+    background: white; text-decoration: none; font-size: 14px; font-weight: 550; text-align: center;
+}
+.archive-page .chat-archive__separate-erasure .chat-delete-action:hover:not(:disabled),
+.archive-page .chat-archive__request a:hover { background: #eef4ff; color: #2549bb; }
+@media(min-width: 1100px) {
+    .archive-page .chat-archive__details > section { display: grid; grid-template-columns: 1fr minmax(160px,35%); column-gap: 22px; align-items: center; }
+    .archive-page .chat-archive__details > section > p { grid-column: 1; }
+    .archive-page .chat-archive__details > section > :is(button,a) { grid-area: 1 / 2 / 3; }
+    .archive-page .chat-archive__details > section > .chat-archive__blocked { grid-column: 1 / -1; }
+}

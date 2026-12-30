@@ -2,6 +2,7 @@
 // ============================================================
 // frontend/src/features/chat/controller/ChatPageDialogs.tsx
 // ============================================================
+import {useNavigate} from 'react-router-dom'
 import type {ChatPageController} from './useChatPageController'
 import ChatTitleEditor from '../ui/ChatTitleEditor'
 import Modal from '../../../shared/ui/Modal'
@@ -13,6 +14,7 @@ type ChatPageDialogsProps = {
         | 'renamingChatId'
         | 'setChatToRename'
         | 'handleRenameFromHistory'
+        | 'archiveHasDraft'
         | 'chatToArchive'
         | 'archivingChatId'
         | 'setChatToArchive'
@@ -23,6 +25,7 @@ type ChatPageDialogsProps = {
 }
 
 export default function ChatPageDialogs({controller}: ChatPageDialogsProps) {
+    const navigate = useNavigate()
     const {
         chatToRename,
         renamingChatId,
@@ -63,19 +66,17 @@ export default function ChatPageDialogs({controller}: ChatPageDialogsProps) {
 
             {chatToArchive && (
                 <ConfirmDialog
-                    title="Архивировать чат?"
-                    message={
-                        `Чат «${chatToArchive.title}» исчезнет из рабочего списка. `
-                        + 'Сохранённая история останется в архиве. Несохранённые черновики будут удалены.'
-                    }
-                    confirmText="Архивировать"
-                    danger
+                    title="Архивировать чат?" className="archive-confirm"
+                    message={<>Чат «{chatToArchive.title.trim()}» переместится в архив. Вы сможете восстановить его со всеми сообщениями.
+                        {controller.archiveHasDraft && <span className="archive-warning">Несохранённый черновик этого чата будет удалён.</span>}</>}
+                    confirmText="Архивировать чат"
                     loading={archivingChatId === chatToArchive.id}
                     onCancel={() => setChatToArchive(null)}
                     onConfirm={async () => {
                         if (!await handleArchiveChat(chatToArchive)) {
                             throw new Error('Дождитесь завершения запроса.')
                         }
+                        await navigate('/chat/archive', {state: {archivedChatId: chatToArchive.id}})
                     }}
                 />
             )}

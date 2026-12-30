@@ -1,6 +1,6 @@
 // frontend/src/features/erasure/ui/ErasureRequestsWorkspace.test.tsx
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { ErasureRequestsWorkspace } from './ErasureRequestsWorkspace'
 import * as api from '../api/erasureApi'
@@ -60,9 +60,16 @@ describe('R1a user interface', () => {
     it('clearly refuses to promise physical deletion', async () => {
         render(<MemoryRouter><ErasureRequestsWorkspace user={user} /></MemoryRouter>)
         expect(await screen.findByText('Заявок пока нет.')).toBeInTheDocument()
-        expect(screen.getByText(/Исполнение пока не включено/)).toBeInTheDocument()
-        expect(screen.getByText(/не будут физически удалены/)).toBeInTheDocument()
+        expect(await screen.findByText(/Рассмотрение и удаление данных по заявкам пока недоступны/)).toBeInTheDocument()
         expect(screen.queryByText('Удалить навсегда')).not.toBeInTheDocument()
+    })
+
+    it('does not advertise intake when the server has paused new requests', async () => {
+        vi.mocked(loadCapabilities).mockResolvedValue({platform: false, tenantRegistry: false,
+            personalRequests: true, reviewQueue: false, requestsEnabled: false, approvalsEnabled: false})
+        render(<MemoryRouter><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
+        expect(await screen.findByText(/Подача новых заявок сейчас недоступна/)).toBeInTheDocument()
+        expect(screen.queryByText(/Сейчас заявки можно подать/)).not.toBeInTheDocument()
     })
 
     it('does not offer tenant offboarding to ordinary users', async () => {
@@ -78,7 +85,7 @@ describe('R1a user interface', () => {
             fireEvent.change(screen.getByLabelText('Что вы хотите удалить'),
                 { target: { value: 'KNOWLEDGE_DOCUMENT' } })
         })
-        expect(screen.getByRole('button', { name: 'Проверить запрос' })).toBeDisabled()
+        expect(screen.getByRole('button', { name: 'Проверить данные' })).toBeDisabled()
     })
 
     it('shows an error instead of claiming success when loading fails', async () => {
@@ -87,14 +94,14 @@ describe('R1a user interface', () => {
         await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
         expect(screen.queryByText('Заявка зарегистрирована.')).not.toBeInTheDocument()
         expect(screen.queryByText('Заявок пока нет.')).not.toBeInTheDocument()
-        expect(screen.queryByRole('button', {name: 'Отозвать'})).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', {name: 'Отозвать заявку'})).not.toBeInTheDocument()
     })
 
     it('does not expose submit or withdraw actions without a case', async () => {
         render(<MemoryRouter><ErasureRequestsWorkspace user={user} /></MemoryRouter>)
         await screen.findByText('Заявок пока нет.')
         expect(screen.queryByRole('button', { name: 'Подать заявку' })).not.toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: 'Отозвать' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Отозвать заявку' })).not.toBeInTheDocument()
     })
 
     it('offers only server-returned chat choices, never manual UUID input', async () => {
@@ -104,10 +111,29 @@ describe('R1a user interface', () => {
             { target: { value: 'CHAT' } })
         expect(await screen.findByRole('option', { name: 'Рабочий чат' })).toBeInTheDocument()
         expect(screen.queryByLabelText('UUID')).not.toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Проверить запрос' })).toBeDisabled()
-        fireEvent.change(screen.getByLabelText('Мой чат'),
+        expect(screen.getByRole('button', { name: 'Проверить данные' })).toBeDisabled()
+        fireEvent.change(screen.getByLabelText('Чат'),
             { target: { value: 'a8517423-018f-412b-95a2-9c79748bf19a' } })
-        expect(screen.getByRole('button', { name: 'Проверить запрос' })).toBeEnabled()
+        expect(screen.getByRole('button', { name: 'Проверить данные' })).toBeEnabled()
+    })
+
+    it('withdraws only after explicit confirmation in the dialog', async () => {
+        const item: api.CaseView = {
+            requestId: user.organizationId, resourceId: user.id, resourceType: 'USER_ACCOUNT',
+            operation: 'DELETE_ACCOUNT', scope: 'PERSONAL_DATA_AND_ACCESS', version: 1,
+            createdAt: new Date().toISOString(), state: 'SUBMITTED', executionStarted: false, completionProven: false,
+        }
+        vi.mocked(api.loadMine).mockResolvedValue([item])
+        vi.mocked(api.withdrawCase).mockResolvedValue({...item, state: 'WITHDRAWN'})
+        render(<MemoryRouter><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
+        const button = await screen.findByRole('button', {name: 'Отозвать заявку'})
+        fireEvent.click(button)
+        fireEvent.click(within(await screen.findByRole('dialog')).getByText('Отмена'))
+        expect(api.withdrawCase).not.toHaveBeenCalled()
+        fireEvent.click(button)
+        fireEvent.click(within(await screen.findByRole('dialog')).getByText('Отозвать заявку'))
+        expect(await screen.findByText('Заявка отозвана.')).toBeVisible()
+        expect(api.withdrawCase).toHaveBeenCalledWith(item)
     })
 
     it('creates a preview only for an authorized server response', async () => {
@@ -118,11 +144,38 @@ describe('R1a user interface', () => {
         })
         render(<MemoryRouter><ErasureRequestsWorkspace user={user} /></MemoryRouter>)
         await screen.findByText('Заявок пока нет.')
-        fireEvent.click(screen.getByRole('button', { name: 'Проверить запрос' }))
-        expect(await screen.findByText(/Предпросмотр готов/)).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Проверить данные' }))
+        expect(await screen.findByText(/Данные проверены/)).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Создать черновик' })).toBeEnabled()
         expect(vi.mocked(api.createDraft)).not.toHaveBeenCalled()
     })
+    it('keeps the exact created draft in the form until explicit submission', async () => {
+        const draft: api.CaseView = {
+            requestId: user.organizationId, resourceId: user.id, resourceType: 'USER_ACCOUNT',
+            operation: 'DELETE_ACCOUNT', scope: 'PERSONAL_DATA_AND_ACCESS', version: 1,
+            createdAt: new Date().toISOString(), state: 'DRAFT', executionStarted: false, completionProven: false,
+        }
+        vi.mocked(api.previewCase).mockResolvedValue({
+            previewId: user.id, previewDigest: 'a'.repeat(64), expectedResourceVersion: 0,
+            expiresAt: new Date(Date.now() + 60000).toISOString(), executionAvailable: false,
+        })
+        vi.mocked(api.createDraft).mockResolvedValue(draft)
+        vi.mocked(api.submitDraft).mockResolvedValue({...draft, state: 'SUBMITTED'})
+        render(<MemoryRouter><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
+        await screen.findByText('Заявок пока нет.')
+        const form = within(screen.getByRole('region', {name: 'Новая заявка'}))
+        fireEvent.click(form.getByText('Проверить данные'))
+        vi.mocked(api.loadMine).mockResolvedValue([{...draft, requestId: user.id}, draft])
+        fireEvent.click(await form.findByText('Создать черновик'))
+        const submit = await form.findByText('Подать заявку')
+        await waitFor(() => expect(submit).toBeEnabled())
+        expect(api.submitDraft).not.toHaveBeenCalled()
+        vi.mocked(api.loadMine).mockResolvedValue([{...draft, state: 'SUBMITTED'}])
+        fireEvent.click(submit)
+        expect(await form.findByText(/Заявка зарегистрирована/)).toBeVisible()
+        expect(api.submitDraft).toHaveBeenCalledExactlyOnceWith(draft)
+    })
+
     it('preserves a contextual archived chat absent from the active list without auto-submission', async () => {
         const id = '33333333-3333-4333-8333-333333333333'
         render(<MemoryRouter initialEntries={[{ pathname: '/my/erasure-requests', state: { erasureTarget: { type: 'CHAT', id }, from: '/chat' } }]}>
@@ -130,7 +183,7 @@ describe('R1a user interface', () => {
         </MemoryRouter>)
         await screen.findByRole('option', { name: 'Рабочий чат' })
         expect(screen.getByRole('option', { name: 'Чат из карточки' })).toBeInTheDocument()
-        expect(screen.getByLabelText('Мой чат')).toHaveValue(id)
+        expect(screen.getByLabelText('Чат')).toHaveValue(id)
         expect(api.previewCase).not.toHaveBeenCalled()
         expect(api.createDraft).not.toHaveBeenCalled()
         expect(api.submitDraft).not.toHaveBeenCalled()
@@ -141,7 +194,7 @@ describe('R1a user interface', () => {
             <ErasureRequestsWorkspace user={user} />
         </MemoryRouter>)
         await screen.findByRole('option', { name: 'Рабочий чат' })
-        expect(screen.getByLabelText('Мой чат')).toHaveValue(id)
+        expect(screen.getByLabelText('Чат')).toHaveValue(id)
         expect(api.previewCase).not.toHaveBeenCalled()
         expect(api.createDraft).not.toHaveBeenCalled()
         expect(api.submitDraft).not.toHaveBeenCalled()
@@ -154,7 +207,7 @@ describe('R1a user interface', () => {
         vi.mocked(getArchivedChats).mockResolvedValue(page)
         render(<MemoryRouter initialEntries={[{pathname: '/my/erasure-requests', state: {erasureTarget: {type: 'CHAT', id}}}]}><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
         expect(await screen.findByRole('option', {name: archived.title})).toBeInTheDocument()
-        expect(screen.getByLabelText('Мой чат')).toHaveValue(id)
+        expect(screen.getByLabelText('Чат')).toHaveValue(id)
         expect(api.previewCase).not.toHaveBeenCalled()
         expect(api.createDraft).not.toHaveBeenCalled()
         expect(api.submitDraft).not.toHaveBeenCalled()
@@ -165,13 +218,13 @@ describe('R1a user interface', () => {
         vi.mocked(api.loadMine).mockResolvedValue([{requestId, resourceId: user.id, resourceType: 'USER_ACCOUNT', operation: 'DELETE_ACCOUNT', scope: 'PERSONAL_DATA_AND_ACCESS', state: 'SUBMITTED', version: 1, createdAt: '2026-11-01T12:00:00Z', executionStarted: false, completionProven: false}])
         vi.mocked(loadCapabilities).mockResolvedValue({platform: false, tenantRegistry: false, personalRequests: true, reviewQueue: false, requestsEnabled: true, approvalsEnabled})
         render(<MemoryRouter><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
-        await screen.findByText('Заявка зарегистрирована')
+        await screen.findByText('Зарегистрирована')
         if (approvalsEnabled) expect(await screen.findByRole('link', {name: 'История рассмотрения'})).toHaveAttribute('href', `/my/erasure-requests/${requestId}`)
         else {
             expect(screen.queryByRole('link', {name: 'История рассмотрения'})).not.toBeInTheDocument()
-            expect(await screen.findByText('Рассмотрение пока недоступно.')).toBeInTheDocument()
+            expect(await screen.findByText(/Рассмотрение и удаление данных по заявкам пока недоступны/)).toBeInTheDocument()
         }
-        expect(screen.getByRole('button', {name: 'Отозвать'})).toBeEnabled()
+        expect(screen.getByRole('button', {name: 'Отозвать заявку'})).toBeEnabled()
     })
 
     it('does not offer a review link when the capability request fails', async () => {
@@ -179,9 +232,9 @@ describe('R1a user interface', () => {
         vi.mocked(api.loadMine).mockResolvedValue([{requestId, resourceId: user.id, resourceType: 'USER_ACCOUNT', operation: 'DELETE_ACCOUNT', scope: 'PERSONAL_DATA_AND_ACCESS', state: 'SUBMITTED', version: 1, createdAt: '2026-11-01T12:00:00Z', executionStarted: false, completionProven: false}])
         vi.mocked(loadCapabilities).mockRejectedValue(new Error('unavailable'))
         render(<MemoryRouter><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
-        await screen.findByText('Доступ к рассмотрению не подтверждён. Обновите список.')
+        await screen.findByText(/Доступ к рассмотрению не подтверждён\. Обновите список\./)
         expect(screen.queryByRole('link', {name: 'История рассмотрения'})).not.toBeInTheDocument()
-        expect(screen.getByRole('button', {name: 'Отозвать'})).toBeEnabled()
+        expect(screen.getByRole('button', {name: 'Отозвать заявку'})).toBeEnabled()
     })
 
 })

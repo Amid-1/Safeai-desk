@@ -29,6 +29,7 @@ import type {UserRole} from '../shared/api/types'
 import {AuthProvider} from '../features/auth/state/AuthContext'
 import {useAuth} from '../features/auth/state/useAuth'
 import {ErrorState, LoadingState} from '../shared/ui/StateBlock'
+import ActionDisclosure from '../shared/ui/ActionDisclosure'
 import {roleLabel} from '../shared/lib/roleLabel'
 
 const MAIN_CONTENT_ID = 'main-content'
@@ -315,6 +316,12 @@ function AppLayout() {
         }
     }
 
+    function navigateFromAdmin(event: MouseEvent<HTMLAnchorElement>) {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        closeMenuOnNavigate(event)
+        mainRef.current?.focus()
+    }
+
     const isAuthenticated = authStatus === 'authenticated' && currentUser?.enabled === true
     // The static route elements must never retain a page from another session scope.
     // Keep the key stable for ordinary navigation and same-scope profile refreshes.
@@ -445,13 +452,6 @@ function AppLayout() {
                                     </NavLink>
                                 )}
 
-                                {isAuthenticated && (
-                                    <NavLink to="/settings/privacy" className={getNavLinkClass}
-                                             onClick={closeMenuOnNavigate}>
-                                        Приватность
-                                    </NavLink>
-                                )}
-
                                 {canAccessKnowledge && (
                                     <NavLink
                                         to="/knowledge"
@@ -462,13 +462,39 @@ function AppLayout() {
                                     </NavLink>
                                 )}
 
+                                {isAuthenticated && (
+                                    <NavLink to="/settings/privacy" className={getNavLinkClass}
+                                             onClick={closeMenuOnNavigate}>
+                                        Приватность
+                                    </NavLink>
+                                )}
+
                                 {canAccessAdmin && (
-                                    <>
+                                    <NavLink to='/admin/erasure'
+                                             className={({isActive}) => getNavLinkClass({
+                                                 isActive: isActive
+                                                     || location.pathname === '/admin/retention'
+                                                     || location.pathname.startsWith('/admin/erasure/')
+                                             })}
+                                             onClick={closeMenuOnNavigate}>
+                                        Управление данными
+                                        {notifications?.registryCount != null && notifications.registryCount > 0 &&
+                                            <span className="erasure-menu-count"
+                                                  title={canAccessOrganizations ? "Ожидают рассмотрения или передачи на рассмотрение" : "Зарегистрированные заявки организации"}>{notifications.registryCount}</span>}
+                                    </NavLink>
+                                )}
+
+                                {canAccessAdmin && (
+                                    <ActionDisclosure key={location.key + ':' + actorScope} label="Администрирование"
+                                        text={<>Администрирование <span aria-hidden="true">⌄</span></>}
+                                        active={location.pathname.startsWith('/admin/')
+                                            && !location.pathname.startsWith('/admin/erasure')
+                                            && location.pathname !== '/admin/retention'} className="admin-nav-disclosure">
                                         {canAccessOrganizations && (
                                             <NavLink
                                                 to="/admin/dashboard"
                                                 className={getNavLinkClass}
-                                                onClick={closeMenuOnNavigate}
+                                                onClick={navigateFromAdmin}
                                             >
                                                 Обзор
                                             </NavLink>
@@ -476,7 +502,7 @@ function AppLayout() {
                                         <NavLink
                                             to="/admin/users"
                                             className={getNavLinkClass}
-                                            onClick={closeMenuOnNavigate}
+                                            onClick={navigateFromAdmin}
                                         >
                                             Пользователи
                                         </NavLink>
@@ -485,7 +511,7 @@ function AppLayout() {
                                             <NavLink
                                                 to="/admin/organizations"
                                                 className={getNavLinkClass}
-                                                onClick={closeMenuOnNavigate}
+                                                onClick={navigateFromAdmin}
                                             >
                                                 Организации
                                             </NavLink>
@@ -494,7 +520,7 @@ function AppLayout() {
                                         <NavLink
                                             to="/admin/audit"
                                             className={getNavLinkClass}
-                                            onClick={closeMenuOnNavigate}
+                                            onClick={navigateFromAdmin}
                                         >
                                             Аудит
                                         </NavLink>
@@ -502,64 +528,34 @@ function AppLayout() {
                                         <NavLink
                                             to="/admin/usage"
                                             className={getNavLinkClass}
-                                            onClick={closeMenuOnNavigate}
+                                            onClick={navigateFromAdmin}
                                         >
                                             Использование
-                                        </NavLink>
-
-                                        <NavLink to='/admin/erasure'
-                                                 className={({isActive}) => getNavLinkClass({
-                                                     isActive: isActive
-                                                         || location.pathname === '/admin/retention'
-                                                         || location.pathname.startsWith('/admin/erasure/')
-                                                 })}
-                                                 onClick={closeMenuOnNavigate}>
-                                            Управление данными
-                                            {notifications?.registryCount != null && notifications.registryCount > 0 &&
-                                                <span className="erasure-menu-count"
-                                                      title={canAccessOrganizations ? "Ожидают рассмотрения или передачи на рассмотрение" : "Зарегистрированные заявки организации"}>{notifications.registryCount}</span>}
                                         </NavLink>
 
                                         <NavLink
                                             to="/admin/models"
                                             className={getNavLinkClass}
-                                            onClick={closeMenuOnNavigate}
+                                            onClick={navigateFromAdmin}
                                         >
                                             Модели
                                         </NavLink>
-                                    </>
+                                    </ActionDisclosure>
                                 )}
                             </nav>
 
                             <div className="topbar-user" id="account-controls">
                                 <ErasureNotifications key={notificationScope ?? "anonymous"} feed={notifications}/>
-                                {currentUser && displayRole && (
-                                    <div className="current-user">
-                                        <span>{currentUser.email}</span>
-
-                                        <span
-                                            className={
-                                                displayRole === 'SUPER_ADMIN'
-                                                    ? 'role-badge role-super-admin'
-                                                    : displayRole === 'ADMIN'
-                                                        ? 'role-badge role-admin'
-                                                        : 'role-badge role-user'
-                                            }
-                                        >
-                                    {roleLabel(displayRole)}
-                                </span>
-                                    </div>
-                                )}
-
-                                <button
-                                    type="button"
-                                    disabled={logoutPending}
-                                    onClick={() => void handleLogout()}
-                                >
-                                    {logoutPending
-                                        ? 'Выход...'
-                                        : 'Выйти'}
-                                </button>
+                                <ActionDisclosure key={location.key + actorScope} className="account-menu"
+                                    label="Меню профиля" text={<>
+                                        <span className="account-avatar">{currentUser?.email.slice(0, 2).toUpperCase()}</span>
+                                        <span>{displayRole ? roleLabel(displayRole) : 'Профиль'}</span> ⌄
+                                    </>}>
+                                    <span>{currentUser?.email}</span>
+                                    <button type="button" disabled={logoutPending} onClick={() => void handleLogout()}>
+                                        {logoutPending ? 'Выход...' : 'Выйти'}
+                                    </button>
+                                </ActionDisclosure>
                             </div>
                         </header>
                     )}
@@ -602,6 +598,10 @@ const appRoutes = createRoutesFromElements(
                 </ProtectedRoute>
             }
         />
+
+        <Route path="/chat/archive" element={<ProtectedRoute roles={['ADMIN', 'USER']}>
+            <ChatPage/>
+        </ProtectedRoute>}/>
 
         <Route path="/my/erasure-requests"
                element={<ProtectedRoute roles={['USER', 'ADMIN']}>

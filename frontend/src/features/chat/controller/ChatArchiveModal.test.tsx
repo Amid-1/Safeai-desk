@@ -54,13 +54,13 @@ async function open() {
 }
 
 async function inspect() {
-    fireEvent.click(screen.getByRole('button', { name: /Удалить содержимое чата/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Проверить возможность удаления/ }))
 }
 
 async function confirm() {
     const title = await screen.findByLabelText('Введите точное название чата')
     const phrase = screen.getByLabelText('Введите УДАЛИТЬ НАВСЕГДА')
-    const button = screen.getByRole('button', { name: 'Подтвердить стирание' })
+    const button = screen.getByRole('button', { name: 'Подтвердить удаление' })
     expect(button).toBeDisabled()
     fireEvent.change(title, { target: { value: 'неверное название' } })
     fireEvent.change(phrase, { target: { value: 'УДАЛИТЬ НАВСЕГДА' } })
@@ -88,7 +88,7 @@ describe('ChatArchiveModal', () => {
         await open()
         expect(screen.getByText('hello')).toBeInTheDocument()
         expect(screen.getByText('answer')).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: /Удалить содержимое чата/ })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Проверить возможность удаления/ })).not.toBeInTheDocument()
         expect(listChatErasureOperations).not.toHaveBeenCalled()
         vi.mocked(getArchivedChats).mockResolvedValue(page([]))
         fireEvent.click(screen.getByRole('button', { name: 'Восстановить чат' }))
@@ -96,6 +96,34 @@ describe('ChatArchiveModal', () => {
         expect(restoreChat).toHaveBeenCalledWith(archived.id)
         expect(onChanged).toHaveBeenCalledTimes(1)
         expect(requestChatContentErasure).not.toHaveBeenCalled()
+    })
+
+    it('filters loaded archive titles without reading details or mutating chats', async () => {
+        vi.mocked(getArchivedChats).mockResolvedValue(page([archived, other], 0, true))
+        mount()
+        await screen.findByRole('button', {name: archived.title})
+        const search = screen.getByRole('searchbox', {name: 'Поиск по архиву чатов'})
+        fireEvent.change(search, {target: {value: 'ДРУГОЙ'}})
+        expect(screen.queryByRole('button', {name: archived.title})).not.toBeInTheDocument()
+        expect(screen.getByRole('button', {name: other.title})).toBeInTheDocument()
+        fireEvent.change(search, {target: {value: 'нет совпадений'}})
+        expect(screen.getByText('В загруженных чатах ничего не найдено.')).toBeInTheDocument()
+        expect(screen.getByRole('button', {name: 'Загрузить ещё'})).toBeEnabled()
+        expect(getArchivedChatDetails).not.toHaveBeenCalled()
+        expect(restoreChat).not.toHaveBeenCalled()
+        expect(requestChatContentErasure).not.toHaveBeenCalled()
+    })
+
+    it('labels mock assistant output without removing literal user text', async () => {
+        vi.mocked(getArchivedChatDetails).mockResolvedValue({...archived, messages: [
+            userMessage({content: 'Mock AI provider response: user text'}),
+            assistantMessage({content: 'Mock AI provider response: sample', model: 'mock-safeai'}),
+        ]})
+        mount()
+        await open()
+        expect(screen.getByText('Тестовый ответ')).toBeInTheDocument()
+        expect(screen.getByText('sample')).toBeInTheDocument()
+        expect(screen.getByText('Mock AI provider response: user text')).toBeInTheDocument()
     })
 
     it('allows a requester to navigate from the archive without restore or legacy erasure', async () => {
@@ -109,7 +137,7 @@ describe('ChatArchiveModal', () => {
             <Route path="/my/erasure-requests" element={<Destination />} />
         </Routes></MemoryRouter></ErasureEntryContext.Provider>)
         await open()
-        fireEvent.click(screen.getByRole('link', { name: 'Запросить удаление' }))
+        fireEvent.click(screen.getByRole('link', { name: 'Оформить заявку на удаление чата…' }))
         expect(screen.getByText(`${archived.id} /chat`)).toBeInTheDocument()
         expect(restoreChat).not.toHaveBeenCalled()
         expect(getChatErasureCapability).not.toHaveBeenCalled()
@@ -122,9 +150,9 @@ describe('ChatArchiveModal', () => {
         await open()
         await inspect()
         expect(await screen.findByRole('alert')).toHaveTextContent('Физическое удаление содержимого пока недоступно: обязательные условия хранения и безопасности не подтверждены.')
-        expect(screen.getByRole('region', {name: 'Отдельная операция стирания'})).toContainElement(screen.getByRole('alert'))
+        expect(screen.getByRole('region', {name: 'Удаление содержимого чата'})).toContainElement(screen.getByRole('alert'))
         expect(screen.queryByLabelText('Введите точное название чата')).not.toBeInTheDocument()
-        expect(screen.queryByRole('link', { name: 'Запросить удаление' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('link', { name: 'Оформить заявку на удаление чата…' })).not.toBeInTheDocument()
         expect(requestChatContentErasure).not.toHaveBeenCalled()
     })
 
@@ -195,8 +223,10 @@ describe('ChatArchiveModal', () => {
         await open()
         await inspect()
         await screen.findByLabelText('Введите УДАЛИТЬ НАВСЕГДА')
-        expect(screen.getByRole('button', { name: 'Восстановить чат' })).toBeDisabled()
+        expect(screen.getByRole('dialog', {name: 'Удалить содержимое чата?'})).toBeVisible()
+        expect(screen.queryByRole('button', {name: 'Восстановить чат'})).not.toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+        expect(screen.getByRole('button', {name: 'Восстановить чат'})).toBeEnabled()
         expect(screen.queryByLabelText('Введите УДАЛИТЬ НАВСЕГДА')).not.toBeInTheDocument()
         expect(requestChatContentErasure).not.toHaveBeenCalled()
         expect(screen.getByText('hello')).toBeInTheDocument()
@@ -245,7 +275,7 @@ describe('ChatArchiveModal', () => {
         auth.roles = ['ADMIN', 'SUPER_ADMIN']
         mount()
         await open()
-        expect(screen.queryByRole('button', { name: /Удалить содержимое чата/ })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Проверить возможность удаления/ })).not.toBeInTheDocument()
         expect(listChatErasureOperations).not.toHaveBeenCalled()
     })
 
@@ -271,7 +301,7 @@ describe('ChatArchiveModal', () => {
         await inspect()
         await confirm()
         const retry = await screen.findByRole('button', { name: 'Проверить статус стирания' })
-        expect(screen.queryByRole('button', { name: 'Подтвердить стирание' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Подтвердить удаление' })).not.toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Восстановить чат' })).toBeDisabled()
         fireEvent.click(retry)
         expect(await screen.findByRole('status')).toHaveTextContent('Удаление выполняется')

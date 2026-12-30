@@ -18,6 +18,6 @@ function ContextLink({ target }: { target: ContextTarget }) {
             event.preventDefault()
             void navigate('/my/erasure-requests', { state: { erasureTarget: target, from: location.pathname + location.search, scroll: window.scrollY } })
         }}>
-        Запросить удаление
+        {target.type === 'CHAT' ? 'Оформить заявку на удаление чата…' : 'Оформить заявку на удаление…'}
     </Link>
 }

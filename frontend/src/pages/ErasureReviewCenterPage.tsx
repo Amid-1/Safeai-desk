@@ -91,7 +91,7 @@ export default function ErasureReviewCenterPage() {
                 {platform?(!attention?.length?<p className="er2-attention-empty">{attention===null?((secondaryErrors['Реестр заявок']||secondaryErrors['Возможности пользователя'])?'Не удалось загрузить список.':'Загрузка списка…'):'Нет заявок, требующих внимания.'}</p>:
                     <div className="er2-table-wrap"><table className="er2-table"><thead><tr><th>Заявка / организация</th><th>Статус</th></tr></thead><tbody>{attention.map(x=><tr key={x.requestId}>
                         <td><WorkspaceLink to={`/admin/erasure/registry/${x.requestId}`}>{RESOURCE_NAMES[x.resourceType]??'Объект'}</WorkspaceLink><small>{x.organization} · {x.requestId.slice(0,8)}</small></td><td>{registryState(x.state)}{x.holdActive&&<small>Удержание</small>}</td></tr>)}</tbody></table></div>):
-                    <p>Регистрация обращений вашей организации. Решения и удержания доступны только в отдельной очереди согласований при наличии полномочий.</p>}
+                    <p>Здесь можно найти заявку на удаление и проверить её статус. {confirmedCap?.approvalsEnabled === false ? "Рассмотрение отключено. Заявки сохраняются без решения." : "Для принятия решений нужен отдельный доступ к рассмотрению. Свою заявку согласовать нельзя."}</p>}
                 <div className="er2-attention-footer">{cap?.platform&&platform?<Link to="/admin/erasure/registry?state=ATTENTION">Все заявки →</Link>:cap?.tenantRegistry&&!platform?<Link to="/admin/erasure/intake">Все заявки →</Link>:<span className="er2-muted">Реестр недоступен до подтверждения доступа.</span>}</div>
             </section>
         </div>

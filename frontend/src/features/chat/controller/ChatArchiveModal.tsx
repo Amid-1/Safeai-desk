@@ -1,12 +1,15 @@
 // frontend/src/features/chat/controller/ChatArchiveModal.tsx
-import {useCallback, useEffect, useRef, useState} from 'react'
+import {useCallback, useContext, useEffect, useRef, useState} from 'react'
 import Modal from '../../../shared/ui/Modal'
 import ErasureRequestLink from '../../../shared/ui/ErasureRequestLink'
+import {ErasureEntryContext} from '../../../shared/ui/erasureEntryContext'
+import {historyDate, historyTime} from '../lib/chatHistoryDisplay'
 import {useAuth} from '../../auth/state/useAuth'
 import {ApiError, getApiErrorMessage} from '../../../shared/api/http'
 import {createSecureUuid} from '../../../shared/lib/secureUuid'
 import {formatDateTime} from '../../../shared/lib/format'
 import type {Chat, ChatDetails} from '../api/chatApi'
+import {getVisibleMessageContent, isMockModel} from '../lib/chatPage.helpers'
 import {
     getArchivedChats, getArchivedChatDetails, restoreChat,
     getChatErasureCapability, getChatErasureOperation, listChatErasureOperations,
@@ -15,7 +18,7 @@ import {
 import type {ChatErasureCapability, ChatErasureOperation} from '../api/chat/chatArchiveClient'
 import './ChatArchiveModal.css'
 
-type Props = { onClose: () => void; onChanged: () => void; initialChatId?: string }
+type Props = { pageMode?: boolean; onClose: () => void; onChanged: () => void; initialChatId?: string }
 
 const ERASURE_REASONS: Record<string, string> = {
     FEATURE_DISABLED: 'Удаление отключено на сервере. Обратитесь к суперадминистратору.',
@@ -57,9 +60,11 @@ async function nullOnExpectedHttpStatus<T>(
     }
 }
 
-export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Props) {
+export default function ChatArchiveModal({pageMode, onClose, onChanged, initialChatId}: Props) {
     const {currentUser} = useAuth()
     const canErase = currentUser?.roles.includes('ADMIN') && !currentUser.roles.includes('SUPER_ADMIN')
+    const canRequest = useContext(ErasureEntryContext)
+    const [archiveQuery, setArchiveQuery] = useState('')
     const [items, setItems] = useState<Chat[]>([])
     const [page, setPage] = useState(0)
     const [hasNext, setHasNext] = useState(false)
@@ -76,6 +81,8 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
     const abortRef = useRef<AbortController | null>(null)
     const requestKeys = useRef(new Map<string, string>())
     const [unresolved, setUnresolved] = useState<string[]>([])
+    const visibleItems = items.filter(item => item.title.toLocaleLowerCase('ru-RU')
+        .includes(archiveQuery.trim().toLocaleLowerCase('ru-RU')))
     const selectedId = selected?.id
     const needsStatus = selectedId !== undefined && unresolved.includes(selectedId)
 
@@ -292,11 +299,9 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
         }
     }
 
-    return (
-        <Modal title="Архив чатов" size="lg" onClose={onClose} closeDisabled={busy}>
+    const content = (
             <div className="chat-archive">
-                <p className="muted">Архив сохраняет историю. Выберите чат, чтобы просмотреть
-                    или восстановить его{canErase ? ', либо проверить возможность удаления содержимого.' : '.'}</p>
+                <p className="muted">Архивированные чаты можно просматривать и восстанавливать.</p>
                 {error && capability?.allowed !== false && <p role="alert" className="error">{error}</p>}
                 {operations.length > 0 && <details className="chat-archive__operations">
                     <summary>История удаления ({operations.length})</summary>
@@ -306,20 +311,29 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
                 </details>}
                 {loading ? <p>Загрузка архива…</p> : (
                     <div className="chat-archive__layout">
-                        <div className="chat-archive__list" aria-label="Архивированные чаты">
-                            {items.length === 0 && <p>Архив пуст.</p>}
-                            {items.map(item => (
-                                <button key={item.id} type="button" disabled={busy}
-                                        className="secondary-button"
-                                        aria-pressed={selected?.id === item.id}
-                                        aria-label={item.title}
-                                        onClick={() => void openChat(item)}>
-                                    <strong>{item.title}</strong>
-                                    <small>{formatDateTime(item.updatedAt)}</small>
-                                </button>
-                            ))}
-                            {hasNext && <button type="button" disabled={busy}
-                                                onClick={() => void more()}>Загрузить ещё</button>}
+                        <div className="chat-archive__directory">
+                            <input type="search" aria-label="Поиск по архиву чатов" placeholder="Поиск в архиве"
+                                   value={archiveQuery} onChange={event => setArchiveQuery(event.target.value)} />
+                            <div className="chat-archive__list" aria-label="Архивированные чаты">
+                                {items.length === 0 && <p>Архив пуст.</p>}
+                                {items.length > 0 && visibleItems.length === 0 &&
+                                    <p role="status">В загруженных чатах ничего не найдено.</p>}
+                                {visibleItems.map(item => (
+                                    <button key={item.id} type="button" disabled={busy}
+                                            className="secondary-button"
+                                            aria-pressed={selected?.id === item.id}
+                                            aria-label={item.title}
+                                            onClick={() => void openChat(item)}>
+                                        <strong>{item.title}</strong>
+                                        <small title={formatDateTime(item.updatedAt)}>{historyDate(item.updatedAt)} · {historyTime(item.updatedAt)}</small>
+                                    </button>
+                                ))}
+                                {hasNext && archiveQuery.trim() && <p className="muted chat-search-note">
+                                    Загрузите ещё чаты, чтобы расширить поиск.
+                                </p>}
+                                {hasNext && <button type="button" disabled={busy}
+                                                    onClick={() => void more()}>Загрузить ещё</button>}
+                            </div>
                         </div>
                         <div className="chat-archive__details">
                             {!selected && <p className="muted">Выберите чат для просмотра и действий.</p>}
@@ -330,7 +344,9 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
                                     {selected.messages.map(message => (
                                         <div key={message.id} className="chat-archive__message">
                                             <strong>{message.role === 'USER' ? 'Вы' : 'SafeAI'}</strong>
-                                            <p>{message.content}</p>
+                                            {message.role === 'ASSISTANT' && isMockModel(message.model) &&
+                                                <span className="message__demo-badge">Тестовый ответ</span>}
+                                            <p>{getVisibleMessageContent(message)}</p>
                                         </div>
                                     ))}
                                 </div>
@@ -350,20 +366,27 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
                                         <button type="button" disabled={busy || confirming || needsStatus}
                                                 onClick={() => void restore()}>Восстановить чат
                                         </button>
-                                        {!busy && !confirming && !needsStatus && <ErasureRequestLink target={{ type: 'CHAT', id: selected.id }} />}
                                     </div>
-                                    {canErase && <section className="chat-archive__separate-erasure" aria-label="Отдельная операция стирания">
-                                        <strong>Отдельная операция стирания</strong>
-                                        <p className="muted">Не является заявкой. Кнопка сначала проверяет допуск на сервере.</p>
+                                    {canRequest && !busy && !confirming && !needsStatus &&
+                                        <section className="chat-archive__request" aria-label="Заявка на удаление">
+                                            <strong>Заявка на удаление</strong>
+                                            <p className="muted">Подача заявки не удаляет данные.</p>
+                                            <ErasureRequestLink target={{ type: 'CHAT', id: selected.id }} />
+                                        </section>}
+                                    {canErase && <section className="chat-archive__separate-erasure" aria-label="Удаление содержимого чата">
+                                        <strong>Удаление содержимого чата</strong>
+                                        <p className="muted">Проверьте доступность необратимого удаления. Без подтверждения данные не удаляются.</p>
                                         {error && capability?.allowed === false && <p role="alert" className="chat-archive__blocked">{error}</p>}
                                         <button type="button" className="secondary-button chat-delete-action"
                                             disabled={busy || confirming} onClick={() => void inspectErasure()}>
-                                            {needsStatus ? 'Проверить статус стирания' : 'Удалить содержимое чата…'}</button>
+                                            {needsStatus ? 'Проверить статус стирания' : 'Проверить возможность удаления'}</button>
                                     </section>}
                                 </>}
-                                {confirming && !operation && <div className="chat-archive__erase">
-                                    <h4>Удалить содержимое навсегда?</h4>
-                                    <p>Текст сообщений, название и связанные тексты RAG будут стёрты.
+                                {confirming && !operation && <Modal title="Удалить содержимое чата?" closeDisabled={busy}
+                                    onClose={() => setConfirming(false)}>
+                                    <div className="chat-archive__erase">
+                                    <strong>«{selected.title}»</strong>
+                                    <p>Текст сообщений, название и связанные тексты запросов к базе знаний будут удалены без возможности восстановления.
                                         Невосстанавливаемые технические идентификаторы, хеши,
                                         стоимость и доказательства AI-вызовов останутся для аудита.
                                         Удаление данных у внешнего AI-провайдера или из резервных копий
@@ -376,17 +399,21 @@ export default function ChatArchiveModal({onClose, onChanged, initialChatId}: Pr
                                            onChange={event => setConfirmationPhrase(event.target.value)}/>
                                     <button type="button" disabled={busy || confirmationTitle !== selected.title
                                         || confirmationPhrase !== 'УДАЛИТЬ НАВСЕГДА'}
-                                            onClick={() => void requestErasure()}>Подтвердить стирание
+                                            className="chat-archive__confirm-delete" onClick={() => void requestErasure()}>Подтвердить удаление
                                     </button>
                                     <button type="button" className="secondary-button"
-                                            onClick={() => setConfirming(false)}>Отмена
+                                            disabled={busy} onClick={() => setConfirming(false)}>Отмена
                                     </button>
-                                </div>}
+                                </div></Modal>}
                             </>}
                         </div>
                     </div>
                 )}
             </div>
-        </Modal>
     )
+    return pageMode ? <section className="archive-page" aria-label="Архив чатов">
+        <button type="button" className="archive-back" disabled={busy} onClick={onClose}>← К чатам</button>
+        <h1>Архив чатов</h1>
+        {content}
+    </section> : <Modal title="Архив чатов" size="lg" onClose={onClose} closeDisabled={busy}>{content}</Modal>
 }

@@ -13,10 +13,10 @@ describe('ChatHero', () => {
 
         render(<ChatHero onSelectTrustItem={onSelectTrustItem} />)
 
-        expect(screen.getByRole('heading', { name: 'Корпоративный AI' }))
-            .toBeInTheDocument()
+        expect(screen.queryByRole('heading', { name: 'Корпоративный AI' })).not.toBeInTheDocument()
 
         for (const item of CHAT_TRUST_ITEMS) {
+            fireEvent.click(screen.getByRole('button', {name: 'О защите данных'}))
             const button = screen.getByRole('button', {
                 name: `${item.label}: открыть объяснение`,
             })

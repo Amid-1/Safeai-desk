@@ -25,7 +25,7 @@ describe('Contextual erasure entry', () => {
             <Routes><Route path="/knowledge/:id" element={<ErasureRequestLink target={{ type: 'KNOWLEDGE_DOCUMENT', id, baseId }} />} />
                 <Route path="/my/erasure-requests" element={<Destination />} /></Routes>
         </MemoryRouter></ErasureEntryContext.Provider>)
-        fireEvent.click(screen.getByRole('link', { name: 'Запросить удаление' }))
+        fireEvent.click(screen.getByRole('link', { name: 'Оформить заявку на удаление…' }))
         expect(screen.getByText(`${id} /knowledge/${baseId}`)).toBeInTheDocument()
     })
     it('rejects malformed document or return path, and does not accept destructive operation data', () => {
