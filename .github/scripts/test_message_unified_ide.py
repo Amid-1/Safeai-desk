@@ -31,16 +31,17 @@ class MessageUnifiedIdeTests(unittest.TestCase):
         self.assertIn("valid_until timestamptz", model)
         for word in ("pg_temp.", "SECURITY DEFINER", "GRANT ", "REVOKE ", "CREATE ROLE", "SET ROLE"):
             self.assertNotIn(word, model)
-        functions = re.findall(
+        functions = list(re.finditer(
             r"(?ms)^CREATE FUNCTION ([a-z_.]+)\((.*?)\)\nRETURNS (.*?)\s+LANGUAGE plpgsql AS \$\$\n"
-            r"BEGIN\n(.*?)^END;\n\$\$;", model)
+            r"BEGIN\n(.*?)^END;\n\$\$;", model))
         self.assertEqual(4, len(functions))
         widths = {"step_up_lab.read_message_pair": 21, "public.observe_message_resource_lab": 22,
                   "public.observe_message_review_lab": 30, "public.message_candidate_lab": 0}
-        self.assertEqual(set(widths), {name for name, *_ in functions})
-        for name, params, result, body in functions:
+        self.assertEqual(set(widths), {match.group(1) for match in functions})
+        for match in functions:
+            name, params, result, body = match.group(1, 2, 3, 4)
             with self.subTest(name=name):
-                args = [param.split()[0] for param in params.split(",")]
+                args: list[str] = [param.split()[0] for param in params.split(",")]
                 self.assertEqual(["PERFORM " + ", ".join(args) + ";", "RAISE EXCEPTION 'IDE model only';"],
                                  [line.strip() for line in body.splitlines()])
                 if widths[name]:
@@ -58,8 +59,11 @@ class MessageUnifiedIdeTests(unittest.TestCase):
                                  ("MessageExecutionResourceReader", "public.observe_message_resource_lab")):
             with self.subTest(reader=reader):
                 java = (main / f"{reader}.java").read_text(encoding="utf-8")
-                fields, = re.findall(r"SELECT\s+([a-z_,\s]+?)\s+FROM " + re.escape(function) + r"\(", java)
-                result, = re.findall(re.escape(function) + r"\([^)]*\)\s+RETURNS TABLE\(([^)]+)\)", model)
+                escaped = re.escape(function)
+                select, = re.finditer(rf"SELECT\s+([a-z_,\s]+?)\s+FROM {escaped}\(", java)
+                returns, = re.finditer(rf"{escaped}\([^)]*\)\s+RETURNS TABLE\(([^)]+)\)", model)
+                fields = select.group(1)
+                result = returns.group(1)
                 self.assertEqual([field.split()[0] for field in result.split(",")],
                                  [field.strip() for field in fields.split(",")])
         identity = (main / "MessageIdentityAuthority.java").read_text(encoding="utf-8")

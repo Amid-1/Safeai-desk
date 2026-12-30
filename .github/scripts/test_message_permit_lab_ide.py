@@ -29,7 +29,7 @@ def definitions(source: str) -> str:
         params = signature.partition('(')[2].partition(')')[0]
         names = []
         for param in params.split(',') if params else ():
-            match = re.fullmatch(r'(p_[a-z_]+) (?:name|boolean|uuid(?:\[\])?|text|timestamptz)', param.strip())
+            match = re.fullmatch(r'(p_[a-z_]+) (?:name|boolean|uuid(?:\[])?|text|timestamptz)', param.strip())
             if match is None:
                 raise ValueError('Unexpected lab argument declaration')
             names.append(match[1])

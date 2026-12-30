@@ -122,7 +122,9 @@ class UnifiedMessageReportsTests(unittest.TestCase):
         for cls, methods in matrix.items():
             suite = ElementTree.Element('testsuite', name=cls, tests=str(len(methods)),
                                         failures='0', errors='0', skipped='0')
-            for method in sorted(methods):
+            ordered: list[str] = list(methods)
+            ordered.sort()
+            for method in ordered:
                 case = ElementTree.SubElement(suite, 'testcase', classname=cls, name=method)
                 if method == owner:
                     ElementTree.SubElement(case, 'system-out').text = marker + '\n'
