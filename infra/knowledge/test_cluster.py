@@ -19,9 +19,30 @@ WORKER = "safeai_knowledge_erasure_worker"
 VERIFIER = "safeai_knowledge_verifier"
 
 
+def sql_batch(*statements: str) -> str:
+    """Compose complete SQL statements without treating their boundaries as expressions."""
+    return "\n".join(statements) + "\n"
+
+
+def publish_ide_models(tmp: Path, destination: Path, names: tuple[str, ...]) -> None:
+    # Called only after all checks and PostgreSQL shutdown have succeeded.
+    models = {}
+    for name in names:
+        content = (tmp / name).read_bytes()
+        # pg_dump client metacommands are not DDL; do not use these IDE projections for restore.
+        ddl = b"".join(line for line in content.splitlines(keepends=True)
+                       if not line.startswith((b"\\restrict ", b"\\unrestrict ")))
+        if b"CREATE SCHEMA knowledge_guard;" not in ddl:
+            raise RuntimeError("Knowledge schema missing from IDE model")
+        models[name] = b"-- IDE MODEL ONLY; disposable test schema; never execute.\n" + ddl
+    destination.mkdir(mode=0o700)
+    for name, content in models.items():
+        with (destination / name).open("xb") as output:
+            output.write(content)
+    print("KNOWLEDGE IDE MODELS PASS:", destination)
+
+
 def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = False) -> None:
-    if signed_v117 and ide_model_dir is not None:
-        raise ValueError("V117 drill cannot export V116 IDE models")
     if ide_model_dir is not None:
         ide_model_dir = ide_model_dir.resolve()
         if ide_model_dir.is_relative_to(ROOT.parents[1]) or ide_model_dir.exists():
@@ -36,8 +57,8 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
     def run(*cmd: str | Path, role: str = "postgres", data: str = "",
             deny: str | None = None) -> str:
         # All local call sites use strings or pathlib.Path; subprocess gets strings.
-        argv: list[str] = [str(arg) for arg in cmd]
-        result = subprocess.run(argv, input=data, capture_output=True, timeout=60, text=True,
+        command_line: list[str] = [str(arg) for arg in cmd]
+        result = subprocess.run(command_line, input=data, capture_output=True, timeout=60, text=True,
                                 env=dict(env, PGUSER=role))
         if deny:
             if not result.returncode or deny not in result.stderr:
@@ -61,28 +82,36 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
     path = tmp / 'data'
     run("initdb", "-D", path, "-U", "postgres", "-A", "scram-sha-256", "--pwfile", tmp / "pw", "--locale=C", "-E", "UTF8")
     run("pg_ctl", "-D", path, "-l", tmp / 'log', "-o", f"-p {port} -h 127.0.0.1 -c unix_socket_directories=''", "start")
+    exported_models: tuple[str, ...] = ()
     try:
         sql((ROOT / "fixture.sql").read_text().replace(" LOGIN ", " LOGIN PASSWORD '" + password + "' "))
         # Та же ошибка, что у локальной V114 без подготовки DBA.
-        sql("DROP SCHEMA knowledge_guard RESTRICT; DROP ROLE safeai_knowledge_verifier;"
-            "ALTER TABLE flyway_schema_history ADD installed_rank serial;")
+        sql("DROP SCHEMA knowledge_guard RESTRICT; DROP ROLE safeai_knowledge_verifier;")
         prepare = (ROOT.parent / "postgres/prepare-knowledge-v115.sql").read_text()
         sql(prepare)
         sql(prepare)
         if sql("SELECT rolcanlogin OR rolinherit OR rolsuper FROM pg_roles WHERE rolname='safeai_knowledge_verifier';") != "f":
             raise RuntimeError("unsafe bootstrap")
-        sql("ALTER ROLE safeai_knowledge_verifier LOGIN PASSWORD '" + password + "';")
+        sql(f"ALTER ROLE safeai_knowledge_verifier LOGIN PASSWORD '{password}';")
         print("V114 local preparation twice, private schema and NOLOGIN PASS")
-        sql("BEGIN;\n" + (ROOT.parents[1] / 'backend/src/main/resources/db/migration/V115__knowledge_permit.sql').read_text() + "\nCOMMIT;", "safeai_migrator")
-        sql("INSERT INTO flyway_schema_history(version,success,installed_by,checksum,script) VALUES('115',true,'safeai_migrator',101987391,"
-            "'V115__knowledge_permit.sql');")
-        migration = ROOT.parents[1] / "backend/src/main/resources/db/migration/V116__knowledge_signing_journal.sql"
-        sql("BEGIN;\n" + migration.read_text() + "\nCOMMIT;", "safeai_migrator")
-        sql("INSERT INTO flyway_schema_history(version,success,installed_by,script) VALUES"
-            "('116',true,'safeai_migrator','V116__knowledge_signing_journal.sql');")
+        migration_dir = ROOT.parents[1] / "backend/src/main/resources/db/migration"
+        sql(sql_batch("BEGIN;", (migration_dir / "V115__knowledge_permit.sql").read_text(), "COMMIT;"),
+            "safeai_migrator")
+        sql("""INSERT INTO public.flyway_schema_history
+            (installed_rank,version,description,type,script,checksum,installed_by,execution_time,success)
+            VALUES(2,'115','knowledge permit','SQL','V115__knowledge_permit.sql',
+                   101987391,'safeai_migrator',0,true);""")
+        migration = migration_dir / "V116__knowledge_signing_journal.sql"
+        sql(sql_batch("BEGIN;", migration.read_text(), "COMMIT;"), "safeai_migrator")
+        sql("""INSERT INTO public.flyway_schema_history
+            (installed_rank,version,description,type,script,checksum,installed_by,execution_time,success)
+            VALUES(3,'116','knowledge signing journal','SQL','V116__knowledge_signing_journal.sql',
+                   1874992688,'safeai_migrator',0,true);""")
         if signed_v117:
             from test_signed_cluster import exercise
-            exercise(tmp, env, run, sql)
+            exercise(tmp, env, run, sql, sql_batch)
+            capture_ide_model("knowledge-v117-lab.sql")
+            exported_models = ("knowledge-v117-lab.sql",)
             return
         capture_ide_model("knowledge-v116-lab.sql")
         op, token, org, q = sql("SELECT d.id,d.lease_token,d.organization_id,x.id FROM "
@@ -128,9 +157,10 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
             return (tmp / "v116-output").read_bytes().hex()
         approval = sign_input(independent.approval_bytes(message.encode()), approver)
         signature = sign_input(message.encode(), priv)
-        args = f"'{op}','{q}','{values['n']}',{values['i']},{values['e']},'{message}',decode('{approval}','hex')"
-        start = f"SELECT knowledge_guard.record_v116({args},NULL);"
-        end = f"SELECT knowledge_guard.record_v116({args},decode('{signature}','hex'));"
+        start = (f"SELECT knowledge_guard.record_v116('{op}','{q}','{values['n']}',{values['i']},{values['e']},"
+                 f"'{message}',decode('{approval}','hex'),NULL);")
+        end = (f"SELECT knowledge_guard.record_v116('{op}','{q}','{values['n']}',{values['i']},{values['e']},"
+               f"'{message}',decode('{approval}','hex'),decode('{signature}','hex'));")
         # Observe both lock orders with another PostgreSQL session, no sleep-based races.
         def competing(first_sql: str, other: str, contender: str, second: str | None = None) -> None:
             with subprocess.Popen(["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"], text=True,
@@ -138,7 +168,7 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
                 try:
                     if tx.stdin is None or tx.stdout is None:
                         raise RuntimeError("missing psql pipes")
-                    tx.stdin.write("BEGIN; " + first_sql + " SELECT 'locked';\n")
+                    tx.stdin.write(sql_batch("BEGIN;", first_sql, "SELECT 'locked';"))
                     tx.stdin.flush()
                     while True:
                         line = tx.stdout.readline()
@@ -146,7 +176,7 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
                             raise RuntimeError("reservation failed")
                         if line.strip() == "locked":
                             break
-                    sql("SET statement_timeout='200ms';" + (second or (reserve if other == "postgres" else hold)),
+                    sql(sql_batch("SET statement_timeout='200ms';", second or (reserve if other == "postgres" else hold)),
                         contender, "statement timeout")
                 finally:
                     tx.communicate("ROLLBACK;\n", timeout=5)
@@ -161,13 +191,17 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
         sql("SELECT * FROM knowledge_guard.signing_attempt;", VERIFIER, "permission denied")
         sql(start.replace("PERMIT-2", "LAB-1"), VERIFIER, "Stale or conflicting plan")
         sql(start.replace(message, message[:-1]+"z"), VERIFIER, "Stale or conflicting plan")
-        sql("BEGIN;"+start+end, VERIFIER, "Committed matching attempt required")
-        sql("BEGIN;"+start+"ROLLBACK;", VERIFIER)
-        sql("BEGIN;"+lab+"ROLLBACK;", VERIFIER)
-        sql("BEGIN;"+start.replace(key, approver_key), VERIFIER, "Stale or conflicting plan")
+        sql(sql_batch("BEGIN;", start, end), VERIFIER, "Committed matching attempt required")
+        sql(sql_batch("BEGIN;", start, "ROLLBACK;"), VERIFIER)
+        sql(sql_batch("BEGIN;", lab, "ROLLBACK;"), VERIFIER)
+        sql(sql_batch("BEGIN;", start.replace(key, approver_key)), VERIFIER, "Stale or conflicting plan")
         sql(start.replace("|1|"+approver_key,"|2|"+approver_key), VERIFIER, "Stale or conflicting plan")
-        sql("BEGIN; ALTER DATABASE postgres SET safeai.knowledge_restore='pending'; "
-            "SET SESSION AUTHORIZATION safeai_knowledge_verifier;"+start, "postgres", "Invalid signing context")
+        # Database names are cluster objects and absent from a schema-only IDE model.
+        # noinspection SqlResolve
+        restore_pending = "ALTER DATABASE postgres SET safeai.knowledge_restore='pending';"
+        sql(sql_batch("BEGIN;", restore_pending,
+                      "SET SESSION AUTHORIZATION safeai_knowledge_verifier;", start),
+            "postgres", "Invalid signing context")
         sql(end, VERIFIER, "Committed matching attempt required")
         # The LAB worker cannot consume a detached signing result.
         sql(start, VERIFIER)
@@ -176,7 +210,8 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
         sql(lab.replace(nonce, str(uuid4())), VERIFIER, "duplicate key")
         sql(lab.replace("','" + nonce + "'", "','"+str(uuid4())+"'").replace(
             "|"+nonce+"|", "|"+str(uuid4())+"|"), VERIFIER, "stale binding")
-        sql("BEGIN;"+trust.replace("VALUES(1,", "VALUES(2,")+ "SET SESSION AUTHORIZATION safeai_knowledge_verifier;"+end,
+        sql(sql_batch("BEGIN;", trust.replace("VALUES(1,", "VALUES(2,"),
+                      "SET SESSION AUTHORIZATION safeai_knowledge_verifier;", end),
             "postgres", "Stale or conflicting plan")
         sql(end, VERIFIER)
         sql(end, VERIFIER, "duplicate key")
@@ -205,7 +240,7 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
             "CREATE OR REPLACE FUNCTION knowledge_guard.reject_change_v116() RETURNS trigger "
             "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$",
         ):
-            sql("BEGIN;"+drift+";"+guard, "postgres", "catalog drift")
+            sql(sql_batch("BEGIN;", drift + ";", guard), "postgres", "catalog drift")
         run("pg_dump","-Fc","-f",tmp / "probe.dump","postgres")
         # template0 is the built-in cluster template, not an SQL schema object.
         # noinspection SqlResolve
@@ -223,7 +258,7 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
         sql(start, VERIFIER, "Stale or conflicting plan")
         competing(hold,"postgres",WORKER)
         competing(reserve,WORKER,"postgres")
-        sql("BEGIN;"+reserve+"ROLLBACK;", WORKER)
+        sql(sql_batch("BEGIN;", reserve, "ROLLBACK;"), WORKER)
         # Change only the disposable fixture organization to exercise authorization revocation.
         sql(f"UPDATE users SET enabled=false WHERE organization_id='{org}';")
         sql(reserve, WORKER, "no rows")
@@ -281,17 +316,17 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
                     databases=["primary","standby"], keys={op:["a/object"]},
                     replicas=[dict(bucket=b, profile="lab", owner="123456789012") for b in ("source","copy")])
 
-        def replica(location, action, *options):
+        def replica(location, action, *replica_options):
             if action == "get-bucket-versioning":
                 return {"Status":"Enabled"}
-            page = dict(Name=location["bucket"], Prefix=options[-1], IsTruncated=False)
+            page = dict(Name=location["bucket"], Prefix=replica_options[-1], IsTruncated=False)
             if location["bucket"] == "copy":
                 if fault == "offline":
                     raise ConnectionError()
                 if fault == "short":
                     page["IsTruncated"] = True
                 if fault:
-                    page[fault] = [{"Key": options[-1]}]
+                    page[fault] = [{"Key": replica_options[-1]}]
             return page
 
         def database(service: str, statement: str) -> list[str]:
@@ -333,15 +368,15 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
         plan["sha256"] = hashlib.sha256(events.read_bytes()).hexdigest()
         manifest.write_text(json.dumps(plan))
         run("openssl","pkeyutl","-sign","-rawin","-inkey",priv,"-in",manifest,"-out",proof)
-        argv = ["recovery.py",str(manifest),str(proof),str(pub),str(events),"--release","--key-sha256"]
-        with patch.object(sys, "argv", argv+["0"*64]):
+        recovery_argv = ["recovery.py",str(manifest),str(proof),str(pub),str(events),"--release","--key-sha256"]
+        with patch.object(sys, "argv", recovery_argv+["0"*64]):
             try:
                 recovery.main()
             except ValueError:
                 pass
             else:
                 raise RuntimeError("untrusted release")
-        with patch.object(sys, "argv", argv+[hashlib.sha256(pub.read_bytes()).hexdigest()]):
+        with patch.object(sys, "argv", recovery_argv+[hashlib.sha256(pub.read_bytes()).hexdigest()]):
             try:
                 recovery.main()
             except RuntimeError as err:
@@ -374,36 +409,19 @@ def main(tmp: Path, ide_model_dir: Path | None = None, *, signed_v117: bool = Fa
         print("V116 local restore checks, stale proofs and release replay PASS")
         print("Restore barrier, RAG and simulated replica checks PASS")
         print("Isolated V115/V116 SQL, signature, replay, lease and hold checks PASS")
+        exported_models = ("knowledge-v116-lab.sql", "knowledge-v116-recovery.sql")
     finally:
         run("pg_ctl", "-D", path, "stop", "-m", "fast")
-
-    if ide_model_dir is not None:
-        # Publish only after every existing test and cluster shutdown succeeded.
-        names = ("knowledge-v116-lab.sql", "knowledge-v116-recovery.sql")
-        models = {}
-        for name in names:
-            content = (tmp / name).read_bytes()
-            # pg_dump client metacommands are not DDL. Keep all SQL bytes, and
-            # never use these IDE projections as database restore scripts.
-            ddl = b"".join(line for line in content.splitlines(keepends=True)
-                           if not line.startswith((b"\\restrict ", b"\\unrestrict ")))
-            if b"CREATE SCHEMA knowledge_guard;" not in ddl:
-                raise RuntimeError("Knowledge schema missing from IDE model")
-            models[name] = b"-- IDE MODEL ONLY; disposable test schema; never execute.\n" + ddl
-        ide_model_dir.mkdir(mode=0o700)
-        for name, content in models.items():
-            with (ide_model_dir / name).open("xb") as output:
-                output.write(content)
-        print("KNOWLEDGE IDE MODELS PASS:", ide_model_dir)
+        if ide_model_dir is not None and exported_models:
+            publish_ide_models(tmp, ide_model_dir, exported_models)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--signed-v117", action="store_true",
-                      help="Run the independent signed-execution V117 drill")
-    mode.add_argument("--ide-model-dir", type=Path,
+    parser.add_argument("--signed-v117", action="store_true",
+                        help="Run the independent signed-execution V117 drill")
+    parser.add_argument("--ide-model-dir", type=Path,
                         help="After all tests pass, export schema-only models from the disposable cluster")
-    options = parser.parse_args()
+    parsed_args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        main(Path(directory), options.ide_model_dir, signed_v117=options.signed_v117)
+        main(Path(directory), parsed_args.ide_model_dir, signed_v117=parsed_args.signed_v117)

@@ -63,3 +63,36 @@ KnowledgeSignedWorkerIT поднимает собственные Testcontainers
 проверки контролируют его Object Lock-политику. Dev-среда не доказывает настоящий MFA,
 production TLS, независимое администрирование KMS, внешнего журнала и всех реплик.
 Никакие production endpoints при запуске тестов не используются.
+
+## Модель SQL для IntelliJ IDEA
+
+Тестовые таблицы Knowledge намеренно содержат только необходимые для лаборатории
+колонки. Не привязывайте их к DDL рабочей схемы: это даёт ложные ошибки количества
+значений, обязательных колонок и отсутствующих объектов.
+
+Из корня репозитория (PostgreSQL 16, OpenSSL 3, Java 21):
+```bash
+export PATH="$(brew --prefix postgresql@16)/bin:$(brew --prefix openssl@3)/bin:$PATH"
+mkdir -p "$HOME/.safeai-ide"
+MODEL_ROOT="$(mktemp -d "$HOME/.safeai-ide/knowledge.XXXXXX")"
+python3 -B infra/knowledge/test_cluster.py --ide-model-dir "$MODEL_ROOT/v116"
+python3 -B infra/knowledge/test_cluster.py --signed-v117 --ide-model-dir "$MODEL_ROOT/v117"
+printf '%s\n' "$MODEL_ROOT"
+```
+
+Команды запускают только временные loopback-кластеры; после успешной проверки и
+остановки БД создают три независимых schema-only файла без данных, владельцев и ACL.
+В IntelliJ создайте отдельные DDL Data Sources (диалект PostgreSQL):
+- V116 lab: `v116/knowledge-v116-lab.sql`;
+- V116 recovery: `v116/knowledge-v116-recovery.sql`;
+- V117: `v117/knowledge-v117-lab.sql`.
+
+В SQL Resolution Scopes назначьте V117 отдельный источник для
+`infra/knowledge/fixture_v117.sql` и `infra/knowledge/test_signed_cluster.py`.
+Для `test_cluster.py` используйте V116 recovery как расширенную проекцию
+лабораторной схемы (либо V116 lab для SQL до восстановления).
+Не объединяйте эти три модели в один источник, так как они повторно объявляют
+таблицы. Не заменяйте ими production DDL и не выполняйте экспорт в рабочей БД.
+Не выключайте SQL-инспекции для всего проекта. Имена временных databases не
+содержатся в schema-only модели, а SQL без WHERE в отрицательном тесте
+неизменяемости специально проверяет отказ защитного триггера.

@@ -7,8 +7,17 @@ CREATE ROLE safeai_knowledge_erasure_worker LOGIN NOINHERIT;
 CREATE SCHEMA knowledge_guard AUTHORIZATION safeai_migrator;
 GRANT CREATE ON SCHEMA public TO safeai_migrator;
 SET SESSION AUTHORIZATION safeai_migrator;
-CREATE TABLE flyway_schema_history(version text,success bool,installed_by text,checksum int,script text);
-INSERT INTO flyway_schema_history VALUES('114',true,current_user,575987256,'V114__message_erasure_requests.sql');
+-- Только тестовая история миграций: явные поля, необходимые для проверок Flyway.
+CREATE TABLE public.flyway_schema_history (
+ installed_rank integer PRIMARY KEY, version text, description text NOT NULL,
+ type text NOT NULL, script text NOT NULL, checksum integer,
+ installed_by text NOT NULL, installed_on timestamp NOT NULL DEFAULT now(),
+ execution_time integer NOT NULL, success boolean NOT NULL
+);
+INSERT INTO public.flyway_schema_history
+ (installed_rank,version,description,type,script,checksum,installed_by,execution_time,success)
+ VALUES(1,'114','message erasure requests','SQL','V114__message_erasure_requests.sql',
+        575987256,current_user,0,true);
 CREATE TABLE erasure_review_holds_v105(request_id uuid,organization_id uuid,released_at timestamptz);
 CREATE TABLE erasure_requests_v103(id uuid,organization_id uuid,requested_by_user_id uuid,resource_type text,
  resource_id uuid,operation text,scope text,state text,expected_resource_version bigint,preview_digest text);
