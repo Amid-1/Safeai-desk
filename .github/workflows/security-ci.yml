@@ -20,100 +20,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  codeql:
-    name: CodeQL / ${{ matrix.language }}
+  sast:
+    name: SAST / ${{ matrix.scope }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
-      actions: read
       contents: read
-      security-events: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: java-kotlin
-            build-mode: manual
-          - language: javascript-typescript
-            build-mode: none
-
+        scope: [backend-java, attestation-java, frontend-and-workflows]
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Установка Java 21 для анализа backend
-        if: matrix.language == 'java-kotlin'
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Инициализация Maven Wrapper для Backend
-        if: matrix.language == 'java-kotlin'
-        shell: bash
-        working-directory: backend
+      - name: Независимый SAST (Semgrep CE)
+        env:
+          SAST_SCOPE: ${{ matrix.scope }}
         run: |
-          set -Eeuo pipefail
-          MVNW_VERBOSE=true ./mvnw --version \
-            || (sleep 5 && MVNW_VERBOSE=true ./mvnw --version) \
-            || (sleep 15 && MVNW_VERBOSE=true ./mvnw --version)
-      - name: Инициализация CodeQL
-        uses: github/codeql-action/init@v4
-        with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
+          bash .github/scripts/run-independent-sast.sh "$SAST_SCOPE" \
+            "$RUNNER_TEMP/safeai-sast" "$RUNNER_TEMP/safeai-sast-report"
 
-      - name: Компиляция backend для CodeQL
-        if: matrix.language == 'java-kotlin'
-        working-directory: backend
-        run: ./mvnw --batch-mode --no-transfer-progress -DskipTests package
-
-      - name: Анализ CodeQL
-        uses: github/codeql-action/analyze@v4
+      - name: Сохранение проверяемого отчёта SAST
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          category: '/language:${{ matrix.language }}'
-
-  codeql-attestation:
-    name: CodeQL / attestation-java
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
-    steps:
-      - name: Получение исходного кода
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Java 21 для независимого модуля
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-      # Warm the same pinned Maven Wrapper before CodeQL starts tracing.
-      # Only startup is retried; the actual instrumented build must succeed once.
-      - name: Инициализация Maven Wrapper для Attestation
-        shell: bash
-        working-directory: backend
-        run: |
-          set -Eeuo pipefail
-          MVNW_VERBOSE=true ./mvnw --version \
-            || (sleep 5 && MVNW_VERBOSE=true ./mvnw --version) \
-            || (sleep 15 && MVNW_VERBOSE=true ./mvnw --version)
-      - name: Инициализация CodeQL Attestation
-        uses: github/codeql-action/init@v4
-        with:
-          languages: java-kotlin
-          build-mode: manual
-      - name: Компиляция Attestation с общими контрактами
-        run: bash attestation-service/maven.sh clean package
-      - name: Анализ CodeQL Attestation
-        uses: github/codeql-action/analyze@v4
-        with:
-          category: '/language:java-kotlin/module:attestation-service'
+          name: sast-${{ matrix.scope }}-${{ github.sha }}
+          path: ${{ runner.temp }}/safeai-sast-report/
+          if-no-files-found: error
+          retention-days: 7
 
   trivy-filesystem:
     name: Trivy / зависимости и секреты
@@ -121,18 +58,17 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      security-events: write
 
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       # Maven Central rate-limits Trivy when transitive POMs are absent.
       # Prime ~/.m2 and restore it across CI runs. Scan still fails closed.
       - name: Java 21 и кеш Maven для Trivy
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
@@ -140,6 +76,15 @@ jobs:
           cache-dependency-path: |
             backend/pom.xml
             attestation-service/pom.xml
+
+      - name: Инициализация Maven Wrapper для Backend
+        shell: bash
+        working-directory: backend
+        run: |
+          set -Eeuo pipefail
+          MVNW_VERBOSE=true ./mvnw --version \
+            || (sleep 5 && MVNW_VERBOSE=true ./mvnw --version) \
+            || (sleep 15 && MVNW_VERBOSE=true ./mvnw --version)
 
       - name: Предварительное разрешение Maven-зависимостей
         shell: bash
@@ -151,6 +96,15 @@ jobs:
             -DoutputFile="$RUNNER_TEMP/safeai-maven-dependency-tree.txt"
           test -s "$RUNNER_TEMP/safeai-maven-dependency-tree.txt"
 
+      - name: Инициализация Maven Wrapper для Attestation
+        shell: bash
+        working-directory: backend
+        run: |
+          set -Eeuo pipefail
+          MVNW_VERBOSE=true ./mvnw --version \
+            || (sleep 5 && MVNW_VERBOSE=true ./mvnw --version) \
+            || (sleep 15 && MVNW_VERBOSE=true ./mvnw --version)
+
       - name: Разрешение зависимостей Attestation и Maven-плагинов
         shell: bash
         run: |
@@ -161,26 +115,20 @@ jobs:
           test -s "$RUNNER_TEMP/safeai-attestation-dependency-tree.txt"
 
       - name: Формирование SARIF отчёта Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: fs
           scan-ref: .
-          scanners: vuln,secret
+          scanners: vuln
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           format: sarif
           output: trivy-results.sarif
           exit-code: '0'
 
-      - name: Загрузка отчёта Trivy в GitHub Code Scanning
-        uses: github/codeql-action/upload-sarif@v4
-        if: ${{ always() && hashFiles('trivy-results.sarif') != '' }}
-        with:
-          sarif_file: trivy-results.sarif
-
       - name: Обязательный gate по исправимым HIGH/CRITICAL уязвимостям
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: fs
@@ -192,16 +140,14 @@ jobs:
           exit-code: '1'
 
       - name: Блокирующая проверка обнаруженных секретов
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          version: v0.76.2
-          scan-type: fs
-          scan-ref: .
-          scanners: secret
-          exit-code: '1'
+        shell: bash
+        run: |
+          python3 -B -m unittest discover -s .github/scripts -p 'test_trivy_secret_gate.py'
+          bash .github/scripts/run-trivy-secret-gate.sh "$RUNNER_TEMP/safeai-trivy-secret-report.json"
+          python3 -B .github/scripts/test_trivy_secret_gate.py --live
 
       - name: Блокирующая проверка всех CRITICAL, включая необновляемые
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: fs
@@ -211,25 +157,100 @@ jobs:
           ignore-unfixed: false
           exit-code: '1'
 
-  dependency-review:
-    name: Проверка новых зависимостей в PR
-    if: github.event_name == 'pull_request'
+      - name: Сохранение отчёта Trivy без секретов
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-filesystem-${{ github.sha }}
+          path: |
+            trivy-results.sarif
+            ${{ runner.temp }}/safeai-trivy-secret-report.json
+          retention-days: 7
+          if-no-files-found: error
+
+  dependency-vulnerabilities:
+    name: Dependencies / all advisories (OSV)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     permissions:
       contents: read
-      pull-requests: write
-
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      # Проверенный коммит GitHub dependency-review-action v5 на 7 ноября 2026 года.
-      # Для работы необходим включённый Dependency Graph в настройках репозитория.
-      - name: Проверка уязвимых зависимостей в PR
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5
+      - name: Установка Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
-          fail-on-severity: low
-          comment-summary-in-pr: always
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: |
+            backend/pom.xml
+            attestation-service/pom.xml
+
+      - name: Установка Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+
+      - name: Получение CycloneDX из фактических Maven и npm зависимостей
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/safeai-sbom"
+          flags=(
+            -DincludeCompileScope=true -DincludeProvidedScope=true -DincludeRuntimeScope=true
+            -DincludeSystemScope=true -DincludeTestScope=true -DoutputFormat=json
+            -DoutputDirectory="$RUNNER_TEMP/safeai-sbom"
+          )
+          plugin=org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeBom
+          (cd backend && ./mvnw --batch-mode --no-transfer-progress "$plugin" \
+            "${flags[@]}" -DoutputName=backend.cdx)
+          bash attestation-service/maven.sh "$plugin" "${flags[@]}" -DoutputName=attestation.cdx
+          (cd frontend && npm sbom --package-lock-only --sbom-format=cyclonedx \
+            --include=dev --include=optional --include=peer) > "$RUNNER_TEMP/safeai-sbom/frontend.cdx.json"
+          for module in backend attestation frontend; do
+            test -s "$RUNNER_TEMP/safeai-sbom/$module.cdx.json"
+          done
+
+      - name: Блокирующая проверка всех advisory (включая LOW и без исправления)
+        run: |
+          bash .github/scripts/run-independent-osv.sh "$RUNNER_TEMP/safeai-sbom" \
+            "$RUNNER_TEMP/safeai-osv-report" "$RUNNER_TEMP/safeai-osv-raw"
+
+      - name: Сохранение отчётов OSV
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: osv-${{ github.sha }}
+          path: ${{ runner.temp }}/safeai-osv-report/
+          retention-days: 7
+          if-no-files-found: error
+
+  secret-scan:
+    name: Secrets / Gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Получение исходного кода
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Блокирующая независимая проверка секретов
+        run: |
+          bash .github/scripts/run-independent-secrets.sh "$RUNNER_TEMP/safeai-gitleaks" \
+            "$RUNNER_TEMP/safeai-gitleaks-report"
+
+      - name: Сохранение отчёта без секретных значений
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gitleaks-${{ github.sha }}
+          path: ${{ runner.temp }}/safeai-gitleaks-report/
+          retention-days: 7
+          if-no-files-found: error

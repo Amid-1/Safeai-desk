@@ -8,12 +8,18 @@ import unittest
 HERE = Path(__file__).resolve().parent
 MODULE = HERE / 'check-production-deploy-embedded-bash.py'
 spec = importlib.util.spec_from_file_location('deploy_syntax', MODULE)
+if spec is None or spec.loader is None:
+    raise ImportError(f"Cannot load regression test target: {MODULE}")
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 SOURCE = Path(__file__).resolve().parents[2] / checker.WORKFLOW
 
 
 class ProductionDeployShellTests(unittest.TestCase):
+    workflow: str
+
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
     def setUp(self) -> None:
         self.workflow = SOURCE.read_text(encoding='utf-8')
 

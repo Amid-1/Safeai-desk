@@ -11,7 +11,9 @@ spec.loader.exec_module(contract)
 
 
 class AuditContractTest(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name)

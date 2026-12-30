@@ -48,6 +48,18 @@ import static ru.safeai.gateway.knowledge.service.KnowledgeDeletionDiagnostics.d
         havingValue = "true"
 )
 public class KnowledgeDocumentDeletionExecutor {
+    private KnowledgeErasureReviewGate reviewGate;
+
+    private KnowledgeErasureReviewGate requiredGate() {
+        if (reviewGate == null) throw new IllegalStateException("Knowledge review gate is unavailable");
+        return reviewGate;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void installReviewGate(KnowledgeErasureReviewGate gate) {
+        this.reviewGate = java.util.Objects.requireNonNull(gate);
+    }
+
 
     private static final Logger log =
             LoggerFactory.getLogger(KnowledgeDocumentDeletionExecutor.class);
@@ -278,6 +290,15 @@ public class KnowledgeDocumentDeletionExecutor {
      * При штатном poll() ошибка фиксируется в операции и не прерывает
      * обработку остальных элементов очереди.
      */
+    private void checkReview(Claim claim) {
+        requiredGate().check(claim.organizationId(), claim.knowledgeBaseId(), claim.documentId());
+    }
+
+    private KnowledgePermit permit(Claim claim) {
+        return new KnowledgePermit(claim.id(), claim.organizationId(), claim.knowledgeBaseId(), claim.documentId(),
+                claim.requestedByUserId(), claim.expectedVersion(), claim.token());
+    }
+
     private void processClaim(Claim claim, boolean propagateFailures) {
         try {
             // Инвентаризация фиксируется в БД до необратимых операций
@@ -290,6 +311,13 @@ public class KnowledgeDocumentDeletionExecutor {
                 return;
             }
 
+            // An independent commit is mandatory before the first external side effect.
+            if (!requiredGate().legacyTest()
+                    && org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+                throw new IllegalStateException("Reservation must commit independently");
+            }
+            transactions.executeWithoutResult(tx -> permit(claim).reserve(jdbc, requiredGate(), true));
+            checkReview(claim);
             requireTombstoneJournal().publishDocumentIntent(
                     claim.id(),
                     claim.organizationId(),
@@ -326,7 +354,7 @@ public class KnowledgeDocumentDeletionExecutor {
                 }
 
                 for (String key : keys) {
-                    requireRenewedLease(claim);
+                    fenceObject(claim, key);
 
                     AtomicLong lastHeartbeat =
                             new AtomicLong(System.nanoTime());
@@ -341,6 +369,7 @@ public class KnowledgeDocumentDeletionExecutor {
                             key
                     );
 
+                    fenceObject(claim, key);
                     storage.purgeAllVersionsVerified(key, () -> {
                         long now = System.nanoTime();
                         long previous = lastHeartbeat.get();
@@ -349,7 +378,7 @@ public class KnowledgeDocumentDeletionExecutor {
                                 java.util.concurrent.TimeUnit.SECONDS.toNanos(20)
                                 && lastHeartbeat.compareAndSet(previous, now)) {
 
-                            requireRenewedLease(claim);
+                            fenceObject(claim, key);
                         }
                     });
 
@@ -425,6 +454,7 @@ public class KnowledgeDocumentDeletionExecutor {
      * Штатный захват следующей готовой операции.
      */
     private Claim claim() {
+        if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
 
         List<Claim> results = jdbc.query("""
@@ -467,6 +497,7 @@ public class KnowledgeDocumentDeletionExecutor {
      * Не затрагивает другие элементы очереди.
      */
     private Claim claim(UUID operationId) {
+        if (requiredGate().blocksClaims()) return null;
         UUID token = UUID.randomUUID();
 
         List<Claim> results = jdbc.query("""
@@ -530,6 +561,7 @@ public class KnowledgeDocumentDeletionExecutor {
      */
     private boolean prepareInventory(Claim claim) {
         assertDeletionLeaseUnderDocumentLock(claim);
+        checkReview(claim);
 
         // AI-вызов, начатый до DELETING, может ещё выполняться.
         // Новые попытки блокируются V85 через блокировки строк базы/документа.
@@ -604,7 +636,60 @@ public class KnowledgeDocumentDeletionExecutor {
                 claim.documentId()
         );
 
+        if (hasInventoryMismatch(claim, null)) {
+            requireTerminalTransition(claim, "NEEDS_REVIEW", "INVENTORY_MISMATCH");
+            return false;
+        }
         return true;
+    }
+
+    // Сверяем множества в одном снимке. Для отдельного ключа требуем также
+    // положительное доказательство принадлежности (оба множества не пусты).
+    private boolean hasInventoryMismatch(Claim claim, String key) {
+        return !Boolean.TRUE.equals(jdbc.queryForObject("""
+                WITH target AS (
+                    SELECT ?::uuid AS org, ?::uuid AS base, ?::uuid AS doc,
+                           ?::uuid AS op, ?::text AS wanted
+                ), expected AS (
+                    SELECT storage_key FROM public.knowledge_document_versions, target
+                     WHERE (organization_id,knowledge_base_id,document_id)=(org,base,doc)
+                       AND (wanted IS NULL OR storage_key=wanted)
+                    UNION
+                    SELECT storage_key FROM public.knowledge_storage_upload_intents, target
+                     WHERE (organization_id,knowledge_base_id,document_id)=(org,base,doc)
+                       AND state IN ('LINKED','CLEANED') AND (wanted IS NULL OR storage_key=wanted)
+                ), actual AS (
+                    SELECT storage_key FROM public.knowledge_document_erasure_objects_v81, target
+                     WHERE operation_id=op AND (wanted IS NULL OR storage_key=wanted)
+                )
+                SELECT (wanted IS NULL OR EXISTS (SELECT FROM expected))
+                   AND NOT EXISTS (SELECT * FROM actual EXCEPT SELECT * FROM expected)
+                   AND NOT EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM actual)
+                   AND NOT EXISTS (SELECT FROM expected WHERE btrim(storage_key)='')
+                   AND NOT EXISTS (
+                       SELECT FROM public.knowledge_document_versions v JOIN expected USING(storage_key)
+                        WHERE (v.organization_id,v.knowledge_base_id,v.document_id)
+                              IS DISTINCT FROM (org,base,doc))
+                   AND NOT EXISTS (
+                       SELECT FROM public.knowledge_storage_upload_intents i JOIN expected USING(storage_key)
+                        WHERE (i.organization_id,i.knowledge_base_id,i.document_id)
+                              IS DISTINCT FROM (org,base,doc) OR i.state NOT IN ('LINKED','CLEANED'))
+                   AND NOT EXISTS (
+                       SELECT FROM public.knowledge_storage_upload_intents i
+                        WHERE (i.organization_id,i.knowledge_base_id,i.document_id)=(org,base,doc)
+                          AND i.state NOT IN ('LINKED','CLEANED'))
+                FROM target
+                """, Boolean.class, claim.organizationId(), claim.knowledgeBaseId(),
+                claim.documentId(), claim.id(), key));
+    }
+
+    private void fenceObject(Claim claim, String key) {
+        requireRenewedLease(claim);
+        checkReview(claim);
+        permit(claim).reserve(jdbc, requiredGate(), false);
+        if (hasInventoryMismatch(claim, key)) {
+            throw new IllegalStateException("INVENTORY_MISMATCH");
+        }
     }
 
     /**
@@ -617,43 +702,9 @@ public class KnowledgeDocumentDeletionExecutor {
     private boolean eraseDatabase(Claim claim) {
         assertDeletionLeaseUnderDocumentLock(claim);
 
-        // При появлении нового ключа после инвентаризации
-        // прекращаем удаление.
-        boolean missingKey = Boolean.TRUE.equals(
-                jdbc.queryForObject("""
-                        SELECT EXISTS (
-                            SELECT storage_key
-                              FROM public.knowledge_document_versions
-                             WHERE organization_id = ?
-                               AND knowledge_base_id = ?
-                               AND document_id = ?
-
-                            UNION
-
-                            SELECT storage_key
-                              FROM public.knowledge_storage_upload_intents
-                             WHERE organization_id = ?
-                               AND knowledge_base_id = ?
-                               AND document_id = ?
-                               AND state IN ('LINKED', 'CLEANED')
-
-                            EXCEPT
-
-                            SELECT storage_key
-                              FROM public.knowledge_document_erasure_objects_v81
-                             WHERE operation_id = ?
-                        )
-                        """, Boolean.class,
-                        claim.organizationId(),
-                        claim.knowledgeBaseId(),
-                        claim.documentId(),
-                        claim.organizationId(),
-                        claim.knowledgeBaseId(),
-                        claim.documentId(),
-                        claim.id())
-        );
-
-        if (missingKey) {
+        checkReview(claim);
+        permit(claim).reserve(jdbc, requiredGate(), false);
+        if (hasInventoryMismatch(claim, null)) {
             throw new IllegalStateException("INCOMPLETE_ERASURE_INVENTORY");
         }
 
@@ -701,7 +752,7 @@ public class KnowledgeDocumentDeletionExecutor {
                    AND ci.document_id = ?
                    AND ci.organization_id = ?
                    AND ci.knowledge_base_id = ?
-                   AND h.document_name_snapshot <> 'Удалённый документ'
+                   AND h.document_name_snapshot IS DISTINCT FROM 'Удалённый документ'
                 """,
                 claim.documentId(),
                 claim.organizationId(),
@@ -830,7 +881,14 @@ public class KnowledgeDocumentDeletionExecutor {
                         claim.documentId())
         );
 
-        if (remaining) {
+        boolean exposedSnapshot = !Boolean.FALSE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT FROM public.knowledge_retrieval_hits h
+                    JOIN public.knowledge_chunk_identities_v80 c ON c.id=h.chunk_id
+                    WHERE c.document_id=? AND c.organization_id=? AND c.knowledge_base_id=?
+                      AND h.document_name_snapshot IS DISTINCT FROM 'Удалённый документ')
+                """, Boolean.class, claim.documentId(), claim.organizationId(), claim.knowledgeBaseId()));
+        if (remaining || exposedSnapshot) {
             throw new IllegalStateException("INCOMPLETE_DB_ERASURE");
         }
 
@@ -841,6 +899,7 @@ public class KnowledgeDocumentDeletionExecutor {
                 """, claim.id());
 
         requireTerminalTransition(claim, "DELETED", null);
+        permit(claim).finish(jdbc, requiredGate());
 
         return true;
     }
@@ -1015,7 +1074,7 @@ public class KnowledgeDocumentDeletionExecutor {
 
         String newState = blockedByRetention
                 ? "BLOCKED_BY_RETENTION"
-                : claim.attempts() >= MAX_ATTEMPTS
+                : error instanceof ru.safeai.gateway.common.exception.ConflictException || claim.attempts() >= MAX_ATTEMPTS
                     ? "NEEDS_REVIEW"
                     : "DELETING";
 

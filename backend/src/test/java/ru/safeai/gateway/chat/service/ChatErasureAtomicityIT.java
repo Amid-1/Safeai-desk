@@ -5,9 +5,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 import ru.safeai.gateway.chat.config.ChatErasureWorkerDatabaseConfig.WorkerConnections;
 import ru.safeai.gateway.chat.dto.ChatErasureRequest;
 import ru.safeai.gateway.chat.integration.AbstractChatPostgresIntegrationTest;
@@ -16,6 +18,9 @@ import ru.safeai.gateway.common.security.SafeAiUserPrincipal;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -90,11 +95,142 @@ class ChatErasureAtomicityIT extends AbstractChatPostgresIntegrationTest {
         UUID chat = submit();
         worker.poll();
         worker.poll();
+        assertCompleted(chat, 1);
+    }
+
+    @Test
+    void lockedChatDoesNotConsumeAnAttemptOrBlockTheNextChat() throws Exception {
+        UUID locked = submit();
+        UUID free = submit();
+        try (var connection = Objects.requireNonNull(jdbcTemplate.getDataSource()).getConnection();
+             var executor = Executors.newSingleThreadExecutor()) {
+            connection.setAutoCommit(false);
+            try (var lock = connection.prepareStatement("SELECT id FROM public.chat_sessions WHERE id=? FOR UPDATE")) {
+                lock.setObject(1, locked);
+                try (var rows = lock.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    executor.submit(worker::poll).get(10, TimeUnit.SECONDS);
+                    assertCompleted(free, 1);
+                    assertThat(jdbcTemplate.queryForObject("""
+                        SELECT count(*) FROM public.chat_erasure_operations_v86
+                        WHERE chat_id=? AND state='ERASING' AND attempts=0 AND lease_token IS NULL
+                          AND lease_until IS NULL
+                        """, Integer.class, locked)).isEqualTo(1);
+                }
+            } finally {
+                connection.rollback();
+            }
+        }
+        worker.poll();
+        assertCompleted(locked, 1);
+    }
+
+    @Test
+    void staleWorkerCannotReplayAfterASecondWorkerReclaimsExpiredLease() throws Exception {
+        UUID chat = submit();
+        whileClaimed(() -> {
+            worker.poll();
+            expireLease(chat);
+            worker.poll();
+            assertCompleted(chat, 2);
+        });
+        assertCompleted(chat, 2);
+    }
+
+    @Test
+    void lockAfterClaimLeavesContentIntactUntilLeaseRecovery() throws Exception {
+        UUID chat = submit();
+        try (var connection = Objects.requireNonNull(jdbcTemplate.getDataSource()).getConnection()) {
+            connection.setAutoCommit(false);
+            try (var lock = connection.prepareStatement("SELECT id FROM public.chat_sessions WHERE id=? FOR UPDATE")) {
+                lock.setObject(1, chat);
+                whileClaimed(() -> {
+                    try (var rows = lock.executeQuery()) {
+                        assertThat(rows.next()).isTrue();
+                    } catch (java.sql.SQLException ex) {
+                        throw new AssertionError(ex);
+                    }
+                });
+                assertThat(jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM public.chat_messages WHERE session_id=? AND content LIKE 'marker-%'
+                    """, Integer.class, chat)).isEqualTo(ChatErasureLimits.BATCH_SIZE + 1);
+            } finally {
+                connection.rollback();
+            }
+        }
+        expireLease(chat);
+        worker.poll();
+        assertCompleted(chat, 2);
+    }
+
+    private void expireLease(UUID chat) {
+        assertThat(connections.jdbc().update("""
+            UPDATE public.chat_erasure_operations_v86
+            SET lease_until=clock_timestamp()-interval '1 second'
+            WHERE chat_id=? AND attempts=1 AND state='ERASING'
+              AND lease_token IS NOT NULL AND lease_until>clock_timestamp()
+            """, chat)).isEqualTo(1);
+    }
+
+    private void whileClaimed(Runnable competingAction) throws Exception {
+        var claimed = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var firstWorker = afterCommit(1, () -> {
+            claimed.countDown();
+            try {
+                assertThat(resume.await(20, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+        });
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var first = executor.submit(firstWorker::poll);
+            try {
+                assertThat(claimed.await(10, TimeUnit.SECONDS)).isTrue();
+                competingAction.run();
+            } finally {
+                resume.countDown();
+            }
+            first.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void lostCompletionAcknowledgementCannotReopenOrDowngradeCommittedErasure() {
+        UUID chat = submit();
+        var lost = new AtomicInteger();
+        afterCommit(2, () -> {
+            lost.incrementAndGet();
+            throw new IllegalStateException("Simulated lost commit acknowledgement");
+        }).poll();
+        assertThat(lost.get()).isEqualTo(1);
+        assertCompleted(chat, 1);
+        new ChatErasureWorker(connections).poll();
+        assertCompleted(chat, 1);
+    }
+
+    // Inject only after the actual JDBC commit. The other worker uses its own transaction manager.
+    private ChatErasureWorker afterCommit(int target, Runnable action) {
+        var commits = new AtomicInteger();
+        var source = Objects.requireNonNull(connections.jdbc().getDataSource());
+        var manager = new DataSourceTransactionManager(source) {
+            @Override
+            protected void doCommit(@NonNull DefaultTransactionStatus status) {
+                super.doCommit(status);
+                if (commits.incrementAndGet() == target) action.run();
+            }
+        };
+        return new ChatErasureWorker(connections.jdbc(), manager);
+    }
+
+    private void assertCompleted(UUID chat, int attempts) {
         assertThat(jdbcTemplate.queryForObject("""
             SELECT count(*) FROM public.chat_erasure_operations_v86
-            WHERE chat_id=? AND state='ERASED' AND attempts=1 AND completed_at IS NOT NULL
+            WHERE chat_id=? AND state='ERASED' AND attempts=? AND completed_at IS NOT NULL
+              AND last_error_code IS NULL
               AND lease_token IS NULL AND lease_until IS NULL
-            """, Integer.class, chat)).isEqualTo(1);
+            """, Integer.class, chat, attempts)).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject("""
             SELECT count(*) FROM public.chat_messages
             WHERE session_id=? AND content='[СОДЕРЖИМОЕ УДАЛЕНО]'

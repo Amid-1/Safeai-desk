@@ -288,7 +288,7 @@ class ProductionSecurityStartupContractTest {
                     );
 
             generator.initialize(
-                    2048
+                    3072
             );
 
             return generator.generateKeyPair();

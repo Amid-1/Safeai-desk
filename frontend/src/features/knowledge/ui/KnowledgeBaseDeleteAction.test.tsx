@@ -344,7 +344,7 @@ describe('KnowledgeBaseDeleteAction: preflight and mutation', () => {
         })
 
         expect(await screen.findByText('Удаление выполняется')).toBeInTheDocument()
-        expect(screen.queryByText('Удаление завершено')).not.toBeInTheDocument()
+        expect(screen.queryByText('Удаление в рабочей БД завершено')).not.toBeInTheDocument()
         expect(onAccepted).not.toHaveBeenCalled()
         expectBaseRequestKeyCleared()
 
@@ -367,7 +367,7 @@ describe('KnowledgeBaseDeleteAction: preflight and mutation', () => {
         expect(await screen.findByText(/Сервер вернул идентификатор другой базы/))
             .toBeInTheDocument()
         expect(accept).toHaveBeenCalledTimes(1)
-        expect(screen.queryByText('Удаление завершено')).not.toBeInTheDocument()
+        expect(screen.queryByText('Удаление в рабочей БД завершено')).not.toBeInTheDocument()
         expect(clearKey).not.toHaveBeenCalled()
     })
 
@@ -631,7 +631,7 @@ describe('KnowledgeBaseDeleteAction: operation polling lifecycle', () => {
                 await vi.advanceTimersByTimeAsync(12_000)
             })
 
-            expect(screen.getByText('Удаление завершено')).toBeInTheDocument()
+            expect(screen.getByText('Удаление в рабочей БД завершено')).toBeInTheDocument()
             expect(current).toHaveBeenCalledTimes(2)
 
             await act(async () => {
@@ -672,7 +672,7 @@ describe('KnowledgeBaseDeleteAction: operation polling lifecycle', () => {
                 'Последний полученный статус не считается подтверждением завершения.',
             )
             expect(screen.getByText('Удаление выполняется')).toBeInTheDocument()
-            expect(screen.queryByText('Удаление завершено')).not.toBeInTheDocument()
+            expect(screen.queryByText('Удаление в рабочей БД завершено')).not.toBeInTheDocument()
         } finally {
             vi.useRealTimers()
         }
@@ -758,7 +758,7 @@ describe('KnowledgeBaseDeleteAction: operation polling lifecycle', () => {
                     await latePoll.promise
                 })
 
-                expect(screen.queryByText('Удаление завершено')).not.toBeInTheDocument()
+                expect(screen.queryByText('Удаление в рабочей БД завершено')).not.toBeInTheDocument()
                 if (allowed) {
                     expect(screen.getByRole('textbox', {name: 'Название базы знаний'}))
                         .toHaveAttribute('placeholder', OTHER_BASE.name)

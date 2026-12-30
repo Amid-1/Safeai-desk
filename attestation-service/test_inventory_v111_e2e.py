@@ -8,6 +8,7 @@ worker receives the scoped KMS token from this launcher. Trust is root-signed by
 """
 import argparse
 from contextlib import ExitStack
+from functools import partial
 import os
 import json
 import hashlib
@@ -21,7 +22,7 @@ import uuid
 
 from lab_migrations import BOOTSTRAP, DB, HERE, MIGRATOR, HISTORY_SQL, require_reviewed_history, flyway, loopback_port
 from test_permit_openbao import (IMAGE as BAO_IMAGE, KEY as BOUNDARY_KEY, FULL_POLICY, POLICY_TEXT,
-                                 docker, request, create_key, scoped_token)
+                                 docker, request, create_key, scoped_token, verify_token_lookup)
 
 IMAGE = ('pgvector/pgvector:0.8.7-pg16-trixie@sha256:'
          '9cf8b511f0e9a2c209b61430fc139f1ab9c75edbb31fb1751db6617b246a897a')
@@ -104,7 +105,8 @@ def verify_isolation(info: dict, network: str, classes: Path, image_id: str) -> 
 def start_worker(stack: ExitStack, network: str, classes: Path, image_id: str,
                  kms_name: str) -> subprocess.Popen[bytes]:
     name = 'safeai-sign-' + uuid.uuid4().hex
-    stack.callback(docker, 'rm', '-f', name, required=False)
+    # Bind the Docker command before registering a zero-argument cleanup.
+    stack.callback(partial(docker, 'rm', '-f', name, required=False))
     worker = subprocess.Popen([
         'docker', 'run', '--name', name, '--pull', 'never', '--network', network,
         '--read-only', '--user', '10002:10002', '--cap-drop', 'ALL', '--ipc', 'none',
@@ -135,9 +137,10 @@ def worker_frame(pin: str, token: str, payload: bytes) -> bytes:
 
 
 def send_frame(child: subprocess.Popen[bytes], data: bytes) -> None:
-    if child.stdin is None or len(data) > 1024 or child.stdin.write(data) != len(data):
+    stream = child.stdin
+    if stream is None or len(data) > 1024 or stream.write(data) != len(data):
         raise RuntimeError('Live witness pipe failed')
-    child.stdin.flush()
+    stream.flush()
 
 
 def signing_scope(manifest: str, kms_pin: str) -> str:
@@ -181,8 +184,8 @@ def start_full_kms(stack: ExitStack, secret_values: list[str]) -> tuple[int, str
     root = secrets.token_urlsafe(48)
     secret_values.append(root)
     docker('network', 'create', network)
-    stack.callback(docker, 'network', 'rm', network)
-    stack.callback(docker, 'rm', '-f', name, required=False)
+    stack.callback(partial(docker, 'network', 'rm', network))
+    stack.callback(partial(docker, 'rm', '-f', name, required=False))
     docker('run', '--rm', '-d', '--name', name, '--network', network, '--pull', 'never',
            '--publish', '127.0.0.1::8200', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
            '--log-driver', 'none', '-e', 'BAO_DEV_ROOT_TOKEN_ID', '-e', 'SKIP_SETCAP=true',
@@ -209,9 +212,9 @@ def start_full_kms(stack: ExitStack, secret_values: list[str]) -> tuple[int, str
             {'policy': POLICY_TEXT.replace(BOUNDARY_KEY, FULL_KEY)}, expected=204)
     internal = name + '-sign'
     docker('network', 'create', '--internal', internal)
-    stack.callback(docker, 'network', 'rm', internal, required=False)
+    stack.callback(partial(docker, 'network', 'rm', internal, required=False))
     docker('network', 'connect', '--alias', 'lab-transit', internal, name)
-    stack.callback(docker, 'network', 'disconnect', internal, name, required=False)
+    stack.callback(partial(docker, 'network', 'disconnect', internal, name, required=False))
     return port, root, pin, internal, name
 
 # PostgreSQL aclexplode rejects zero-dimensional empty ACL arrays (22023).
@@ -275,9 +278,9 @@ def main() -> None:
     secret_values = [*source_credentials.values(), *passwords.values(), *journal_passwords.values(),
                      migrator_password, admin_password]
 
-    def raw(role: str, sql: str, transaction: bool = False, *, database: str = DB,
+    def raw(sql_role: str, sql: str, transaction: bool = False, *, database: str = DB,
             denial: str | None = None) -> str:
-        cmd = ['docker', 'exec', '-i', container, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', role, '-d', database, '-v', 'VERBOSITY=verbose']
+        cmd = ['docker', 'exec', '-i', container, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', sql_role, '-d', database, '-v', 'VERBOSITY=verbose']
         if transaction:
             cmd.append('-1')
         sql_result = subprocess.run(cmd+['-f', '-'], input=sql, text=True, capture_output=True, timeout=30)
@@ -305,11 +308,11 @@ def main() -> None:
         tables = checkpoint_tables[-4:] if journal_only else checkpoint_tables
         parts = ','.join("(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb) FROM "
                          + table + ' t)' for table in tables)
-        digest = raw('postgres', "SET TIME ZONE 'UTC'; SELECT encode(sha256(convert_to(jsonb_build_array("
+        checkpoint_digest = raw('postgres', "SET TIME ZONE 'UTC'; SELECT encode(sha256(convert_to(jsonb_build_array("
                      + parts + ")::text,'UTF8')),'hex');", database=database)
-        if not re.fullmatch(r'[0-9a-f]{64}', digest):
+        if not re.fullmatch(r'[0-9a-f]{64}', checkpoint_digest):
             raise RuntimeError('Invalid lab checkpoint digest')
-        return digest
+        return checkpoint_digest
 
     # Compare effective object ACL entries, owners, definitions and enabled
     # trigger modes. Keep the query identical for normal and rollback probes.
@@ -345,10 +348,10 @@ def main() -> None:
             """
 
     def acl_fingerprint(database: str = DB) -> str:
-        digest = raw('postgres', acl_fingerprint_sql, database=database)
-        if not re.fullmatch(r'[0-9a-f]{64}', digest):
+        object_acl_digest = raw('postgres', acl_fingerprint_sql, database=database)
+        if not re.fullmatch(r'[0-9a-f]{64}', object_acl_digest):
             raise RuntimeError('Invalid restored object ACL checkpoint')
-        return digest
+        return object_acl_digest
 
     def verify_acl_normalization(expected: str) -> None:
         # Real PostgreSQL regression: cover the original empty array failure,
@@ -472,7 +475,7 @@ def main() -> None:
                 if raw('postgres', "SELECT to_regclass('attestation_history.flyway_schema_history') IS NULL;", database=target) != 't':
                     raise RuntimeError('Failed archive left a migrated database')
                 return None
-            raw('postgres', f'GRANT CONNECT ON DATABASE {target} TO safeai_idbind_reader,safeai_intent_lab,safeai_stepup_lab,safeai_receipt_reader;')
+            raw('postgres', f'GRANT CONNECT ON DATABASE {target} TO safeai_idbind_reader,safeai_intent_lab,safeai_stepup_lab,safeai_receipt_reader,safeai_mfa_event_reader;')
             if fingerprint(target) != expected:
                 raise RuntimeError('Restored Attestation checkpoint mismatch: '+generation)
             if acl_fingerprint(target) != expected_object_acl:
@@ -495,13 +498,13 @@ def main() -> None:
                  AND r.owner_event=c.owner_event AND r.approver_event=c.approver_event AND r.consumed_at=c.consumed_at);""", database=target)
             if state != ('1|2|0|0' if generation == 'old' else '1|2|1|1'):
                 raise RuntimeError('Restored consumption evidence mismatch: '+generation)
-            for role in passwords:
-                if raw('postgres', f"SELECT NOT has_database_privilege('{role}',current_database(),'CREATE,TEMP') AND has_database_privilege('{role}',current_database(),'CONNECT');", database=target) != 't':
+            for restored_role in passwords:
+                if raw('postgres', f"SELECT NOT has_database_privilege('{restored_role}',current_database(),'CREATE,TEMP') AND has_database_privilege('{restored_role}',current_database(),'CONNECT');", database=target) != 't':
                     raise RuntimeError('Restored database role isolation failed')
-                raw(role, 'SELECT * FROM persistent_intent_lab.receipts;', database=target, denial='42501')
-                raw(role, 'UPDATE persistent_intent_lab.receipts SET consumed_at=consumed_at;', database=target, denial='42501')
-                raw(role, 'CREATE TEMP TABLE forbidden(id int);', database=target, denial='42501')
-                raw(role, 'SET ROLE safeai_idbind_owner;', database=target, denial='42501')
+                raw(restored_role, 'SELECT * FROM persistent_intent_lab.receipts;', database=target, denial='42501')
+                raw(restored_role, 'UPDATE persistent_intent_lab.receipts SET consumed_at=consumed_at;', database=target, denial='42501')
+                raw(restored_role, 'CREATE TEMP TABLE forbidden(id int);', database=target, denial='42501')
+                raw(restored_role, 'SET ROLE safeai_idbind_owner;', database=target, denial='42501')
             raw('safeai_intent_lab', 'SELECT * FROM persistent_intent_lab.consume(NULL,NULL,NULL,NULL,NULL);', database=target, denial='42501')
             verify_journal_totals(target, generation == 'latest')
             return fingerprint(target)
@@ -793,8 +796,7 @@ def main() -> None:
                         # is attempted to demonstrate the negative pre-sign result.
                         if calls == 0:
                             lookup = request(bao_port, '/v1/auth/token/lookup', root, {'token': token})
-                            if lookup.get('data', {}).get('num_uses') != 1:
-                                raise RuntimeError('Pre-sign denial consumed KMS token')
+                            verify_token_lookup(lookup, 1, FULL_POLICY)
                             request(bao_port, '/v1/auth/token/revoke', root, {'token': token}, expected=204)
                         else:
                             request(bao_port, '/v1/auth/token/lookup', root, {'token': token}, expected=(400,403))
@@ -878,7 +880,7 @@ def main() -> None:
         print('V111 RESTORE ATTESTATION PASS: pre-consumption intent and events; latest receipt and consumption preserved; role isolation; no PERMIT',flush=True)
         print('V111 RESTORE FULL LIVE JOURNAL PASS: old empty; latest exact reservations, refs, starts and outcomes; no PERMIT',flush=True)
         print('V111 RESTORE ATTESTATION CORRUPTION PASS: truncated archive rejected; no restored history',flush=True)
-        print('V111 RESTORE ATTESTATION V7 HISTORY PASS: source, old and latest; exact reviewed versions V1-V7',flush=True)
+        print('V111 RESTORE ATTESTATION V8 HISTORY PASS: source, old and latest; exact reviewed versions V1-V8',flush=True)
         print('V111 RESTORE ATTESTATION CHECKPOINT: expected='+latest_checkpoint+' old='+restored_old+' latest='+restored_latest,flush=True)
         print('V111 TWO DB ACCEPTANCE PASS: 10 cases; signed Trust with external lab pin; synthetic step-up events; no PERMIT',flush=True)
     except Exception as exc:

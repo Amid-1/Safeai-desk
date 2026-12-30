@@ -17,13 +17,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Установка Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
@@ -47,32 +47,43 @@ jobs:
 
       - name: Проверка правил оповещения Usage
         run: |
-          docker run --rm --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 check rules rules/safeai-usage.yml
-          docker run --rm --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 test rules tests/usage.test.yml
 
       - name: Проверка правил оповещения Models и AI
         run: |
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
             --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 check rules rules/safeai-model-ai.yml
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
             --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 test rules tests/model-ai.test.yml
 
       - name: Проверка правил оповещения RateLimit
         run: |
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
             --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 check rules rules/safeai-ratelimit.yml
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
             --entrypoint /bin/promtool -v "$PWD/infra/prometheus:/config:ro" \
             -w /config prom/prometheus:v3.5.0 test rules tests/ratelimit.test.yml
 
       - name: Отчёты Surefire и планы EXPLAIN ANALYZE
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: performance-ci-${{ github.sha }}-${{ github.run_attempt }}
           path: |
@@ -87,13 +98,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Установка Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
@@ -108,7 +119,7 @@ jobs:
 
       - name: Отчёты RateLimit
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ratelimit-acceptance-${{ github.sha }}-${{ github.run_attempt }}
           path: backend/target/surefire-reports/TEST-*.xml

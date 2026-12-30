@@ -23,6 +23,17 @@ class KnowledgeErasureJournalCompliancePolicyTest {
     private static final Duration MINIMUM = Duration.ofDays(30);
 
     @Test
+    void requiresAnExactNonNullVersionAcrossWriteReadAndRetention() {
+        assertDoesNotThrow(() -> KnowledgeErasureTombstoneJournal.requireSameVersion("v1", "v1"));
+        for (String id : new String[]{null, "", " ", "null", "NULL", "v2"}) {
+            assertThrowsExactly(IOException.class,
+                    () -> KnowledgeErasureTombstoneJournal.requireSameVersion(id, "v1"));
+            assertThrowsExactly(IOException.class,
+                    () -> KnowledgeErasureTombstoneJournal.requireSameVersion("v1", id));
+        }
+    }
+
+    @Test
     void acceptsComplianceWithAdditionalSafetyMargin() {
         Retention safe = retention(RetentionMode.COMPLIANCE, NOW.plus(Duration.ofDays(31)));
         assertThat(KnowledgeErasureTombstoneJournal

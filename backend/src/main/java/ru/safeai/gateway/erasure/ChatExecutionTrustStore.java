@@ -132,6 +132,11 @@ public final class ChatExecutionTrustStore {
      */
     public Result verify(SignedSnapshot signed, ExternalPin pin, Envelope envelope,
                          List<Proof> proofs, Binding expected) {
+        return verify(signed, pin, envelope, proofs, expected, ChatExecutionPermitVerifier.Profile.HISTORICAL);
+    }
+
+    Result verify(SignedSnapshot signed, ExternalPin pin, Envelope envelope, List<Proof> proofs, Binding expected,
+                  ChatExecutionPermitVerifier.Profile profile) {
         if (proofs == null || proofs.size() != Purpose.values().length) return Result.DENIED;
         try {
             proofs = List.copyOf(proofs);
@@ -139,11 +144,17 @@ public final class ChatExecutionTrustStore {
             return Result.DENIED;
         }
         ChatExecutionPermitVerifier verifier = verifierFor(signed, pin, envelope, proofs);
-        return verifier == null ? Result.DENIED : verifier.verify(envelope, proofs, expected);
+        return verifier == null ? Result.DENIED : verifier.verify(envelope, proofs, expected, profile);
     }
 
     boolean verifyPreIssuerProofs(SignedSnapshot signed, ExternalPin pin, Envelope envelope,
                                   List<Proof> proofs, Binding expected) {
+        return verifyPreIssuerProofs(signed, pin, envelope, proofs, expected,
+            ChatExecutionPermitVerifier.Profile.HISTORICAL);
+    }
+
+    boolean verifyPreIssuerProofs(SignedSnapshot signed, ExternalPin pin, Envelope envelope,
+                                 List<Proof> proofs, Binding expected, ChatExecutionPermitVerifier.Profile profile) {
         if (proofs == null || proofs.size() != 3) return false;
         try {
             proofs = List.copyOf(proofs);
@@ -151,7 +162,7 @@ public final class ChatExecutionTrustStore {
             return false;
         }
         ChatExecutionPermitVerifier verifier = verifierFor(signed, pin, envelope, proofs);
-        return verifier != null && verifier.verifyPreIssuerProofs(envelope, proofs, expected);
+        return verifier != null && verifier.verifyPreIssuerProofs(envelope, proofs, expected, profile);
     }
 
     private ChatExecutionPermitVerifier verifierFor(SignedSnapshot signed, ExternalPin pin,

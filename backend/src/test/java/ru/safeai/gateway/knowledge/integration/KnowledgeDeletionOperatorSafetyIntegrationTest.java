@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.integration;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -209,8 +211,8 @@ class KnowledgeDeletionOperatorSafetyIntegrationTest extends AbstractPostgresInt
                 VALUES (?,?,?,'ORGANIZATION',true,?,0)
                 """, base, PLATFORM_ORGANIZATION_ID, "Operator " + base, actor);
         var principal = admin(actor);
-        KnowledgeBaseDeletionService acceptor = new KnowledgeBaseDeletionService(
-                jdbcTemplate, audit, true, true, true, true);
+        KnowledgeBaseDeletionService acceptor = reviewed(jdbcTemplate, new KnowledgeBaseDeletionService(
+                jdbcTemplate, audit, true, true, true, true));
         var accepted = new TransactionTemplate(transactionManager).execute(tx ->
                 acceptor.accept(base, 0L, "operator-test-" + UUID.randomUUID(), principal));
         assertThat(accepted).isNotNull();

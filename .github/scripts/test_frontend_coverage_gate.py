@@ -13,7 +13,8 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location(
     "frontend_coverage_gate", HERE / "check-frontend-coverage.py")
-assert SPEC is not None and SPEC.loader is not None
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("Cannot load regression test target: check-frontend-coverage.py")
 GATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GATE)
 
@@ -38,7 +39,9 @@ def coverage(items: dict[str, tuple[int, int, int, int]]) -> dict:
 
 
 class GateTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "coverage-summary.json"

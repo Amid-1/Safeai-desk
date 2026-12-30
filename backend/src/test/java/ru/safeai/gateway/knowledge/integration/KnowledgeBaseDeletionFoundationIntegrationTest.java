@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.integration;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -76,7 +78,7 @@ class KnowledgeBaseDeletionFoundationIntegrationTest extends AbstractPostgresInt
 
         // Executor remains disabled in the test profile; only the acceptance
         // path is invoked with explicit test-local feature flags.
-        var service = new KnowledgeBaseDeletionService(jdbcTemplate, audit, true, true, true, true);
+        var service = reviewed(jdbcTemplate, new KnowledgeBaseDeletionService(jdbcTemplate, audit, true, true, true, true));
         var actor = SafeAiUserPrincipal.accessTokenPrincipal(admin, PLATFORM_ORGANIZATION_ID,
                 0L, 0L, Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
         String key = "base-delete-" + UUID.randomUUID();

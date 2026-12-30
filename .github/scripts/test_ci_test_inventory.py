@@ -20,7 +20,9 @@ def load(name,filename):
 inventory=load('safeai_inventory','check-backend-test-discovery.py')
 
 class InventoryTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name)

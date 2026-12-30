@@ -35,6 +35,15 @@ public final class ChatExecutionPermitVerifier {
 
     public enum Result {VERIFIED_ENVELOPE_ONLY, DENIED}
 
+    /** Explicit internal protocol selection; never inferred from caller-controlled proof bytes. */
+    enum Profile {
+        HISTORICAL("SAFEAI_CHAT_EXECUTION_PERMIT_CANDIDATE_V1"),
+        CHALLENGE_BOUND("SAFEAI_CHAT_EXECUTION_PERMIT_CHALLENGE_BOUND_V2");
+
+        final String domain;
+        Profile(String domain) { this.domain = domain; }
+    }
+
     /**
      * All epochs must eventually be backed by trusted, monotonic DB counters.
      * Intake digest is deliberately separate from the frozen manifest digest.
@@ -138,19 +147,27 @@ public final class ChatExecutionPermitVerifier {
      * the eventual consuming transaction. No successful result grants authority.
      */
     public Result verify(Envelope envelope, List<Proof> proofs, Binding expected) {
-        return verifyRequired(envelope, proofs, expected, EnumSet.allOf(Purpose.class))
+        return verify(envelope, proofs, expected, Profile.HISTORICAL);
+    }
+
+    Result verify(Envelope envelope, List<Proof> proofs, Binding expected, Profile profile) {
+        return verifyRequired(envelope, proofs, expected, EnumSet.allOf(Purpose.class), profile)
             ? Result.VERIFIED_ENVELOPE_ONLY : Result.DENIED;
     }
 
     // Package-private: a pre-issuer check never returns the full-envelope result.
     boolean verifyPreIssuerProofs(Envelope envelope, List<Proof> proofs, Binding expected) {
+        return verifyPreIssuerProofs(envelope, proofs, expected, Profile.HISTORICAL);
+    }
+
+    boolean verifyPreIssuerProofs(Envelope envelope, List<Proof> proofs, Binding expected, Profile profile) {
         return verifyRequired(envelope, proofs, expected,
-            EnumSet.of(Purpose.IDENTITY, Purpose.MANIFEST, Purpose.INDEPENDENT_DECISION));
+            EnumSet.of(Purpose.IDENTITY, Purpose.MANIFEST, Purpose.INDEPENDENT_DECISION), profile);
     }
 
     private boolean verifyRequired(Envelope envelope, List<Proof> proofs, Binding expected,
-                                   Set<Purpose> required) {
-        if (envelope == null || proofs == null || !envelope.binding().equals(expected)
+                                   Set<Purpose> required, Profile profile) {
+        if (profile == null || envelope == null || proofs == null || !envelope.binding().equals(expected)
             || proofs.size() != required.size()) {
             return false;
         }
@@ -167,6 +184,10 @@ public final class ChatExecutionPermitVerifier {
         )) {
             return false;
         }
+        if (profile == Profile.CHALLENGE_BOUND
+            && Duration.between(envelope.issuedAt(), envelope.expiresAt()).compareTo(Duration.ofMinutes(2)) > 0) {
+            return false;
+        }
         var seen = new HashSet<Purpose>();
         var nonces = new HashSet<UUID>();
         Binding binding = envelope.binding();
@@ -180,21 +201,37 @@ public final class ChatExecutionPermitVerifier {
             if (key == null || key.revoked() || !key.keyId().equals(proof.keyId())
                 || isOutsideValidityWindow(proof.issuedAt(), proof.expiresAt(), now)
                 || proof.issuedAt().isBefore(key.validFrom()) || proof.expiresAt().isAfter(key.validUntil())
-                || (proof.purpose() == Purpose.PERMIT
-                    ? proof.issuedAt().isBefore(envelope.issuedAt())
-                    : envelope.issuedAt().isBefore(proof.issuedAt()))
-                || envelope.expiresAt().isAfter(proof.expiresAt())) return false;
+                || invalidProofWindow(envelope, proof, profile)) return false;
             try {
                 Signature verifier = Signature.getInstance("Ed25519");
                 verifier.initVerify(key.key());
                 verifier.update(signingBytes(envelope, proof.purpose(), proof.keyId(), proof.nonce(),
-                    proof.issuedAt(), proof.expiresAt()));
+                    proof.issuedAt(), proof.expiresAt(), profile));
                 if (!verifier.verify(HexFormat.of().parseHex(proof.signature()))) return false;
             } catch (GeneralSecurityException failure) {
                 return false;
             }
         }
+        if (profile == Profile.CHALLENGE_BOUND && required.contains(Purpose.PERMIT)) {
+            var permit = proofs.stream().filter(p -> p.purpose() == Purpose.PERMIT).findFirst().orElseThrow();
+            for (Proof proof : proofs) {
+                if (proof.issuedAt().isAfter(permit.issuedAt())) return false;
+            }
+        }
         return seen.equals(required);
+    }
+
+    private static boolean invalidProofWindow(Envelope envelope, Proof proof, Profile profile) {
+        if (profile == Profile.CHALLENGE_BOUND) {
+            // V2 is a challenge created before the independent evidence is signed.
+            // Every proof is constrained to its original deadline; no backdating.
+            return proof.issuedAt().isBefore(envelope.issuedAt())
+                || !proof.expiresAt().equals(envelope.expiresAt());
+        }
+        // Unchanged historical assembly-envelope semantics.
+        return (proof.purpose() == Purpose.PERMIT ? proof.issuedAt().isBefore(envelope.issuedAt())
+            : envelope.issuedAt().isBefore(proof.issuedAt()))
+            || envelope.expiresAt().isAfter(proof.expiresAt());
     }
 
     /**
@@ -204,13 +241,19 @@ public final class ChatExecutionPermitVerifier {
      */
     static byte[] signingBytes(Envelope envelope, Purpose purpose, String keyId, UUID nonce,
                                Instant issuedAt, Instant expiresAt) {
+        return signingBytes(envelope, purpose, keyId, nonce, issuedAt, expiresAt, Profile.HISTORICAL);
+    }
+
+    static byte[] signingBytes(Envelope envelope, Purpose purpose, String keyId, UUID nonce,
+                               Instant issuedAt, Instant expiresAt, Profile profile) {
         Objects.requireNonNull(envelope);
         Objects.requireNonNull(purpose);
+        Objects.requireNonNull(profile);
         requireKeyId(keyId);
         requireId(nonce);
         requireWindow(issuedAt, expiresAt);
         try (var bytes = new ByteArrayOutputStream(); var out = new DataOutputStream(bytes)) {
-            out.writeUTF("SAFEAI_CHAT_EXECUTION_PERMIT_CANDIDATE_V1");
+            out.writeUTF(profile.domain);
             out.writeUTF("CHAT");
             out.writeUTF("REDACT_CONTENT");
             out.writeUTF("FULL_CHAT_CONTENT");

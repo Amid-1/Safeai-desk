@@ -23,7 +23,7 @@ jobs:
       actions: read
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -79,12 +79,12 @@ jobs:
 
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Установка Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
@@ -92,7 +92,7 @@ jobs:
           cache-dependency-path: backend/pom.xml
 
       - name: Установка Node.js 24
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
           cache: npm
@@ -181,7 +181,7 @@ jobs:
             "ghcr.io/$OWNER_LC/safeai-backend:$GITHUB_SHA"
 
       - name: Сканирование backend image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -192,7 +192,7 @@ jobs:
           exit-code: '1'
 
       - name: Сканирование frontend/Nginx image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -203,7 +203,7 @@ jobs:
           exit-code: '1'
 
       - name: Сканирование PostgreSQL image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -214,7 +214,7 @@ jobs:
           exit-code: '1'
 
       - name: CRITICAL (включая unfixed) / backend
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -225,7 +225,7 @@ jobs:
           exit-code: '1'
 
       - name: CRITICAL (включая unfixed) / Nginx
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -236,7 +236,7 @@ jobs:
           exit-code: '1'
 
       - name: CRITICAL (включая unfixed) / PostgreSQL
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -247,7 +247,7 @@ jobs:
           exit-code: '1'
 
       - name: Генерация SBOM backend
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -258,7 +258,7 @@ jobs:
           exit-code: '0'
 
       - name: Генерация SBOM frontend
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -269,7 +269,7 @@ jobs:
           exit-code: '0'
 
       - name: Генерация SBOM PostgreSQL
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           version: v0.76.2
           scan-type: image
@@ -280,7 +280,7 @@ jobs:
           exit-code: '0'
 
       - name: Сохранение SBOM
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: safeai-production-sbom-${{ github.sha }}
           path: |
@@ -350,7 +350,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Подпись происхождения backend image
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/${{ steps.build.outputs.owner_lc }}/safeai-backend
           subject-digest: ${{ steps.digests.outputs.backend_digest }}
@@ -358,7 +358,7 @@ jobs:
           create-storage-record: false
 
       - name: Подпись происхождения frontend image
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/${{ steps.build.outputs.owner_lc }}/safeai-nginx
           subject-digest: ${{ steps.digests.outputs.nginx_digest }}
@@ -366,7 +366,7 @@ jobs:
           create-storage-record: false
 
       - name: Подпись происхождения PostgreSQL image
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/${{ steps.build.outputs.owner_lc }}/safeai-postgres
           subject-digest: ${{ steps.digests.outputs.postgres_digest }}
@@ -374,7 +374,7 @@ jobs:
           create-storage-record: false
 
       - name: Аттестация CycloneDX SBOM backend
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/${{ steps.build.outputs.owner_lc }}/safeai-backend
           subject-digest: ${{ steps.digests.outputs.backend_digest }}
@@ -383,7 +383,7 @@ jobs:
           create-storage-record: false
 
       - name: Аттестация CycloneDX SBOM frontend
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/${{ steps.build.outputs.owner_lc }}/safeai-nginx
           subject-digest: ${{ steps.digests.outputs.nginx_digest }}
@@ -392,7 +392,7 @@ jobs:
           create-storage-record: false
 
       - name: Аттестация CycloneDX SBOM PostgreSQL
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/${{ steps.build.outputs.owner_lc }}/safeai-postgres
           subject-digest: ${{ steps.digests.outputs.postgres_digest }}
@@ -441,7 +441,7 @@ jobs:
           PYMANIFEST
 
       - name: Сохранение релизного манифеста с тремя digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: safeai-published-images-${{ github.sha }}
           path: ${{ runner.temp }}/safeai-published-images.json

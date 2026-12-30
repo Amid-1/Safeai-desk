@@ -9,7 +9,7 @@ import json
 import math
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, Optional, Union
 
 FORMAT = 1
 TOLERANCE = 0.01  # One percentage point, matching the backend gate.
@@ -73,9 +73,9 @@ def capture(summary_path: Path) -> dict:
         raise ValueError("No measurable Vitest lines")
 
     report = load_report_module().frontend_stats(summary_path)
-    modules: dict[str, dict[str, float | list[int] | None]] = {}
+    modules: dict[str, dict[str, Optional[Union[float, list[int]]]]] = {}
     for row in report["rows"]:
-        module: dict[str, float | list[int] | None] = {}
+        module: dict[str, Optional[Union[float, list[int]]]] = {}
         for kind, field in (("line", "line_count"),
                             ("branch", "branch_count")):
             total = row[field]
@@ -97,7 +97,7 @@ def capture(summary_path: Path) -> dict:
             module[kind + "_counts"] = [covered, total - covered]
         modules[row["name"]] = module
 
-    overall: dict[str, float | list[int] | None] = {}
+    overall: dict[str, Optional[Union[float, list[int]]]] = {}
     for kind, key in (("line", "lines"), ("branch", "branches")):
         covered, total = file_sums[key]
         overall[kind] = covered / total if total else None
@@ -147,8 +147,8 @@ def enforce(current: dict, baseline: dict) -> list[str]:
         old = before[name]
         new = now[name]
         for kind in KINDS:
-            previous: float | None = old[kind]
-            actual: float | None = new[kind]
+            previous: Optional[float] = old[kind]
+            actual: Optional[float] = new[kind]
             old_counts: list[int] = old[kind + "_counts"]
             new_counts: list[int] = new[kind + "_counts"]
             old_total = sum(old_counts)

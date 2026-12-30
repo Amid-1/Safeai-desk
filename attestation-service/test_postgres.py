@@ -4,6 +4,7 @@
 import argparse
 import concurrent.futures
 import hashlib
+import json
 import pathlib
 import re
 import os
@@ -15,16 +16,17 @@ import struct
 import subprocess
 import time
 import uuid
-from typing import TypedDict
+from typing import Callable, TypedDict
 
-from lab_migrations import (BOOTSTRAP, MIGRATIONS, MIGRATOR, flyway,
-                            migration_sql, loopback_port, local_postgres_image_id)
+from lab_migrations import (BOOTSTRAP, FILES, HISTORY_SQL, MIGRATIONS, MIGRATOR, flyway,
+                            migration_sql, loopback_port, local_postgres_image_id, require_reviewed_history)
 
 ISSUER = 'http://localhost:18881/realms/safeai-erasure-lab'
 P = 'safeai_idbind_proposer'
 A = 'safeai_idbind_approver'
 R = 'safeai_idbind_reader'
 DB = 'safeai_attestation_lab'
+LAB_CONTEXT_DIGEST = 'a' * 64
 
 
 class IntentFixture(TypedDict):
@@ -43,12 +45,227 @@ def ident(n: int) -> str:
     return str(uuid.UUID(int=n))
 
 
+def sql_text(value: str) -> str:
+    return value.replace("'", "''")
+
+
 def q(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+    return "'" + sql_text(value) + "'"
 
 
-def call(name: str, *args: str) -> str:
-    return f"SELECT identity_binding.{name}({','.join(q(a) for a in args)});"
+def signing_start_sql(permit: str, reservation_digest: str, nonce: str, request_digest: str) -> str:
+    return ("SELECT permit_issuance_lab.begin_signing("
+            f"'{sql_text(permit)}','{sql_text(reservation_digest)}','{sql_text(nonce)}','{sql_text(request_digest)}');")
+
+
+def confirm_start_sql(permit: str, reservation_digest: str, nonce: str, request_digest: str) -> str:
+    return ("SELECT permit_issuance_lab.confirm_signing_start("
+            f"'{sql_text(permit)}','{sql_text(reservation_digest)}','{sql_text(nonce)}','{sql_text(request_digest)}');")
+
+
+def finish_verified_sql(permit: str, reservation_digest: str, nonce: str, request_digest: str, signature: str) -> str:
+    return ("SELECT permit_issuance_lab.finish_signing("
+            f"'{sql_text(permit)}','{sql_text(reservation_digest)}','{sql_text(nonce)}','{sql_text(request_digest)}','VERIFIED','{sql_text(signature)}');")
+
+
+def confirm_verified_sql(permit: str, reservation_digest: str, nonce: str, request_digest: str, signature: str) -> str:
+    return ("SELECT permit_issuance_lab.confirm_verified_outcome("
+            f"'{sql_text(permit)}','{sql_text(reservation_digest)}','{sql_text(nonce)}','{sql_text(request_digest)}','{sql_text(signature)}');")
+
+
+def sql_batch(*statements: str) -> str:
+    return ' '.join(statements)
+
+
+def rollback_probe_sql(*statements: str) -> str:
+    return sql_batch('BEGIN;', *statements, 'ROLLBACK;')
+
+
+def propose(i: int, sub: int, org: int, user: int, ref: int, issuer: str = ISSUER) -> str:
+    return (f"SELECT identity_binding.propose('{sql_text(ident(i))}','{sql_text(issuer)}','{sql_text(ident(sub))}',"
+            f"'{sql_text(ident(org))}','{sql_text(ident(user))}','{sql_text(ident(ref))}');")
+
+
+def approve(i: int, ref: int) -> str:
+    return f"SELECT identity_binding.approve('{sql_text(ident(i))}','{sql_text(ident(ref))}');"
+
+
+def revoke(i: int, ref: int) -> str:
+    return f"SELECT identity_binding.revoke('{sql_text(ident(i))}','{sql_text(ident(ref))}');"
+
+
+def pair(i: int, j: int) -> str:
+    return f"SELECT count(*) FROM identity_binding.read_pair('{sql_text(ident(i))}','{sql_text(ident(j))}');"
+
+
+def digest(n: int) -> str:
+    return format(n, '064x')
+
+
+def start(i: int, op: int, challenge_actor: str, nonce: int, epoch: int = 5, ctx: str = LAB_CONTEXT_DIGEST) -> str:
+    return (f"SELECT step_up_lab.start_challenge('{sql_text(ident(i))}','{sql_text(ident(op))}','{sql_text(ctx)}',"
+            f"'{sql_text(ident(4))}','{sql_text(ident(2))}','{sql_text(challenge_actor)}','{sql_text(digest(nonce))}',{epoch});")
+
+
+def event(i: int, sub: int, nonce: int, token: int, auth: str = "date_trunc('second',clock_timestamp())") -> str:
+    return (f"SELECT step_up_lab.record_event('{sql_text(ident(i))}','{sql_text(ident(sub))}',"
+            f"'{sql_text(digest(nonce))}','{sql_text(digest(token))}',{auth});")
+
+
+def consume(op: int, owner: int, approver: int, ctx: str = LAB_CONTEXT_DIGEST) -> str:
+    return f"SELECT registry_epoch FROM step_up_lab.consume_pair('{sql_text(ident(op))}','{sql_text(ctx)}','{sql_text(ident(owner))}','{sql_text(ident(approver))}');"
+
+
+def register(register_fixture: IntentFixture, *, op: int | None = None, permit: int | None = None,
+             digest_override: str | None = None, context_override: bytes | None = None, intent: bytes | None = None,
+             epoch: int | None = None, expires: int | None = None) -> str:
+    x: IntentFixture = register_fixture.copy()
+    if op is not None:
+        x['op'] = op
+    if permit is not None:
+        x['permit'] = permit
+    if digest_override is not None:
+        x['digest'] = digest_override
+    if context_override is not None:
+        x['context'] = context_override
+    if intent is not None:
+        x['intent'] = intent
+    if epoch is not None:
+        x['epoch'] = epoch
+    if expires is not None:
+        x['expires'] = expires
+    return (f"SELECT persistent_intent_lab.register_intent('{sql_text(ident(x['op']))}','{sql_text(ident(x['permit']))}',"
+            f"'{sql_text(x['digest'])}',decode('{x['intent'].hex()}','hex'),decode('{x['context'].hex()}','hex'),"
+            f"'{ident(x['owner_binding'])}','{ident(2)}',{x['epoch']},to_timestamp({x['created']}),to_timestamp({x['expires']}));")
+
+
+def start_intent(challenge_fixture: IntentFixture, event_id: int, stepup_actor: str, nonce: int, ctx: str | None = None) -> str:
+    return (f"SELECT step_up_lab.start_challenge('{sql_text(ident(event_id))}','{sql_text(ident(challenge_fixture['op']))}',"
+            f"'{sql_text(ctx or challenge_fixture['digest'])}','{sql_text(ident(challenge_fixture['owner_binding']))}',"
+            f"'{sql_text(ident(2))}','{sql_text(stepup_actor)}','{sql_text(digest(nonce))}',{challenge_fixture['epoch']});")
+
+
+def consume_intent(consume_fixture: IntentFixture, owner_event: int, approver_event: int, *,
+                   permit: int | None = None, consume_digest_override: str | None = None) -> str:
+    x: IntentFixture = consume_fixture.copy()
+    if permit is not None:
+        x['permit'] = permit
+    if consume_digest_override is not None:
+        x['digest'] = consume_digest_override
+    return (f"SELECT registry_epoch FROM persistent_intent_lab.consume('{sql_text(ident(x['op']))}','{sql_text(ident(x['permit']))}','{sql_text(x['digest'])}',"
+            f"'{sql_text(ident(owner_event))}','{sql_text(ident(approver_event))}');")
+
+
+def receipt_read(receipt_fixture: IntentFixture, receipt_owner_event: int, receipt_approver_event: int, *, op: int | None = None,
+                 permit: int | None = None, receipt_digest_override: str | None = None) -> str:
+    x: IntentFixture = receipt_fixture.copy()
+    if op is not None:
+        x['op'] = op
+    if permit is not None:
+        x['permit'] = permit
+    if receipt_digest_override is not None:
+        x['digest'] = receipt_digest_override
+    return (f"SELECT count(*) FROM persistent_intent_lab.read_committed_receipt('{sql_text(ident(x['op']))}','{sql_text(ident(x['permit']))}','{sql_text(x['digest'])}',"
+            f"'{sql_text(ident(receipt_owner_event))}','{sql_text(ident(receipt_approver_event))}');")
+
+
+def read_only(read_sql: str) -> str:
+    return sql_batch('SET default_transaction_read_only=on;', read_sql)
+
+
+def mfa_query(mfa_fixture: IntentFixture, mfa_owner_event: int, mfa_approver_event: int, digest_override: str | None = None,
+              op_override: int | None = None) -> str:
+    return (f"SELECT count(*) FROM persistent_intent_lab.read_committed_mfa_events('{sql_text(ident(mfa_fixture['op'] if op_override is None else op_override))}',"
+            f"'{sql_text(mfa_fixture['digest'] if digest_override is None else digest_override)}',"
+            f"'{sql_text(ident(mfa_owner_event))}','{sql_text(ident(mfa_approver_event))}');")
+
+
+def mfa_input_matrix_sql(cases: list[tuple[str, list[str | None], int]]) -> str:
+    """One typed SQL statement, including the live positive control and NULL inputs."""
+    rows = []
+    for label, values, expected in cases:
+        operation, intent_digest, owner, approver = values
+        rows.append({'label': label, 'operation_id': operation, 'digest': intent_digest,
+                     'owner_event': owner, 'approver_event': approver, 'expected': expected})
+    payload = sql_text(json.dumps(rows, ensure_ascii=True, separators=(',', ':')))
+    statement = f"""WITH inputs AS (SELECT * FROM jsonb_to_recordset('{payload}'::jsonb) AS
+        i(label text,operation_id uuid,digest text,owner_event uuid,approver_event uuid,expected integer))
+        SELECT label||':'||(SELECT count(*) FROM persistent_intent_lab.read_committed_mfa_events(i.operation_id,i.digest,i.owner_event,i.approver_event))
+        FROM inputs i ORDER BY label COLLATE "C";"""
+    return ' '.join(line.strip() for line in statement.splitlines())
+
+
+def require_local_ide_docker() -> None:
+    if os.environ.get('DOCKER_HOST') or os.environ.get('DOCKER_CONTEXT'):
+        raise RuntimeError('Use the local Docker context for the IDE schema')
+    host = subprocess.check_output(
+        ['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'],
+        text=True, timeout=10).strip()
+    if not re.fullmatch(r'unix://[^\r\n]+', host):
+        raise RuntimeError('Local Unix-socket Docker context required for the IDE schema')
+
+
+def validate_ide_schema_path(destination: pathlib.Path) -> None:
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError('IDE schema output already exists; choose a fresh path')
+    if destination.suffix.lower() != '.sql' or re.match(r'^[VU][0-9].*__|^R__', destination.name):
+        raise ValueError('Use a non-migration .sql filename for the IDE schema')
+    # Never place the snapshot anywhere under any db/migration directory.
+    resolved = destination.resolve()
+    if any(part == 'migration' and index > 0 and resolved.parts[index - 1] == 'db'
+           for index, part in enumerate(resolved.parts)):
+        raise ValueError('IDE schema must not be stored in a Flyway migration directory')
+
+
+def ide_schema_ddl(dump: str) -> str:
+    """Remove only matching pg_dump psql envelope commands, if present."""
+    lines = dump.splitlines(keepends=True)
+    commands = [(index, re.fullmatch(r'\\(restrict|unrestrict) ([A-Za-z0-9]+)', line.rstrip('\r\n')))
+                for index, line in enumerate(lines) if line.startswith(('\\restrict ', '\\unrestrict '))]
+    if not commands:
+        return dump
+    if len(commands) != 2:
+        raise RuntimeError('Unexpected pg_dump psql wrapper')
+    (first_index, first), (last_index, last) = commands
+    if (first is None or last is None or first.group(1) != 'restrict' or last.group(1) != 'unrestrict'
+            or first.group(2) != last.group(2)
+            or any(line.strip() and not line.startswith('--') for line in lines[:first_index])
+            or any(line.strip() and not line.startswith('--') for line in lines[last_index + 1:])):
+        raise RuntimeError('Unexpected pg_dump psql wrapper')
+    return ''.join(line for index, line in enumerate(lines) if index not in (first_index, last_index))
+
+
+def export_ide_schema(container: str, destination: pathlib.Path) -> None:
+    """Export only DDL from this disposable lab after successful Flyway validation."""
+    if not re.fullmatch(r'safeai-idbind-it-[0-9a-f]{12}', container):
+        raise ValueError('Expected disposable Attestation test container')
+    validate_ide_schema_path(destination)
+    schemas = ('attestation_history', 'identity_binding', 'step_up_lab',
+               'permit_issuance_lab', 'persistent_intent_lab')
+    command = ['docker', 'exec', container, 'pg_dump', '--no-password', '-U', 'postgres',
+               '-d', DB, '--schema-only', '--strict-names', '--no-owner', '--no-privileges', '--no-comments',
+               '--no-security-labels', '--encoding=UTF8', *(f'--schema={schema}' for schema in schemas)]
+    result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', timeout=60)
+    if result.returncode or 'CREATE TABLE attestation_history.flyway_schema_history (' not in result.stdout:
+        raise RuntimeError('Disposable IDE schema export failed; no file written')
+    ddl = ide_schema_ddl(result.stdout)
+    # Exclusive creation; this is a virtual DDL source, never a Flyway migration or restore input.
+    with destination.open('x', encoding='utf-8') as output:
+        output.write('-- SafeAI Attestation V1-V8: IDE-only schema snapshot, not a migration.\n')
+        output.write(ddl)
+
+
+def migrate_and_export_ide_schema(container: str, password: str, destination: pathlib.Path,
+                                  admin: Callable[[str], str]) -> None:
+    """Fresh, already bootstrapped disposable database only; never run acceptance here."""
+    admin(f"ALTER ROLE {MIGRATOR} LOGIN PASSWORD '{password}';")
+    try:
+        flyway(container, password, 'migrate', target=len(FILES))
+        flyway(container, password, 'validate')
+        require_reviewed_history(admin(HISTORY_SQL))
+    finally:
+        admin(f'ALTER ROLE {MIGRATOR} NOLOGIN PASSWORD NULL;')
+    export_ide_schema(container, destination)
 
 
 def receipt_barrier(child: subprocess.Popen[str], expected: str) -> None:
@@ -81,9 +298,24 @@ def main() -> None:
     parser.add_argument('--flyway', action='store_true', help='Run real Flyway migrations via a disposable SCRAM loopback port')
     parser.add_argument('--jdbc-v3', action='store_true', help='Mandatory Maven V3 JDBC suite; requires --flyway and built test classes')
     parser.add_argument('--java', default='java')
+    schema_options = parser.add_mutually_exclusive_group()
+    schema_options.add_argument('--ide-schema', type=pathlib.Path, help='Export schema-only DDL after successful --flyway checks')
+    schema_options.add_argument('--ide-schema-only', type=pathlib.Path,
+                                help='Migrate and validate a fresh disposable database, export only DDL, then remove it')
     opts = parser.parse_args()
     if opts.jdbc_v3 and not opts.flyway:
         parser.error('--jdbc-v3 requires --flyway')
+    schema_destination = opts.ide_schema_only if opts.ide_schema_only is not None else opts.ide_schema
+    if schema_destination is not None:
+        if not opts.flyway:
+            parser.error('IDE schema export requires --flyway')
+        if opts.ide_schema_only is not None and opts.jdbc_v3:
+            parser.error('--ide-schema-only cannot replace the JDBC V3 suite')
+        try:
+            validate_ide_schema_path(schema_destination)
+        except (ValueError, FileExistsError) as invalid_path:
+            parser.error(str(invalid_path))
+        require_local_ide_docker()
     # Both JDBC suites use the same Maven output paths. Define them once,
     # independent of the optional earlier suite's execution branch.
     target = pathlib.Path(__file__).resolve().parent / 'target'
@@ -103,34 +335,23 @@ def main() -> None:
         return subprocess.run(cmd + ['-f', '-'], input=sql, text=True,
                               capture_output=True, timeout=30)
 
-    def ok(user: str, sql: str, expected: str | None = None, label: str | None = None) -> str:
+    def ok(user: str, sql: str, expected_output: str | None = None, case_label: str | None = None) -> str:
         nonlocal count
         proc = raw(user, sql)
-        if proc.returncode or (expected is not None and proc.stdout.strip() != expected):
-            raise AssertionError(f'{label or sql}: {proc.stdout} {proc.stderr}')
+        if proc.returncode or (expected_output is not None and proc.stdout.strip() != expected_output):
+            raise AssertionError(f'{case_label or sql}: {proc.stdout} {proc.stderr}')
         count += 1
-        print('PASS ' + (label or sql), flush=True)
+        print('PASS ' + (case_label or sql), flush=True)
         return proc.stdout.strip()
 
-    def deny(user: str, sql: str, state: str, label: str) -> None:
+    def deny(user: str, sql: str, state: str, denial_label: str) -> None:
         nonlocal count
         proc = raw(user, sql)
         if not proc.returncode or f'{state}:' not in proc.stderr:
-            raise AssertionError(f'{label}: expected SQLSTATE {state}, got {proc.stdout} {proc.stderr}')
+            raise AssertionError(f'{denial_label}: expected SQLSTATE {state}, got {proc.stdout} {proc.stderr}')
         count += 1
-        print('PASS DENIED ' + label, flush=True)
+        print('PASS DENIED ' + denial_label, flush=True)
 
-    def propose(i: int, sub: int, org: int, user: int, ref: int, issuer: str = ISSUER) -> str:
-        return call('propose', ident(i), issuer, ident(sub), ident(org), ident(user), ident(ref))
-
-    def approve(i: int, ref: int) -> str:
-        return call('approve', ident(i), ident(ref))
-
-    def revoke(i: int, ref: int) -> str:
-        return call('revoke', ident(i), ident(ref))
-
-    def pair(i: int, j: int) -> str:
-        return f"SELECT count(*) FROM identity_binding.read_pair({q(ident(i))},{q(ident(j))});"
 
     try:
         # Trust is confined to a disposable container with no network and no published port.
@@ -162,41 +383,46 @@ def main() -> None:
         if bootstrap_result.returncode:
             raise AssertionError(bootstrap_result.stderr)
 
-        def admin(statement: str) -> str:
-            result = raw('postgres', statement)
-            if result.returncode:
+        def admin(admin_sql: str) -> str:
+            admin_result = raw('postgres', admin_sql)
+            if admin_result.returncode:
                 raise RuntimeError('Disposable migration administration failed')
-            return result.stdout.strip()
+            return admin_result.stdout.strip()
 
-        def check_migration(condition: bool, label: str) -> None:
+        def check_migration(condition: bool, migration_label: str) -> None:
             nonlocal migration_checks
             if not condition:
-                raise AssertionError(label)
+                raise AssertionError(migration_label)
             migration_checks += 1
-            print('PASS MIGRATION ' + label, flush=True)
+            print('PASS MIGRATION ' + migration_label, flush=True)
 
-        def apply_version(version: int) -> None:
+        def apply_version(migration_version: int) -> None:
             # Existing no-network suite exercises the exact same versioned DDL by psql.
             # Maven verify exercises Flyway itself with its real history/checksums.
             admin(f"ALTER ROLE {MIGRATOR} LOGIN PASSWORD '{migrator_password}';")
             try:
                 if opts.flyway:
-                    flyway(container, migrator_password, 'migrate', target=version)
+                    flyway(container, migrator_password, 'migrate', target=migration_version)
                     check_migration(admin("SELECT count(*) FROM attestation_history.flyway_schema_history "
-                                          "WHERE success AND version IS NOT NULL;") == str(version),
-                                    f'Flyway history through V{version}')
+                                          "WHERE success AND version IS NOT NULL;") == str(migration_version),
+                                    f'Flyway history through V{migration_version}')
                 else:
-                    result = raw(MIGRATOR, migration_sql(version), True)
-                    if result.returncode:
-                        raise AssertionError(f'V{version} migration failed: ' + result.stderr)
+                    migration_result = raw(MIGRATOR, migration_sql(migration_version), True)
+                    if migration_result.returncode:
+                        raise AssertionError(f'V{migration_version} migration failed: ' + migration_result.stderr)
             finally:
                 admin(f'ALTER ROLE {MIGRATOR} NOLOGIN PASSWORD NULL;')
 
         check_migration(admin("SELECT count(*) FROM pg_roles WHERE rolname IN ("
                               "'safeai_idbind_owner','safeai_idbind_proposer','safeai_idbind_approver',"
                               "'safeai_idbind_reader','safeai_stepup_lab','safeai_permit_reserver',"
-                              "'safeai_intent_lab','safeai_attestation_migrator','safeai_permit_outcome_writer','safeai_permit_outcome_verifier','safeai_permit_reconciler','safeai_receipt_reader') AND NOT rolcanlogin;") == '12',
-                        'all twelve bootstrap roles initially NOLOGIN')
+                              "'safeai_intent_lab','safeai_attestation_migrator','safeai_permit_outcome_writer','safeai_permit_outcome_verifier','safeai_permit_reconciler','safeai_receipt_reader','safeai_mfa_event_reader') AND NOT rolcanlogin;") == '13',
+                        'all thirteen bootstrap roles initially NOLOGIN')
+        if opts.ide_schema_only is not None:
+            # Separate IDE helper, not a substitute for the full acceptance suite.
+            migrate_and_export_ide_schema(container, migrator_password, opts.ide_schema_only, admin)
+            print('IDE SCHEMA EXPORT PASS: schema only; disposable Flyway V1-V8; no acceptance tests', flush=True)
+            return
         # The original bootstrap superuser is no longer an allowed migration actor.
         result = raw('postgres', migration_sql(1), True)
         check_migration(result.returncode != 0 and 'UNSAFE_ATTESTATION_MIGRATION_TARGET' in result.stderr,
@@ -225,7 +451,9 @@ def main() -> None:
         deny(R, 'SELECT * FROM identity_binding.bindings;', '42501', 'reader cannot read raw table')
         deny(P, 'SELECT * FROM identity_binding.proposals;', '42501', 'proposer cannot read raw proposals')
         # Deliberately unqualified UPDATE: the test must prove bulk mutation is denied.
-        deny(A, 'UPDATE identity_binding.bindings SET enrolled_epoch=99;', '42501', 'approver cannot mutate history')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
+        deny(A, rollback_probe_sql('UPDATE identity_binding.bindings SET enrolled_epoch=99;'), '42501', 'approver cannot mutate history')
         deny(R, 'CREATE TEMP TABLE forbidden(id int);', '42501', 'reader has no TEMP')
         deny(R, 'CREATE TABLE identity_binding.forbidden(id int);', '42501', 'reader has no CREATE')
         deny(R, 'CREATE TABLE public.forbidden(id int);', '42501', 'reader has no public CREATE')
@@ -269,17 +497,21 @@ def main() -> None:
         ok('postgres', 'SELECT count(*) FROM identity_binding.bindings;', '4', 'history preserved')
         ok('postgres', 'SELECT count(*) FROM identity_binding.revocations;', '1', 'revocation preserved')
         # Deliberate bulk DELETE under the owner role: append-only trigger must reject it.
-        deny('postgres', 'SET ROLE safeai_idbind_owner; DELETE FROM identity_binding.bindings;', '42501', 'append-only trigger')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
+        deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'DELETE FROM identity_binding.bindings;'), '42501', 'append-only trigger')
         ok('postgres', f'ALTER ROLE {R} INHERIT;', '', 'simulate role drift')
         deny(R, pair(4, 2), '42501', 'unsafe reader role rejected')
         ok('postgres', f'ALTER ROLE {R} NOINHERIT;', '', 'restore test role')
         ok(R, pair(4, 2), '2', 'reader recovered after role repair')
-        ok(P, "BEGIN; SET LOCAL synchronous_commit=off; " + propose(99,199,201,399,599)
-           + " SHOW synchronous_commit; ROLLBACK;", '5\non', 'proposal forces synchronous commit')
+        ok(P, rollback_probe_sql("SET LOCAL synchronous_commit=off;", propose(99,199,201,399,599),
+           "SHOW synchronous_commit;"), '5\non', 'proposal forces synchronous commit')
         ok('postgres', "SELECT count(*) FROM identity_binding.proposals WHERE id='" + ident(99) + "';",
            '0', 'proposal rollback leaves no row')
-        deny('postgres', 'SET session_replication_role=replica; SET ROLE safeai_idbind_owner; '
-             'DELETE FROM identity_binding.bindings;', '42501', 'identity history protected in replica mode')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
+        deny('postgres', rollback_probe_sql('SET LOCAL session_replication_role=replica;', 'SET ROLE safeai_idbind_owner;',
+             'DELETE FROM identity_binding.bindings;'), '42501', 'identity history protected in replica mode')
         ok('postgres', "SELECT count(*) FROM pg_trigger WHERE tgrelid IN ("
            "'identity_binding.proposals'::regclass,'identity_binding.bindings'::regclass,"
            "'identity_binding.revocations'::regclass,'identity_binding.audit_refs'::regclass) "
@@ -288,23 +520,8 @@ def main() -> None:
         baseline_count = count
         apply_version(2)
         stepup_role = 'safeai_stepup_lab'
-        context = 'a' * 64
+        context = LAB_CONTEXT_DIGEST
 
-        def digest(n: int) -> str:
-            return format(n, '064x')
-
-        def start(i: int, op: int, actor: str, nonce: int, epoch: int = 5, ctx: str = context) -> str:
-            return ("SELECT step_up_lab.start_challenge(" + ','.join(q(v) for v in
-                    (ident(i), ident(op), ctx, ident(4), ident(2), actor, digest(nonce)))
-                    + f",{epoch});")
-
-        def event(i: int, sub: int, nonce: int, token: int, auth: str = "date_trunc('second',clock_timestamp())") -> str:
-            return ("SELECT step_up_lab.record_event(" + ','.join(q(v) for v in
-                    (ident(i), ident(sub), digest(nonce), digest(token))) + f",{auth});")
-
-        def consume(op: int, owner: int, approver: int, ctx: str = context) -> str:
-            return ("SELECT registry_epoch FROM step_up_lab.consume_pair(" + ','.join(q(v) for v in
-                    (ident(op),ctx,ident(owner),ident(approver))) + ");")
 
         ok('postgres', f"SELECT rolcanlogin FROM pg_roles WHERE rolname='{stepup_role}';", 'f', 'step-up role NOLOGIN')
         ok('postgres', f'ALTER ROLE {stepup_role} LOGIN;', '', 'enable disposable step-up role')
@@ -314,14 +531,14 @@ def main() -> None:
         deny(stepup_role, propose(9,109,201,309,499), '42501', 'step-up cannot enroll actors')
         deny(stepup_role, start(602,701,'APPROVER',802), '23514', 'approver cannot start before owner')
         deny(stepup_role, start(601,701,'OWNER',801,4), '23514', 'stale registry epoch rejected')
-        ok(stepup_role, "BEGIN; SET LOCAL synchronous_commit=off; "
-           "SELECT step_up_lab.start_challenge('" + ident(699) + "','" + ident(799) + "','" + context + "','"
-           + ident(4) + "','" + ident(2) + "','OWNER','" + digest(899) + "',5) IS NOT NULL;"
-           " SHOW synchronous_commit; ROLLBACK;", 't\non', 'step-up start forces synchronous commit')
+        ok(stepup_role, rollback_probe_sql("SET LOCAL synchronous_commit=off;",
+           f"SELECT step_up_lab.start_challenge('{ident(699)}','{ident(799)}','{context}',"
+           f"'{ident(4)}','{ident(2)}','OWNER','{digest(899)}',5) IS NOT NULL;",
+           "SHOW synchronous_commit;"), 't\non', 'step-up start forces synchronous commit')
         ok('postgres', f'GRANT CREATE ON SCHEMA step_up_lab TO {R};', '', 'simulate cross-schema CREATE drift')
         deny(R, pair(4,2), '42501', 'reader denied on foreign lab schema CREATE drift')
         ok('postgres', f'REVOKE CREATE ON SCHEMA step_up_lab FROM {R};', '', 'restore cross-schema permissions')
-        ok(stepup_role, start(601,701,'OWNER',801), label='owner challenge committed')
+        ok(stepup_role, start(601,701,'OWNER',801), case_label='owner challenge committed')
         deny(stepup_role, start(603,701,'OWNER',803), '23505', 'duplicate owner challenge')
         deny(stepup_role, start(603,703,'OWNER',801), '23505', 'nonce reuse')
         deny(stepup_role, start(602,701,'APPROVER',802), '23514', 'owner challenge without auth is insufficient')
@@ -331,21 +548,21 @@ def main() -> None:
         deny(stepup_role, event(601,104,801,901,"clock_timestamp()+interval '10 minutes'"), '23514', 'future auth')
         deny(stepup_role, event(601,104,801,901,"date_trunc('second',clock_timestamp())-interval '0.5 seconds'"),
              '23514', 'fractional OIDC authentication rejected')
-        ok(stepup_role, "BEGIN; SET LOCAL synchronous_commit=off; " + event(601,104,801,901)
-           + " SHOW synchronous_commit; ROLLBACK;", 'on', 'step-up record forces synchronous commit')
+        ok(stepup_role, rollback_probe_sql("SET LOCAL synchronous_commit=off;", event(601,104,801,901),
+           "SHOW synchronous_commit;"), 'on', 'step-up record forces synchronous commit')
         ok(stepup_role, event(601,104,801,901), '', 'owner event committed')
         deny(stepup_role, event(601,104,801,902), '23505', 'event replay')
         deny(stepup_role, start(602,701,'APPROVER',802,ctx='b'*64), '23514', 'context substitution')
-        ok(stepup_role, start(602,701,'APPROVER',802), label='approver challenge committed')
+        ok(stepup_role, start(602,701,'APPROVER',802), case_label='approver challenge committed')
         deny(stepup_role, event(602,102,802,901), '23505', 'same token digest cannot form two events')
         ok(stepup_role, event(602,102,802,902), '', 'approver event committed')
         deny(stepup_role, consume(701,602,601), '23514', 'swapped event roles')
         deny(stepup_role, consume(701,601,602,'b'*64), '23514', 'wrong consumption context')
         deny(R, consume(701,601,602), '42501', 'reader cannot consume')
-        ok(stepup_role, "BEGIN; SET LOCAL synchronous_commit=off; " + consume(701,601,602)
-           + " SHOW synchronous_commit; ROLLBACK;", '5\non', 'legacy consume forces synchronous commit')
-        deny('postgres','SET session_replication_role=replica; SET ROLE safeai_idbind_owner; '
-             'TRUNCATE step_up_lab.events,step_up_lab.consumptions;', '42501', 'step-up history protected in replica mode')
+        ok(stepup_role, rollback_probe_sql("SET LOCAL synchronous_commit=off;", consume(701,601,602),
+           "SHOW synchronous_commit;"), '5\non', 'legacy consume forces synchronous commit')
+        deny('postgres', rollback_probe_sql('SET LOCAL session_replication_role=replica;', 'SET ROLE safeai_idbind_owner;',
+             'TRUNCATE step_up_lab.events,step_up_lab.consumptions;'), '42501', 'step-up history protected in replica mode')
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             outcomes = list(pool.map(lambda _: raw(stepup_role, consume(701,601,602)), range(2)))
         if sum(p.returncode == 0 and p.stdout.strip() == '5' for p in outcomes) != 1 or \
@@ -355,17 +572,21 @@ def main() -> None:
         print('PASS concurrent consumption: exactly one winner', flush=True)
         deny(stepup_role, consume(701,601,602), '23505', 'consumption replay')
         ok('postgres','SELECT count(*) FROM step_up_lab.consumptions;', '1', 'durable consumption')
-        deny('postgres','SET ROLE safeai_idbind_owner; DELETE FROM step_up_lab.events;', '42501', 'append-only events')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
+        deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'DELETE FROM step_up_lab.events;'), '42501', 'append-only events')
         # A disposable admin fixture simulates an expired immutable challenge without sleeping.
         ok('postgres', "INSERT INTO step_up_lab.challenges VALUES ("
-           + ','.join(q(v) for v in (ident(606),ident(706),context,ident(4),ident(2),'OWNER',digest(806)))
-           + ",5,statement_timestamp()-interval '121 seconds',statement_timestamp()-interval '1 second');",
+           f"'{sql_text(ident(606))}','{sql_text(ident(706))}','{sql_text(context)}','{sql_text(ident(4))}','{sql_text(ident(2))}','OWNER','{sql_text(digest(806))}',"
+           "5,statement_timestamp()-interval '121 seconds',statement_timestamp()-interval '1 second');",
            '', 'expired challenge fixture')
         deny(stepup_role, event(606,104,806,906), '23514', 'expired challenge denied')
-        deny(stepup_role, 'DELETE FROM step_up_lab.consumptions;', '42501', 'step-up cannot delete consumption')
-        ok(stepup_role, start(604,704,'OWNER',804), label='second operation challenge')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
+        deny(stepup_role, rollback_probe_sql('DELETE FROM step_up_lab.consumptions;'), '42501', 'step-up cannot delete consumption')
+        ok(stepup_role, start(604,704,'OWNER',804), case_label='second operation challenge')
         ok(stepup_role, event(604,104,804,904), '', 'second operation owner event')
-        ok(stepup_role, start(605,704,'APPROVER',805), label='second operation approver challenge')
+        ok(stepup_role, start(605,704,'APPROVER',805), case_label='second operation approver challenge')
         ok(stepup_role, event(605,102,805,905), '', 'second operation approver event')
         ok(A, revoke(4,499), '6', 'revoke while events exist')
         deny(stepup_role, consume(704,604,605), '23514', 'revocation invalidates unconsumed pair')
@@ -398,8 +619,8 @@ def main() -> None:
         deny(issuer_role, reserve(1001, list(range(1011,1022))), '23514', 'missing permit id denied')
         deny(issuer_role, reserve(1001, deadline="clock_timestamp()-interval '1 second'"), '23514', 'expired reservation')
         deny(issuer_role, reserve(1001, deadline="clock_timestamp()+interval '16 seconds'"), '23514', 'overlong reservation')
-        ok(issuer_role, "BEGIN; SET LOCAL synchronous_commit=off; " + reserve(9001) +
-           " SHOW synchronous_commit; ROLLBACK;", 't\non', 'journal forces synchronous commit in transaction')
+        ok(issuer_role, rollback_probe_sql("SET LOCAL synchronous_commit=off;", reserve(9001),
+           "SHOW synchronous_commit;"), 't\non', 'journal forces synchronous commit in transaction')
         ok('postgres', 'SELECT count(*) FROM permit_issuance_lab.reservations;', '0', 'explicit rollback releases uncommitted rows')
         ok(issuer_role, reserve(1001), 't', 'first reservation committed')
         deny(issuer_role, reserve(1001), '23505', 'same permit replay denied')
@@ -416,8 +637,10 @@ def main() -> None:
         count += 1
         print('PASS concurrent reservation: exactly one winner', flush=True)
         ok('postgres', 'SELECT count(*) FROM permit_issuance_lab.used_refs;', '22', 'concurrent loser no partial references')
-        deny(issuer_role, 'DELETE FROM permit_issuance_lab.reservations;', '42501', 'issuer cannot release reservation')
-        deny('postgres','SET ROLE safeai_idbind_owner; TRUNCATE permit_issuance_lab.used_refs;', '42501', 'append-only refs')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
+        deny(issuer_role, rollback_probe_sql('DELETE FROM permit_issuance_lab.reservations;'), '42501', 'issuer cannot release reservation')
+        deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'TRUNCATE permit_issuance_lab.used_refs;'), '42501', 'append-only refs')
         ok('postgres',f'ALTER ROLE {issuer_role} INHERIT;', '', 'simulate unsafe issuer role')
         deny(issuer_role,reserve(6001),'42501','unsafe issuer role denied')
         ok('postgres',f'ALTER ROLE {issuer_role} NOINHERIT NOLOGIN;', '', 'disable disposable issuer')
@@ -430,19 +653,19 @@ def main() -> None:
         ok(P, propose(10,110,201,301,1500), '6', 'fresh owner for persistent intent')
         ok(A, approve(10,1501), '7', 'approve fresh owner')
 
-        def utf(value: str) -> bytes:
-            encoded = value.encode('ascii')
+        def utf(text_value: str) -> bytes:
+            encoded = text_value.encode('ascii')
             return struct.pack('>H', len(encoded)) + encoded
 
-        def ts(value: int) -> bytes:
-            return struct.pack('>qi', value, 0)
+        def ts(epoch_seconds: int) -> bytes:
+            return struct.pack('>qi', epoch_seconds, 0)
 
         def fixture(op: int, permit: int, epoch: int = 7, age: int = 0, lifetime: int = 300,
                     owner: tuple[int, int, int, int] = (10,110,7,301)) -> IntentFixture:
-            result = raw('postgres', "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint;")
-            if result.returncode:
-                raise AssertionError(result.stderr)
-            created = int(result.stdout.strip()) - age
+            clock_result = raw('postgres', "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint;")
+            if clock_result.returncode:
+                raise AssertionError(clock_result.stderr)
+            created = int(clock_result.stdout.strip()) - age
             expires = created + lifetime
             context_bytes = (utf('SAFEAI_LAB_SYNTHETIC_OPERATION_V1') + utf(ident(op)) + struct.pack('>qq', epoch, 1)
                 + b''.join(utf(ident(n)) for n in (1901,201,301,1902,1903,302,1904,1905,1906))
@@ -457,63 +680,27 @@ def main() -> None:
                                  context=context_bytes, intent=intent_bytes,
                                  digest=hashlib.sha256(intent_bytes).hexdigest(), owner_binding=owner[0])
 
-        def register(f: IntentFixture, *, op: int | None = None, permit: int | None = None,
-                     digest: str | None = None, context: bytes | None = None, intent: bytes | None = None,
-                     epoch: int | None = None, expires: int | None = None) -> str:
-            x: IntentFixture = f.copy()
-            if op is not None:
-                x['op'] = op
-            if permit is not None:
-                x['permit'] = permit
-            if digest is not None:
-                x['digest'] = digest
-            if context is not None:
-                x['context'] = context
-            if intent is not None:
-                x['intent'] = intent
-            if epoch is not None:
-                x['epoch'] = epoch
-            if expires is not None:
-                x['expires'] = expires
-            return (f"SELECT persistent_intent_lab.register_intent({q(ident(x['op']))},{q(ident(x['permit']))},"
-                    f"{q(x['digest'])},decode('{x['intent'].hex()}','hex'),decode('{x['context'].hex()}','hex'),"
-                    f"'{ident(x['owner_binding'])}','{ident(2)}',{x['epoch']},to_timestamp({x['created']}),to_timestamp({x['expires']}));")
-
-        def start_intent(f: IntentFixture, event_id: int, actor: str, nonce: int, ctx: str | None = None) -> str:
-            return ("SELECT step_up_lab.start_challenge(" + ','.join(q(v) for v in
-                    (ident(event_id),ident(f['op']),ctx or f['digest'],ident(f['owner_binding']),ident(2),actor,digest(nonce)))
-                    + f",{f['epoch']});")
-
-        def consume_intent(f: IntentFixture, owner_event: int, approver_event: int, *,
-                           permit: int | None = None, digest: str | None = None) -> str:
-            x: IntentFixture = f.copy()
-            if permit is not None:
-                x['permit'] = permit
-            if digest is not None:
-                x['digest'] = digest
-            return ("SELECT registry_epoch FROM persistent_intent_lab.consume(" + ','.join(q(v) for v in
-                    (ident(x['op']),ident(x['permit']),x['digest'],ident(owner_event),ident(approver_event))) + ");")
 
         # Re-hash both objects to prove that checking hashes alone is insufficient.
-        def with_context(f: IntentFixture, altered: bytes) -> IntentFixture:
-            replacement = hashlib.sha256(altered).hexdigest().encode('ascii')
-            previous = hashlib.sha256(f['context']).hexdigest().encode('ascii')
-            rewritten = f['intent'].replace(previous, replacement, 1)
-            if rewritten == f['intent']:
+        def with_context(context_fixture: IntentFixture, replacement_context: bytes) -> IntentFixture:
+            replacement = hashlib.sha256(replacement_context).hexdigest().encode('ascii')
+            previous = hashlib.sha256(context_fixture['context']).hexdigest().encode('ascii')
+            rewritten = context_fixture['intent'].replace(previous, replacement, 1)
+            if rewritten == context_fixture['intent']:
                 raise AssertionError('fixture context digest was not changed')
-            updated: IntentFixture = f.copy()
-            updated['context'] = altered
+            updated: IntentFixture = context_fixture.copy()
+            updated['context'] = replacement_context
             updated['intent'] = rewritten
             updated['digest'] = hashlib.sha256(rewritten).hexdigest()
             return updated
 
-        def changed_actor(f: IntentFixture, before: int, after: int) -> IntentFixture:
+        def changed_actor(actor_fixture: IntentFixture, original_actor: int, replacement_actor: int) -> IntentFixture:
             # Replace the last matching UUID in the actor records (not Binding metadata).
-            index = f['context'].rfind(utf(ident(before)))
-            if index < 0:
+            actor_offset = actor_fixture['context'].rfind(utf(ident(original_actor)))
+            if actor_offset < 0:
                 raise AssertionError('missing actor fixture field')
-            altered = f['context'][:index] + utf(ident(after)) + f['context'][index+38:]
-            return with_context(f, altered)
+            actor_context = actor_fixture['context'][:actor_offset] + utf(ident(replacement_actor)) + actor_fixture['context'][actor_offset+38:]
+            return with_context(actor_fixture, actor_context)
 
         intent_fixture = fixture(1600,1700)
         for before, after, label in ((110,111,'owner subject'),(10,11,'owner binding ID'),
@@ -528,7 +715,7 @@ def main() -> None:
         deny(intent_role, register(with_context(intent_fixture,intent_fixture['context']+b'x')), '23514',
              'rehashed context trailing byte denied')
         extended = intent_fixture['intent'] + b'x'
-        deny(intent_role, register(intent_fixture,intent=extended,digest=hashlib.sha256(extended).hexdigest()),
+        deny(intent_role, register(intent_fixture,intent=extended,digest_override=hashlib.sha256(extended).hexdigest()),
              '23514', 'rehashed intent trailing byte denied')
         ok('postgres','SELECT count(*) FROM persistent_intent_lab.intents;', '0', 'forged contexts left no rows')
         intent_fixture = fixture(1600,1700)
@@ -537,8 +724,8 @@ def main() -> None:
         deny(intent_role, 'SELECT * FROM persistent_intent_lab.intents;', '42501', 'author cannot read raw intents')
         deny(stepup_role, 'SELECT * FROM persistent_intent_lab.receipts;', '42501', 'verifier cannot read raw receipts')
         deny(stepup_role, consume_intent(intent_fixture,1800,1801), '23514', 'unregistered intent denied')
-        deny(intent_role, register(intent_fixture, digest='0'*64), '23514', 'wrong canonical hash denied')
-        deny(intent_role, register(intent_fixture, context=b'altered'), '23514', 'context bytes not bound to intent denied')
+        deny(intent_role, register(intent_fixture, digest_override='0'*64), '23514', 'wrong canonical hash denied')
+        deny(intent_role, register(intent_fixture, context_override=b'altered'), '23514', 'context bytes not bound to intent denied')
         deny(intent_role, register(intent_fixture, permit=1701), '23514', 'permit substitution denied')
         deny(intent_role, register(intent_fixture, op=1601), '23514', 'operation substitution denied')
         deny(intent_role, register(intent_fixture, epoch=6), '23514', 'stale epoch denied')
@@ -546,22 +733,23 @@ def main() -> None:
         deny(intent_role, register(fixture(1602,1702,age=20)), '23514', 'late registration denied')
         deny(intent_role, register(fixture(1603,1703,lifetime=301)), '23514', 'overlong intent denied')
         intent_fixture = fixture(1600,1700)
-        ok(intent_role, "BEGIN; SET LOCAL synchronous_commit=off; " + register(intent_fixture) + " SHOW synchronous_commit; ROLLBACK;",
+        ok(intent_role, rollback_probe_sql("SET LOCAL synchronous_commit=off;", register(intent_fixture),
+           "SHOW synchronous_commit;"),
            't\non', 'registration forces synchronous commit')
         ok('postgres','SELECT count(*) FROM persistent_intent_lab.intents;', '0', 'rollback leaves no intent')
         intent_fixture = fixture(1600,1700)
         ok(intent_role, register(intent_fixture), 't', 'persistent intent committed')
         deny(intent_role, register(intent_fixture), '23505', 'duplicate registration denied')
         deny(intent_role, register(fixture(1604,1600)), '23505', 'cross-type reference replay denied')
-        ok(stepup_role, start_intent(intent_fixture,1800,'OWNER',1850), label='persistent owner challenge')
+        ok(stepup_role, start_intent(intent_fixture,1800,'OWNER',1850), case_label='persistent owner challenge')
         ok(stepup_role, event(1800,110,1850,1860), '', 'persistent owner event')
-        ok(stepup_role, start_intent(intent_fixture,1801,'APPROVER',1851), label='persistent approver challenge')
+        ok(stepup_role, start_intent(intent_fixture,1801,'APPROVER',1851), case_label='persistent approver challenge')
         ok(stepup_role, event(1801,102,1851,1861), '', 'persistent approver event')
         deny(stepup_role, consume_intent(intent_fixture,1800,1801,permit=1701), '23514', 'wrong permit denied at consume')
-        deny(stepup_role, consume_intent(intent_fixture,1800,1801,digest='e'*64), '23514', 'wrong digest denied at consume')
+        deny(stepup_role, consume_intent(intent_fixture,1800,1801,consume_digest_override='e'*64), '23514', 'wrong digest denied at consume')
         deny(stepup_role, consume_intent(intent_fixture,1801,1800), '23514', 'swapped events denied')
-        ok(stepup_role, "BEGIN; SET LOCAL synchronous_commit=off; " + consume_intent(intent_fixture,1800,1801)
-           + " SHOW synchronous_commit; ROLLBACK;", '7\non', 'consumption forces synchronous commit')
+        ok(stepup_role, rollback_probe_sql("SET LOCAL synchronous_commit=off;", consume_intent(intent_fixture,1800,1801),
+           "SHOW synchronous_commit;"), '7\non', 'consumption forces synchronous commit')
         ok('postgres', f"SELECT count(*) FROM step_up_lab.consumptions WHERE operation_id='{ident(1600)}';",
            '0', 'rollback leaves no consumed events')
         ok('postgres', 'SELECT count(*) FROM persistent_intent_lab.receipts;', '0', 'rollback leaves no receipt')
@@ -576,27 +764,29 @@ def main() -> None:
            " ON c.operation_id=r.operation_id AND c.owner_event=r.owner_event AND c.approver_event=r.approver_event;",
            '1', 'receipt and consumption commit together')
         deny(stepup_role, consume_intent(intent_fixture,1800,1801), '23505', 'receipt replay denied')
-        deny('postgres','SET ROLE safeai_idbind_owner; TRUNCATE persistent_intent_lab.receipts;', '42501', 'immutable receipt')
+        deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'TRUNCATE persistent_intent_lab.receipts;'), '42501', 'immutable receipt')
         # Even a no-op bulk UPDATE must be rejected by the immutable-history guard.
-        deny('postgres','SET ROLE safeai_idbind_owner; UPDATE persistent_intent_lab.intents SET digest=digest;', '42501', 'immutable intent')
+        # Intentional whole-table denial probe; rollback and SQLSTATE are checked.
+        # noinspection SqlWithoutWhere
+        deny('postgres', rollback_probe_sql('SET ROLE safeai_idbind_owner;', 'UPDATE persistent_intent_lab.intents SET digest=digest;'), '42501', 'immutable intent')
         late = fixture(1610,1710)
-        ok(stepup_role, start_intent(late,1810,'OWNER',1870), label='legacy challenge before registration')
+        ok(stepup_role, start_intent(late,1810,'OWNER',1870), case_label='legacy challenge before registration')
         deny(intent_role, register(late), '23514', 'cannot register after challenge')
         legacy = fixture(1611,1711)
         ok(intent_role, register(legacy),'t','register intent for legacy bypass test')
-        ok(stepup_role, start_intent(legacy,1811,'OWNER',1871), label='legacy owner challenge')
+        ok(stepup_role, start_intent(legacy,1811,'OWNER',1871), case_label='legacy owner challenge')
         ok(stepup_role, event(1811,110,1871,1881),'','legacy owner event')
-        ok(stepup_role, start_intent(legacy,1812,'APPROVER',1872), label='legacy approver challenge')
+        ok(stepup_role, start_intent(legacy,1812,'APPROVER',1872), case_label='legacy approver challenge')
         ok(stepup_role, event(1812,102,1872,1882),'','legacy approver event')
         ok(stepup_role, consume(1611,1811,1812,legacy['digest']),'7','legacy consumption burns events')
         deny(stepup_role, consume_intent(legacy,1811,1812),'23505','legacy consumption cannot mint persistent receipt')
         ok('postgres','SELECT count(*) FROM persistent_intent_lab.receipts;','1','legacy path created no receipt')
         expired = fixture(1612,1712,age=30,lifetime=10)
         ok('postgres', "INSERT INTO persistent_intent_lab.intents VALUES ("
-           + f"'{ident(expired['op'])}','{ident(expired['permit'])}','{expired['digest']}',"
-           + f"decode('{expired['intent'].hex()}','hex'),decode('{expired['context'].hex()}','hex'),"
-           + f"'{ident(10)}','{ident(2)}',7,to_timestamp({expired['created']}),"
-           + f"to_timestamp({expired['created']+1}),to_timestamp({expired['expires']}));", '', 'expired intent fixture')
+           f"'{ident(expired['op'])}','{ident(expired['permit'])}','{expired['digest']}',"
+           f"decode('{expired['intent'].hex()}','hex'),decode('{expired['context'].hex()}','hex'),"
+           f"'{ident(10)}','{ident(2)}',7,to_timestamp({expired['created']}),"
+           f"to_timestamp({expired['created']+1}),to_timestamp({expired['expires']}));", '', 'expired intent fixture')
         deny(stepup_role,consume_intent(expired,1800,1801),'23514','expired intent denied')
         if opts.jdbc_v3:
             # Real pgJDBC and real registry. Only this disposable runner creates the
@@ -609,40 +799,40 @@ def main() -> None:
             env = dict(os.environ, SAFEAI_V3_IT_URL=f'jdbc:postgresql://127.0.0.1:{loopback_port(container)}/{DB}',
                        SAFEAI_V3_IT_READER=passwords[R], SAFEAI_V3_IT_AUTHOR=passwords[intent_role],
                        SAFEAI_V3_IT_VERIFIER=passwords[stepup_role])
-            def java_case(mode: str, f: IntentFixture, owner_event: int, approver_event: int) -> None:
-                result = subprocess.run([opts.java, '-cp', classpath, 'ru.safeai.attestation.LabSourceEvidenceV3JdbcIT',
-                                         mode, str(f['op']), str(f['permit']), str(f['created']),
+            def java_case(java_mode: str, java_fixture: IntentFixture, owner_event: int, approver_event: int) -> None:
+                java_result = subprocess.run([opts.java, '-cp', classpath, 'ru.safeai.attestation.LabSourceEvidenceV3JdbcIT',
+                                         java_mode, str(java_fixture['op']), str(java_fixture['permit']), str(java_fixture['created']),
                                          str(owner_event), str(approver_event)], env=env, stdin=subprocess.DEVNULL,
                                         capture_output=True, text=True, timeout=60)
-                if mode == 'crash-after-close':
-                    if result.returncode != 73 or result.stdout.strip():
+                if java_mode == 'crash-after-close':
+                    if java_result.returncode != 73 or java_result.stdout.strip():
                         raise AssertionError('Disposable V3 JVM did not terminate at the injected close boundary')
                     return
-                if result.returncode:
+                if java_result.returncode:
                     # Never print the process environment or credentials.
-                    detail = result.stderr
-                    for password in passwords.values():
-                        detail = detail.replace(password, '[REDACTED]')
-                    raise AssertionError(f'V3 JDBC case {mode} failed: {detail}')
-                expected = ('REGISTERED '+f['digest']) if mode == 'register' else ('JDBC V3 CASE PASS: '+mode)
-                if result.stdout.strip() != expected:
-                    raise AssertionError('Unexpected V3 JDBC result: '+mode)
-            def seed(role: str, sql: str, expected: str | None = None) -> None:
-                result = raw(role, sql)
-                if result.returncode or (expected is not None and result.stdout.strip()!=expected):
-                    raise AssertionError('V3 disposable fixture failed: '+result.stderr)
-            def observe(f: IntentFixture, owner_event: int, approver_event: int) -> str:
+                    detail = java_result.stderr
+                    for secret_value in passwords.values():
+                        detail = detail.replace(secret_value, '[REDACTED]')
+                    raise AssertionError(f'V3 JDBC case {java_mode} failed: {detail}')
+                java_expected = 'REGISTERED ' + java_fixture['digest'] if java_mode == 'register' else 'JDBC V3 CASE PASS: ' + java_mode
+                if java_result.stdout.strip() != java_expected:
+                    raise AssertionError('Unexpected V3 JDBC result: '+java_mode)
+            def seed(seed_role: str, sql: str, seed_expected: str | None = None) -> None:
+                seed_result = raw(seed_role, sql)
+                if seed_result.returncode or (seed_expected is not None and seed_result.stdout.strip()!=seed_expected):
+                    raise AssertionError('V3 disposable fixture failed: '+seed_result.stderr)
+            def observe(observed_fixture: IntentFixture, owner_event: int, approver_event: int) -> str:
                 # Read-only reconciliation after all application threads/processes ended.
                 # Absence here is a test assertion, NOT permission to retry in production.
-                op = ident(f['op'])
+                op = ident(observed_fixture['op'])
                 owner = ident(owner_event)
                 approver = ident(approver_event)
-                return admin("BEGIN READ ONLY; SELECT (SELECT count(*) FROM step_up_lab.consumptions WHERE operation_id="+q(op)+"),"
-                             "(SELECT count(*) FROM persistent_intent_lab.receipts WHERE operation_id="+q(op)+"),"
+                return admin(f"BEGIN READ ONLY; SELECT (SELECT count(*) FROM step_up_lab.consumptions WHERE operation_id='{sql_text(op)}'),"
+                             f"(SELECT count(*) FROM persistent_intent_lab.receipts WHERE operation_id='{sql_text(op)}'),"
                              "(SELECT count(*) FROM persistent_intent_lab.receipts r JOIN persistent_intent_lab.intents i USING(operation_id) "
-                             "JOIN step_up_lab.consumptions c USING(operation_id) WHERE r.operation_id="+q(op)+
-                             " AND i.permit_id="+q(ident(f['permit']))+" AND i.digest="+q(f['digest'])+
-                             " AND r.owner_event="+q(owner)+" AND r.approver_event="+q(approver)+
+                             f"JOIN step_up_lab.consumptions c USING(operation_id) WHERE r.operation_id='{sql_text(op)}'"
+                             f" AND i.permit_id='{sql_text(ident(observed_fixture['permit']))}' AND i.digest='{sql_text(observed_fixture['digest'])}'"
+                             f" AND r.owner_event='{sql_text(owner)}' AND r.approver_event='{sql_text(approver)}'"
                              " AND r.owner_event=c.owner_event AND r.approver_event=c.approver_event AND r.consumed_at=c.consumed_at); COMMIT;")
             try:
                 for role, password in passwords.items():
@@ -665,7 +855,7 @@ def main() -> None:
                     if mode == 'legacy':
                         seed(stepup_role,consume(base,oe,ae,f['digest']),'7')
                     if mode == 'rollback':
-                        seed(stepup_role,'BEGIN; '+consume_intent(f,oe,ae)+' ROLLBACK;','7')
+                        seed(stepup_role,rollback_probe_sql(consume_intent(f,oe,ae)),'7')
                         if observe(f,oe,ae) != '0|0|0':
                             raise AssertionError('V3 rollback left a partial row')
                     if mode == 'login-denied':
@@ -693,9 +883,9 @@ def main() -> None:
                     admin(f'ALTER ROLE {role} PASSWORD NULL;')
         stale = fixture(1620,1720)
         ok(intent_role,register(stale),'t','register before revocation')
-        ok(stepup_role,start_intent(stale,1820,'OWNER',1890),label='owner before revocation')
+        ok(stepup_role,start_intent(stale,1820,'OWNER',1890),case_label='owner before revocation')
         ok(stepup_role,event(1820,110,1890,1895),'','owner event before revocation')
-        ok(stepup_role,start_intent(stale,1821,'APPROVER',1891),label='approver before revocation')
+        ok(stepup_role,start_intent(stale,1821,'APPROVER',1891),case_label='approver before revocation')
         ok(stepup_role,event(1821,102,1891,1896),'','approver event before revocation')
         ok(A,revoke(10,1502),'8','revoke persistent owner')
         deny(stepup_role,consume_intent(stale,1820,1821),'23514','revocation denies persistent receipt')
@@ -729,7 +919,7 @@ def main() -> None:
                 rejected = raw(MIGRATOR, migration_sql(5), True)
                 check_migration(rejected.returncode != 0 and message in rejected.stderr
                     and admin("SELECT to_regclass('permit_issuance_lab.signing_starts') IS NULL AND NOT EXISTS "
-                              "(SELECT FROM pg_constraint WHERE conname='reservations_permit_digest_uq');") == 't',
+                              "(SELECT 1 FROM pg_constraint WHERE conname='reservations_permit_digest_uq');") == 't',
                     'V5 ACL drift denied atomically: ' + message)
             finally:
                 admin(f'ALTER ROLE {MIGRATOR} NOLOGIN;')
@@ -775,29 +965,16 @@ def main() -> None:
             result = raw('postgres', upgrade, True)
             check_migration(result.returncode == 0 and admin("SELECT count(*) FROM pg_roles r WHERE rolname='safeai_receipt_reader' "
                 "AND NOT (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) "
-                "AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid) "
+                "AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid) "
                 "AND has_database_privilege(r.oid,current_database(),'CONNECT') "
                 "AND NOT has_database_privilege(r.oid,current_database(),'CREATE,TEMP') "
-                "AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' "
+                "AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema' "
                 "AND has_schema_privilege(r.oid,n.oid,'USAGE,CREATE'));") == '1',
                             'V5 reader upgrade provisions only NOLOGIN CONNECT role')
         # 3d.2a: a separate role can observe only an exact committed receipt.
         receipt_role = 'safeai_receipt_reader'
         receipt_fn = 'persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid)'
         receipt_base = count
-        def receipt_read(f: IntentFixture, oe: int, ae: int, *, op: int | None = None,
-                         permit: int | None = None, digest: str | None = None) -> str:
-            x: IntentFixture = f.copy()
-            if op is not None:
-                x['op'] = op
-            if permit is not None:
-                x['permit'] = permit
-            if digest is not None:
-                x['digest'] = digest
-            return ("SELECT count(*) FROM persistent_intent_lab.read_committed_receipt(" + ','.join(q(v) for v in
-                    (ident(x['op']),ident(x['permit']),x['digest'],ident(oe),ident(ae))) + ");")
-        def read_only(statement: str) -> str:
-            return 'SET default_transaction_read_only=on; ' + statement
         ok('postgres', f"SELECT NOT rolcanlogin FROM pg_roles WHERE rolname='{receipt_role}';", 't', 'receipt reader initially NOLOGIN')
         rejected = raw('postgres', migration_sql(6), True)
         if rejected.returncode == 0 or 'UNSAFE_ATTESTATION_MIGRATION_TARGET' not in rejected.stderr:
@@ -861,7 +1038,7 @@ def main() -> None:
         before_receipts = admin("SELECT coalesce(jsonb_agg(r ORDER BY operation_id),'[]'::jsonb) FROM persistent_intent_lab.receipts r;")
         apply_version(6)
         ok('postgres', "SELECT coalesce(jsonb_agg(r ORDER BY operation_id),'[]'::jsonb) FROM persistent_intent_lab.receipts r;", before_receipts, 'V6 preserves historical receipts')
-        ok('postgres', f"SELECT NOT EXISTS (SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid='{receipt_fn}'::regprocedure AND a.grantee=0);", 't', 'receipt function not PUBLIC')
+        ok('postgres', f"SELECT NOT EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid='{receipt_fn}'::regprocedure AND a.grantee=0);", 't', 'receipt function not PUBLIC')
         ok('postgres', f'ALTER ROLE {receipt_role} LOGIN; ALTER ROLE {intent_role} LOGIN; ALTER ROLE {stepup_role} LOGIN;', '', 'enable disposable receipt test actors')
         deny(receipt_role, 'SELECT * FROM persistent_intent_lab.receipts;', '42501', 'reader cannot read raw receipts')
         deny(receipt_role, 'SELECT * FROM persistent_intent_lab.intents;', '42501', 'reader cannot read raw intents')
@@ -875,8 +1052,8 @@ def main() -> None:
         deny(intent_role, read_only(receipt_read(intent_fixture,1800,1801)), '42501', 'author cannot independently read')
         deny(stepup_role, read_only(receipt_read(intent_fixture,1800,1801)), '42501', 'step-up cannot independently read')
         deny(receipt_role, receipt_read(intent_fixture,1800,1801), '42501', 'read-write transaction denied')
-        deny(receipt_role, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; '+receipt_read(intent_fixture,1800,1801), '42501', 'stale transaction isolation denied')
-        deny(receipt_role, 'BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY; '+receipt_read(intent_fixture,1800,1801), '42501', 'serializable transaction denied')
+        deny(receipt_role, sql_batch('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;', receipt_read(intent_fixture,1800,1801)), '42501', 'stale transaction isolation denied')
+        deny(receipt_role, sql_batch('BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY;', receipt_read(intent_fixture,1800,1801)), '42501', 'serializable transaction denied')
         ok(receipt_role, read_only(receipt_read(intent_fixture,1800,1801)), '0', 'old epoch and revoked binding denied')
         ok('postgres', f'GRANT SELECT ON persistent_intent_lab.receipts TO {receipt_role};', '', 'simulate receipt table ACL drift')
         deny(receipt_role, read_only(receipt_read(intent_fixture,1800,1801)), '42501', 'reader raw ACL drift denied')
@@ -898,12 +1075,12 @@ def main() -> None:
                  f'REVOKE USAGE ON SCHEMA public FROM {receipt_role};', 'foreign schema ACL drift'),
                 (f'GRANT USAGE ON SCHEMA persistent_intent_lab TO {receipt_role} WITH GRANT OPTION;',
                  f'REVOKE GRANT OPTION FOR USAGE ON SCHEMA persistent_intent_lab FROM {receipt_role};', 'schema delegation drift'),
-                (f'GRANT EXECUTE ON FUNCTION {receipt_fn} TO {receipt_role} WITH GRANT OPTION;',
-                 f'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION {receipt_fn} FROM {receipt_role};', 'function delegation drift'),
-                (f'GRANT EXECUTE ON FUNCTION {receipt_fn} TO {intent_role};',
-                 f'REVOKE EXECUTE ON FUNCTION {receipt_fn} FROM {intent_role};', 'unexpected function grantee'),
-                (f'GRANT EXECUTE ON FUNCTION {receipt_fn} TO PUBLIC;',
-                 f'REVOKE EXECUTE ON FUNCTION {receipt_fn} FROM PUBLIC;', 'PUBLIC function drift')):
+                (f'GRANT EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) TO {receipt_role} WITH GRANT OPTION;',
+                 f'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) FROM {receipt_role};', 'function delegation drift'),
+                (f'GRANT EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) TO {intent_role};',
+                 f'REVOKE EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) FROM {intent_role};', 'unexpected function grantee'),
+                ('GRANT EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) TO PUBLIC;',
+                 'REVOKE EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) FROM PUBLIC;', 'PUBLIC function drift')):
             admin(grant)
             try:
                 deny(receipt_role, read_only(receipt_read(intent_fixture,1800,1801)), '42501', label+' denied')
@@ -912,22 +1089,22 @@ def main() -> None:
 
         ok(P, propose(11,111,201,301,1503), '8', 'fresh owner for receipt reader')
         ok(A, approve(11,1504), '9', 'approve receipt reader owner')
-        def fresh_receipt(op: int, permit: int, oe: int, ae: int, seed: int, *, legacy_only: bool = False,
+        def fresh_receipt(op: int, permit: int, fresh_owner_event: int, fresh_approver_event: int, nonce_seed: int, *, legacy_only: bool = False,
                           consume_now: bool = True, epoch: int = 9) -> IntentFixture:
-            f = fixture(op,permit,epoch=epoch,owner=(11,111,9,301))
+            fresh_fixture = fixture(op,permit,epoch=epoch,owner=(11,111,9,301))
             # Setup must succeed; not counted as separate acceptance checks.
-            for actor, sql in ((intent_role,register(f)), (stepup_role,start_intent(f,oe,'OWNER',seed)),
-                               (stepup_role,event(oe,111,seed,seed+1)), (stepup_role,start_intent(f,ae,'APPROVER',seed+2)),
-                               (stepup_role,event(ae,102,seed+2,seed+3))):
-                result = raw(actor,sql)
-                if result.returncode:
-                    raise AssertionError('Receipt fixture failed: '+result.stderr)
+            for receipt_actor, sql in ((intent_role,register(fresh_fixture)), (stepup_role,start_intent(fresh_fixture,fresh_owner_event,'OWNER',nonce_seed)),
+                               (stepup_role,event(fresh_owner_event,111,nonce_seed,nonce_seed+1)), (stepup_role,start_intent(fresh_fixture,fresh_approver_event,'APPROVER',nonce_seed+2)),
+                               (stepup_role,event(fresh_approver_event,102,nonce_seed+2,nonce_seed+3))):
+                fresh_result = raw(receipt_actor,sql)
+                if fresh_result.returncode:
+                    raise AssertionError('Receipt fixture failed: '+fresh_result.stderr)
             if consume_now:
-                statement = consume(op,oe,ae,f['digest']) if legacy_only else consume_intent(f,oe,ae)
-                result = raw(stepup_role,statement)
-                if result.returncode or result.stdout.strip()!=str(epoch):
-                    raise AssertionError('Receipt fixture consumption failed: '+result.stderr)
-            return f
+                consume_sql = consume(op,fresh_owner_event,fresh_approver_event,fresh_fixture['digest']) if legacy_only else consume_intent(fresh_fixture,fresh_owner_event,fresh_approver_event)
+                fresh_result = raw(stepup_role,consume_sql)
+                if fresh_result.returncode or fresh_result.stdout.strip()!=str(epoch):
+                    raise AssertionError('Receipt fixture consumption failed: '+fresh_result.stderr)
+            return fresh_fixture
         legacy_read = fresh_receipt(21000,21001,21002,21003,21100,legacy_only=True)
         ok(receipt_role, read_only(receipt_read(legacy_read,21002,21003)), '0', 'legacy consumption not a receipt')
         fresh = fresh_receipt(22000,22001,22002,22003,22100,consume_now=False)
@@ -935,7 +1112,7 @@ def main() -> None:
         # A separate transaction holds a real uncommitted receipt. The reader must
         # see no row while the writer is alive, not merely after rollback.
         # No production database, no triggers disabled, no mock transaction.
-        writer_sql = 'BEGIN; '+consume_intent(fresh,22002,22003)+' SELECT pg_sleep(10); ROLLBACK;'
+        writer_sql = rollback_probe_sql(consume_intent(fresh,22002,22003), 'SELECT pg_sleep(10);')
         sleeping = ("SELECT count(*) FROM pg_stat_activity WHERE usename="+q(stepup_role)
                     +" AND wait_event_type='Timeout' AND wait_event='PgSleep';")
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
@@ -953,7 +1130,7 @@ def main() -> None:
                 raise AssertionError('Uncommitted receipt fixture failed: '+rolled_back.stderr)
         ok(receipt_role, read_only(receipt_read(fresh,22002,22003)), '0', 'independent read remains empty after writer rollback')
 
-        ok(stepup_role, 'BEGIN; '+consume_intent(fresh,22002,22003)+' ROLLBACK;', '9', 'rollback receipt fixture')
+        ok(stepup_role, rollback_probe_sql(consume_intent(fresh,22002,22003)), '9', 'rollback receipt fixture')
         ok(receipt_role, read_only(receipt_read(fresh,22002,22003)), '0', 'rolled back receipt invisible')
         ok(stepup_role, consume_intent(fresh,22002,22003), '9', 'commit receipt fixture')
         ok(receipt_role, read_only(receipt_read(fresh,22002,22003)), '1', 'exact committed receipt visible')
@@ -972,10 +1149,10 @@ def main() -> None:
         ok(receipt_role, read_only(exact), 't', 'receipt canonical bytes actors epoch and deadline exact')
         ok(receipt_role, read_only(receipt_read(fresh,22002,22003,permit=22004)), '0', 'permit substitution denied')
         ok(receipt_role, read_only(receipt_read(fresh,22002,22003,op=22004)), '0', 'operation substitution denied')
-        ok(receipt_role, read_only(receipt_read(fresh,22002,22003,digest='e'*64)), '0', 'digest substitution denied')
+        ok(receipt_role, read_only(receipt_read(fresh,22002,22003,receipt_digest_override='e'*64)), '0', 'digest substitution denied')
         ok(receipt_role, read_only(receipt_read(fresh,22003,22002)), '0', 'event substitution denied')
         ok(receipt_role, read_only(receipt_read(fresh,22002,22003,op=0)), '0', 'nil operation denied')
-        ok(receipt_role, read_only(receipt_read(fresh,22002,22003,digest='A'*64)), '0', 'noncanonical digest denied')
+        ok(receipt_role, read_only(receipt_read(fresh,22002,22003,receipt_digest_override='A'*64)), '0', 'noncanonical digest denied')
         ok(receipt_role, read_only(receipt_read(fresh,22002,22002)), '0', 'duplicate event denied')
         ok(receipt_role, read_only(receipt_read(fresh,22002,22003).replace(q(fresh['digest']),'NULL')), '0', 'null digest denied')
 
@@ -990,7 +1167,7 @@ def main() -> None:
         ok(A, approve(12,1507), '10', 'unrelated enrollment advances epoch')
         ok(receipt_role, read_only(receipt_read(epoch_receipt,22502,22503)), '0', 'old epoch denied even though both bindings remain active')
         ok('postgres', f"SELECT clock_timestamp()<r.consumed_at+interval '15 seconds' AND NOT EXISTS "
-           f"(SELECT FROM identity_binding.revocations WHERE binding_id IN ('{ident(11)}','{ident(2)}')) "
+           f"(SELECT 1 FROM identity_binding.revocations WHERE binding_id IN ('{ident(11)}','{ident(2)}')) "
            f"FROM persistent_intent_lab.receipts r WHERE r.operation_id='{ident(22500)}';", 't', 'epoch denial isolated from revocation and expiry')
         revocable = fresh_receipt(23000,23001,23002,23003,23100,epoch=10)
         ok(receipt_role, read_only(receipt_read(revocable,23002,23003)), '1', 'fresh receipt before revocation')
@@ -998,11 +1175,11 @@ def main() -> None:
         ok(A,revoke(11,1505),'11','revoke receipt owner')
         ok(receipt_role, read_only(receipt_read(revocable,23002,23003)), '0', 'revoked receipt denied')
         ok('postgres', f"SELECT clock_timestamp()<consumed_at+interval '15 seconds' FROM persistent_intent_lab.receipts WHERE operation_id='{ident(23000)}';", 't', 'revocation tested before receipt deadline')
-        admin(f'ALTER FUNCTION {receipt_fn} RESET lock_timeout;')
+        admin('ALTER FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) RESET lock_timeout;')
         try:
             deny(receipt_role, read_only(receipt_read(revocable,23002,23003)), '42501', 'receipt reader missing lock bound denied')
         finally:
-            admin(f"ALTER FUNCTION {receipt_fn} SET lock_timeout='2s';")
+            admin("ALTER FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) SET lock_timeout='2s';")
         ok('postgres', f"SELECT 'lock_timeout=2s'=ANY(proconfig) FROM pg_proc WHERE oid='{receipt_fn}'::regprocedure;", 't', 'receipt reader lock bound restored')
         ok('postgres', f'ALTER ROLE {receipt_role} NOLOGIN; ALTER ROLE {intent_role} NOLOGIN; ALTER ROLE {stepup_role} NOLOGIN;', '', 'disable disposable receipt actors')
         print(f'PERSISTENT RECEIPT READER POSTGRES PASS: {count-receipt_base} checks; disposable DB only', flush=True)
@@ -1084,20 +1261,20 @@ def main() -> None:
             deny(issuer_role, reserve(30000), '42501', 'reserve denies drift anywhere in signing journal')
         finally:
             admin('REVOKE SELECT ON permit_issuance_lab.signing_starts FROM safeai_idbind_reader;')
-        admin(f'ALTER FUNCTION {confirm_fn} RESET lock_timeout;')
+        admin('ALTER FUNCTION permit_issuance_lab.confirm_signing_start(uuid,text,uuid,text) RESET lock_timeout;')
         try:
             deny(writer_role, 'SELECT permit_issuance_lab.confirm_signing_start(NULL,NULL,NULL,NULL);',
                  '42501', 'confirmation rejects missing lock bound')
             deny(issuer_role, reserve(30000), '42501', 'reserve rejects another function configuration drift')
         finally:
-            admin(f"ALTER FUNCTION {confirm_fn} SET lock_timeout='2s';")
+            admin("ALTER FUNCTION permit_issuance_lab.confirm_signing_start(uuid,text,uuid,text) SET lock_timeout='2s';")
         for grant, undo, label in (
                 (f'GRANT USAGE ON SCHEMA persistent_intent_lab TO {writer_role};',
                  f'REVOKE USAGE ON SCHEMA persistent_intent_lab FROM {writer_role};','foreign schema access'),
                 (f'GRANT SELECT(operation_id) ON persistent_intent_lab.receipts TO {verifier_role};',
                  f'REVOKE SELECT(operation_id) ON persistent_intent_lab.receipts FROM {verifier_role};','foreign column access'),
-                (f'GRANT EXECUTE ON FUNCTION {receipt_fn} TO {reconciler_role};',
-                 f'REVOKE EXECUTE ON FUNCTION {receipt_fn} FROM {reconciler_role};','foreign function access')):
+                (f'GRANT EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) TO {reconciler_role};',
+                 f'REVOKE EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) FROM {reconciler_role};','foreign function access')):
             admin(grant)
             try:
                 deny(issuer_role, reserve(30000), '42501', 'reserve denies signing role '+label)
@@ -1111,23 +1288,33 @@ def main() -> None:
             admin('DROP SEQUENCE public.safeai_acl_kind_probe;')
         # Names/types alone did not detect a replaced key. No signing rows exist
         # at this point; only the real disposable migration/test DB is mutated.
-        nonce_key = 'FOREIGN KEY (permit_id,request_nonce) REFERENCES permit_issuance_lab.used_refs(permit_id,ref)'
-        for table, constraint, reviewed, altered, label in (
-                ('signing_starts','signing_start_nonce_binding_fk',nonce_key,
-                 'FOREIGN KEY (request_nonce,permit_id) REFERENCES permit_issuance_lab.used_refs(permit_id,ref)',
-                 'same-name foreign key with different local columns'),
-                ('signing_starts','signing_start_nonce_binding_fk',nonce_key,
-                 nonce_key+' ON DELETE CASCADE','same-name foreign key with cascading deletion'),
-                ('signing_starts','signing_start_nonce_binding_fk',nonce_key,
-                 nonce_key+' DEFERRABLE INITIALLY DEFERRED','same-name deferred foreign key'),
-                ('signing_starts','signing_starts_request_nonce_key','UNIQUE (request_nonce)',
-                 'UNIQUE (started_at)','same-name unique key on wrong column')):
-            ddl = f'ALTER TABLE permit_issuance_lab.{table} DROP CONSTRAINT {constraint}, ADD CONSTRAINT {constraint} '
-            admin(ddl+altered+';')
+        reviewed_nonce_key = (
+            'ALTER TABLE permit_issuance_lab.signing_starts DROP CONSTRAINT signing_start_nonce_binding_fk, '
+            'ADD CONSTRAINT signing_start_nonce_binding_fk FOREIGN KEY (permit_id,request_nonce) '
+            'REFERENCES permit_issuance_lab.used_refs(permit_id,ref);')
+        for altered_sql, reviewed_sql, label in (
+                ('ALTER TABLE permit_issuance_lab.signing_starts DROP CONSTRAINT signing_start_nonce_binding_fk, '
+                 'ADD CONSTRAINT signing_start_nonce_binding_fk FOREIGN KEY (request_nonce,permit_id) '
+                 'REFERENCES permit_issuance_lab.used_refs(permit_id,ref);',
+                 reviewed_nonce_key, 'same-name foreign key with different local columns'),
+                ('ALTER TABLE permit_issuance_lab.signing_starts DROP CONSTRAINT signing_start_nonce_binding_fk, '
+                 'ADD CONSTRAINT signing_start_nonce_binding_fk FOREIGN KEY (permit_id,request_nonce) '
+                 'REFERENCES permit_issuance_lab.used_refs(permit_id,ref) ON DELETE CASCADE;',
+                 reviewed_nonce_key, 'same-name foreign key with cascading deletion'),
+                ('ALTER TABLE permit_issuance_lab.signing_starts DROP CONSTRAINT signing_start_nonce_binding_fk, '
+                 'ADD CONSTRAINT signing_start_nonce_binding_fk FOREIGN KEY (permit_id,request_nonce) '
+                 'REFERENCES permit_issuance_lab.used_refs(permit_id,ref) DEFERRABLE INITIALLY DEFERRED;',
+                 reviewed_nonce_key, 'same-name deferred foreign key'),
+                ('ALTER TABLE permit_issuance_lab.signing_starts DROP CONSTRAINT signing_starts_request_nonce_key, '
+                 'ADD CONSTRAINT signing_starts_request_nonce_key UNIQUE (started_at);',
+                 'ALTER TABLE permit_issuance_lab.signing_starts DROP CONSTRAINT signing_starts_request_nonce_key, '
+                 'ADD CONSTRAINT signing_starts_request_nonce_key UNIQUE (request_nonce);',
+                 'same-name unique key on wrong column')):
+            admin(altered_sql)
             try:
                 deny(issuer_role, reserve(30000), '42501', 'reserve denies '+label)
             finally:
-                admin(ddl+reviewed+';')
+                admin(reviewed_sql)
         # Disable just one INTERNAL FK trigger, leaving all four public
         # append-only triggers untouched. An administrator may do this during
         # maintenance; ordinary signing roles cannot.
@@ -1137,12 +1324,11 @@ def main() -> None:
                         "AND t.tgrelid=k.conrelid ORDER BY t.tgname LIMIT 1;")
         if not trigger or '\n' in trigger:
             raise AssertionError('Expected one internal FK trigger fixture')
-        ddl = 'ALTER TABLE permit_issuance_lab.signing_starts '
-        admin(ddl+'DISABLE TRIGGER '+trigger+';')
+        admin(f'ALTER TABLE permit_issuance_lab.signing_starts DISABLE TRIGGER {trigger};')
         try:
             deny(issuer_role, reserve(30000), '42501', 'reserve denies disabled internal foreign-key trigger')
         finally:
-            admin(ddl+'ENABLE TRIGGER '+trigger+';')
+            admin(f'ALTER TABLE permit_issuance_lab.signing_starts ENABLE TRIGGER {trigger};')
         deny(issuer_role, 'SELECT permit_issuance_lab.reserve(NULL,NULL,NULL,NULL);', '23514',
              'restored exact key catalog reaches request validation')
         ok('postgres', ledger_query, previous_ledger, 'drift denials leave all journal rows unchanged')
@@ -1156,59 +1342,58 @@ def main() -> None:
                 ident(first), ident(first+1), digest(first), digest(first+2), digest(first+3))
             ok(issuer_role, reserve(first, deadline="clock_timestamp()+interval '10 seconds'"), 't',
                'bounded reservation fixture for '+str(verified))
-            args = ','.join(q(x) for x in (permit,reservation_digest,nonce,request_digest))
+            start_sql = signing_start_sql(permit, reservation_digest, nonce, request_digest)
+            confirmed_start_sql = confirm_start_sql(permit, reservation_digest, nonce, request_digest)
             if not verified:
-                ok(writer_role, f'BEGIN; SELECT permit_issuance_lab.begin_signing({args}); '
-                   f'SELECT permit_issuance_lab.confirm_signing_start({args}); ROLLBACK;', 't\nf',
+                ok(writer_role, rollback_probe_sql(start_sql, confirmed_start_sql), 't\nf',
                    'same transaction cannot confirm its own uncommitted start')
-            ok(writer_role, f'SELECT permit_issuance_lab.begin_signing({args});', 't', 'committed start fixture')
+            ok(writer_role, start_sql, 't', 'committed start fixture')
             if verified:
-                ok(verifier_role, f"BEGIN; SELECT permit_issuance_lab.finish_signing({args},'VERIFIED',{q(signature)}); "
-                   f'SELECT permit_issuance_lab.confirm_verified_outcome({args},{q(signature)}); ROLLBACK;', 't\nf',
+                finish_sql = finish_verified_sql(permit, reservation_digest, nonce, request_digest, signature)
+                confirm = confirm_verified_sql(permit, reservation_digest, nonce, request_digest, signature)
+                ok(verifier_role, rollback_probe_sql(finish_sql, confirm), 't\nf',
                    'same transaction cannot confirm its own uncommitted outcome')
-                ok(verifier_role, f"SELECT permit_issuance_lab.finish_signing({args},'VERIFIED',{q(signature)});", 't',
-                   'committed verified SQL fixture (no signature released)')
-                ok(writer_role, f'SELECT permit_issuance_lab.confirm_signing_start({args});', 'f',
+                ok(verifier_role, finish_sql, 't', 'committed verified SQL fixture (no signature released)')
+                ok(writer_role, confirmed_start_sql, 'f',
                    'terminal outcome cannot reconfirm a signing start')
-                role = verifier_role
-                confirm = f'SELECT permit_issuance_lab.confirm_verified_outcome({args},{q(signature)});'
+                confirmation_role = verifier_role
             else:
-                role = writer_role
-                confirm = f'SELECT permit_issuance_lab.confirm_signing_start({args});'
-            ok(role, confirm, 't', 'fresh exact confirmation '+str(verified))
+                confirmation_role = writer_role
+                confirm = confirmed_start_sql
+            ok(confirmation_role, confirm, 't', 'fresh exact confirmation '+str(verified))
             deadline = admin(f"SELECT deadline FROM permit_issuance_lab.reservations WHERE permit_id='{permit}';")
             dt = q(deadline)+'::timestamptz'
             lock_app = f'safeai-v7-lock-{first}'
             read_app = f'safeai-v7-read-{first}'
             lock = (f"SET application_name={q(lock_app)}; BEGIN; LOCK TABLE permit_issuance_lab.signing_starts IN ACCESS EXCLUSIVE MODE; "
                     f"SELECT pg_sleep(greatest(0,extract(epoch FROM {dt}-clock_timestamp())+0.25)); ROLLBACK;")
-            def wait_barrier(app: str, event_type: str, event: str | None = None, stop: float | None = None) -> None:
-                statement = (f"SELECT count(*) FROM pg_stat_activity WHERE application_name={q(app)} "
-                             f"AND wait_event_type={q(event_type)}" + (f" AND wait_event={q(event)}" if event else '')+';')
-                until = time.monotonic()+3 if stop is None else stop
-                while admin(statement)!='1':
+            def wait_barrier(app: str, event_type: str, wait_event: str | None = None, barrier_deadline: float | None = None) -> None:
+                barrier_sql = (f"SELECT count(*) FROM pg_stat_activity WHERE application_name={q(app)} "
+                             f"AND wait_event_type={q(event_type)}" + (f" AND wait_event={q(wait_event)}" if wait_event else '')+';')
+                until = time.monotonic()+3 if barrier_deadline is None else barrier_deadline
+                while admin(barrier_sql)!='1':
                     if time.monotonic()>=until:
                         raise AssertionError('Expected live SQL wait barrier: '+app)
                     time.sleep(0.03)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                locked = pool.submit(raw,'postgres',lock)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as deadline_pool:
+                locked = deadline_pool.submit(raw,'postgres',lock)
                 wait_barrier(lock_app,'Timeout','PgSleep')
                 # 1.35s lead + 0.25s post-deadline is below the 2s lock bound.
                 admin(f"SELECT pg_sleep(greatest(0,extract(epoch FROM {dt}-clock_timestamp())-1.35));")
-                reading = pool.submit(raw,role,f'SET application_name={q(read_app)}; '+confirm)
-                wait_barrier(read_app,'Lock',stop=time.monotonic()+1.1)
+                reading = deadline_pool.submit(raw,confirmation_role,f'SET application_name={q(read_app)}; '+confirm)
+                wait_barrier(read_app,'Lock',barrier_deadline=time.monotonic()+1.1)
                 if admin(f'SELECT clock_timestamp()<{dt};')!='t':
                     raise AssertionError('Confirmation was not observed waiting before deadline')
-                result = reading.result(timeout=10)
+                deadline_result = reading.result(timeout=10)
                 released = locked.result(timeout=15)
-                if released.returncode or result.returncode or result.stdout.strip()!='f':
-                    raise AssertionError('V7 stale confirmation was not denied: '+result.stdout+result.stderr+released.stderr)
+                if released.returncode or deadline_result.returncode or deadline_result.stdout.strip()!='f':
+                    raise AssertionError('V7 stale confirmation was not denied: '+deadline_result.stdout+deadline_result.stderr+released.stderr)
                 if admin(f'SELECT clock_timestamp()>={dt};')!='t':
                     raise AssertionError('Lock fixture did not cross deadline')
                 nonlocal count
                 count += 1
                 print('PASS confirmation crossed live relation lock deadline '+str(verified), flush=True)
-            ok(role, confirm, 'f', 'expired confirmation denied '+str(verified))
+            ok(confirmation_role, confirm, 'f', 'expired confirmation denied '+str(verified))
 
         crossing_deadline(31000, False)
         crossing_deadline(32000, True)
@@ -1228,9 +1413,9 @@ def main() -> None:
                 SAFEAI_RECEIPT_IT_AUTHOR=read_passwords[intent_role],
                 SAFEAI_RECEIPT_IT_VERIFIER=read_passwords[stepup_role],
                 SAFEAI_RECEIPT_IT_READER=read_passwords[receipt_role])
-            def receipt_seed(role: str, statement: str, expected: str | None = None) -> None:
-                result = raw(role, statement)
-                if result.returncode or (expected is not None and result.stdout.strip()!=expected):
+            def receipt_seed(receipt_seed_role: str, receipt_seed_sql: str, receipt_expected: str | None = None) -> None:
+                receipt_result = raw(receipt_seed_role, receipt_seed_sql)
+                if receipt_result.returncode or (receipt_expected is not None and receipt_result.stdout.strip()!=receipt_expected):
                     raise AssertionError('Committed receipt JDBC fixture failed')
             def receipt_ledger() -> str:
                 op = q(ident(33000))
@@ -1298,11 +1483,272 @@ def main() -> None:
             finally:
                 for role in read_passwords:
                     admin(f'ALTER ROLE {role} NOLOGIN PASSWORD NULL;')
+        # V8 adds a separately provisioned read-only role; existing V6/V7 paths remain intact.
+        mfa_base = count
+        mfa_role = 'safeai_mfa_event_reader'
+        mfa_fn = 'persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid)'
+        upgrade = BOOTSTRAP.parent / 'upgrade-v7-mfa-event-reader.sql'
+        ok('postgres', f"SELECT NOT rolcanlogin FROM pg_roles WHERE rolname='{mfa_role}';", 't',
+           'MFA reader initially NOLOGIN')
+        rejected = raw('postgres', migration_sql(8), True)
+        if rejected.returncode == 0 or 'UNSAFE_ATTESTATION_MIGRATION_TARGET' not in rejected.stderr:
+            raise AssertionError('V8 accepted direct superuser migration')
+        count += 1
+        print('PASS DENIED V8 direct superuser migration', flush=True)
+        if opts.flyway:
+            # Exercise the existing V7 administrative upgrade, not a second bootstrap.
+            admin(f'REVOKE CONNECT ON DATABASE {DB} FROM {mfa_role}; DROP ROLE {mfa_role};')
+            upgraded = raw('postgres', upgrade.read_text(encoding='utf-8'), True)
+            if upgraded.returncode or admin(f"SELECT NOT rolcanlogin FROM pg_roles WHERE rolname='{mfa_role}';") != 't':
+                raise AssertionError('V7 MFA reader upgrade failed')
+            repeat = raw('postgres', upgrade.read_text(encoding='utf-8'), True)
+            if repeat.returncode == 0 or 'UNSAFE_V7_MFA_EVENT_READER_UPGRADE' not in repeat.stderr:
+                raise AssertionError('V7 upgrade unexpectedly repeatable')
+            print('MFA V7 ROLE UPGRADE PASS: one-time NOLOGIN provisioning; exact V1-V7 history', flush=True)
+        admin(f'ALTER ROLE {MIGRATOR} LOGIN; ALTER ROLE {mfa_role} LOGIN;')
+        try:
+            rejected = raw(MIGRATOR, migration_sql(8), True)
+            if rejected.returncode == 0 or 'UNSAFE_ATTESTATION_MIGRATION_TARGET' not in rejected.stderr:
+                raise AssertionError('V8 accepted enabled reader')
+            count += 1
+            admin(f'ALTER ROLE {mfa_role} NOLOGIN;')
+            admin(f'GRANT SELECT ON persistent_intent_lab.receipts TO {mfa_role};')
+            try:
+                rejected = raw(MIGRATOR, migration_sql(8), True)
+                if rejected.returncode == 0 or 'UNSAFE_MFA_EVENT_READER_ACL' not in rejected.stderr:
+                    raise AssertionError('V8 accepted reader ACL drift')
+                count += 1
+            finally:
+                admin(f'REVOKE SELECT ON persistent_intent_lab.receipts FROM {mfa_role};')
+            rejected = raw(MIGRATOR, migration_sql(8))
+            if rejected.returncode == 0 or 'EXPECTED_TRANSACTIONAL_OWNER_ROLE' not in rejected.stderr:
+                raise AssertionError('V8 accepted nontransactional execution')
+            count += 1
+        finally:
+            admin(f'ALTER ROLE {MIGRATOR} NOLOGIN; ALTER ROLE {mfa_role} NOLOGIN;')
+        apply_version(8)
+        mfa_password, writer_mfa_password = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        admin(f"ALTER ROLE {mfa_role} LOGIN PASSWORD '{mfa_password}'; ALTER ROLE {stepup_role} LOGIN PASSWORD '{writer_mfa_password}';"
+              f' ALTER ROLE {intent_role} LOGIN; ALTER ROLE {receipt_role} LOGIN;')
+        def mfa_seed(op: int, lifetime: int = 120) -> IntentFixture:
+            mfa_seed_fixture = fixture(op,op+1,epoch=mfa_epoch,owner=(14,114,mfa_epoch,301),lifetime=lifetime)
+            for mfa_seed_role, mfa_seed_sql in ((intent_role,register(mfa_seed_fixture)),
+                (stepup_role,start_intent(mfa_seed_fixture,op+2,'OWNER',op+10)),
+                (stepup_role,event(op+2,114,op+10,op+11)),
+                (stepup_role,start_intent(mfa_seed_fixture,op+3,'APPROVER',op+12)),
+                (stepup_role,event(op+3,102,op+12,op+13))):
+                answer = raw(mfa_seed_role,mfa_seed_sql)
+                if answer.returncode:
+                    raise AssertionError('MFA V8 fixture failed: '+answer.stderr)
+            return mfa_seed_fixture
+        mfa_epoch = int(admin('SELECT epoch FROM identity_binding.registry_state;')) + 1
+        ok(P,propose(14,114,201,301,34100),str(mfa_epoch-1),'propose V8 owner')
+        ok(A,approve(14,34101),str(mfa_epoch),'approve V8 owner')
+        sample = mfa_seed(34000)
+        query = mfa_query(sample,34002,34003)
+        deny(mfa_role, query, '42501', 'MFA reader requires read-only')
+        deny(mfa_role, sql_batch('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;', query), '42501', 'MFA reader rejects stale isolation')
+        deny(mfa_role, 'SELECT * FROM step_up_lab.events;', '42501', 'MFA reader cannot read event table')
+        deny(mfa_role, 'SELECT * FROM persistent_intent_lab.receipts;', '42501', 'MFA reader cannot read receipt table')
+        deny(mfa_role, 'CREATE TEMP TABLE forbidden(id int);', '42501', 'MFA reader has no TEMP')
+        deny(mfa_role, 'SET ROLE safeai_idbind_owner;', '42501', 'MFA reader cannot become owner')
+        deny(mfa_role, read_only(receipt_read(sample,34002,34003)), '42501', 'MFA reader cannot call V6')
+        deny(receipt_role, read_only(query), '42501', 'V6 reader cannot call V8')
+        deny(stepup_role, read_only(query), '42501', 'writer cannot call V8')
+        deny(mfa_role, consume_intent(sample,34002,34003), '42501', 'MFA reader cannot consume')
+        ok(mfa_role,read_only(query),'0','unconsumed events denied')
+        writer_sql = rollback_probe_sql(consume_intent(sample,34002,34003), 'SELECT pg_sleep(8);')
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            writer = pool.submit(raw,stepup_role,writer_sql)
+            stop=time.monotonic()+6
+            while admin(sleeping) != '1':
+                if writer.done() or time.monotonic()>=stop:
+                    raise AssertionError('MFA writer did not reach transaction barrier')
+                time.sleep(0.1)
+            ok(mfa_role,read_only(query),'0','uncommitted receipt invisible to V8')
+            if admin(sleeping) != '1' or writer.result(timeout=30).returncode:
+                raise AssertionError('MFA reader transaction barrier failed')
+        ok(mfa_role,read_only(query),'0','rolled back receipt invisible to V8')
+        legacy = mfa_seed(34200,lifetime=300)
+        ok(stepup_role,consume_intent(legacy,34202,34203),str(mfa_epoch),'legacy intent committed')
+        ok(mfa_role,read_only(mfa_query(legacy,34202,34203)),'0','legacy lifetime denied by V8')
+        ok(stepup_role,consume_intent(sample,34002,34003),str(mfa_epoch),'commit strict intent')
+        ok(mfa_role,read_only(query),'1','V8 exact committed pair')
+        exact=query.replace('count(*)',
+            f"owner_event='{ident(34002)}' AND approver_event='{ident(34003)}' "
+            f"AND owner_subject='{ident(114)}' AND approver_subject='{ident(102)}' "
+            f"AND owner_nonce_digest='{digest(34010)}' AND owner_token_digest='{digest(34011)}' "
+            f"AND approver_nonce_digest='{digest(34012)}' AND approver_token_digest='{digest(34013)}' "
+            f"AND intent_digest='{sample['digest']}' AND operation_id='{ident(34000)}' "
+            "AND owner_authenticated_at<=approver_authenticated_at AND approver_authenticated_at<=consumed_at "
+            "AND consumed_at<=observed_at AND observed_at<source_deadline "
+            "AND source_deadline=least(intent_expires_at,consumed_at+interval '15 seconds')")
+        ok(mfa_role,read_only(exact),'t','all V8 event fields match committed source')
+        ok(receipt_role,read_only(receipt_read(sample,34002,34003)),'1','V6 remains operational with V8')
+        ok(mfa_role,read_only(mfa_query(sample,34003,34002)),'0','swapped event IDs denied')
+        ok(mfa_role,read_only(mfa_query(sample,34002,34002)),'0','duplicate event IDs denied')
+        ok(mfa_role,read_only(mfa_query(sample,34002,34003,digest_override='f'*64)),'0','substituted intent digest denied')
+        ok(mfa_role,read_only(mfa_query(sample,34002,34003,op_override=0)),'0','nil operation denied')
+        # Check the exact projection surface. No raw JWT, key material, permit,
+        # canonical bytes or signing data may be exposed by this function.
+        expected_columns = ('p_operation,p_digest,p_owner_event,p_approver_event,operation_id,intent_digest,'
+                            'owner_event,approver_event,owner_subject,approver_subject,owner_nonce_digest,'
+                            'approver_nonce_digest,owner_token_digest,approver_token_digest,owner_authenticated_at,'
+                            'approver_authenticated_at,consumed_at,intent_expires_at,observed_at,source_deadline')
+        ok('postgres', f"SELECT array_to_string(proargnames,',') FROM pg_proc WHERE oid='{mfa_fn}'::regprocedure AND proretset;",
+           expected_columns, 'V8 exact metadata-only function projection')
+        # One statement, one MVCC snapshot and a positive control. A result of
+        # zero for malformed inputs must not pass merely because the fixture expired.
+        valid_args: list[str | None] = [ident(34000), sample['digest'], ident(34002), ident(34003)]
+        input_cases: list[tuple[str, list[str | None], int]] = [('valid', valid_args, 1)]
+        for position in range(4):
+            values = valid_args.copy()
+            values[position] = None
+            input_cases.append((f'null_{position}', values, 0))
+        for label, position, value in (
+                ('nil_owner',2,ident(0)), ('nil_approver',3,ident(0)),
+                ('unknown_operation',0,ident(999999)), ('unknown_owner',2,ident(999998)), ('unknown_approver',3,ident(999997)),
+                ('uppercase_digest',1,'A'*64), ('empty_digest',1,''),
+                ('short_digest',1,'a'*63), ('long_digest',1,'a'*65)):
+            values = valid_args.copy()
+            values[position] = value
+            input_cases.append((label,values,0))
+        malformed_sql = mfa_input_matrix_sql(input_cases)
+        expected_rows = '\n'.join(f'{label}:{expected}' for label, _, expected in sorted(input_cases, key=lambda case: case[0]))
+        ok(mfa_role,read_only(malformed_sql),expected_rows,'V8 malformed inputs with live positive control')
+        for grant, undo, label in (
+                (f'GRANT SELECT ON step_up_lab.events TO {mfa_role};',f'REVOKE SELECT ON step_up_lab.events FROM {mfa_role};','table'),
+                (f'GRANT SELECT(id) ON step_up_lab.events TO {mfa_role};',f'REVOKE SELECT(id) ON step_up_lab.events FROM {mfa_role};','column'),
+                (f'GRANT USAGE ON SCHEMA public TO {mfa_role};',f'REVOKE USAGE ON SCHEMA public FROM {mfa_role};','schema'),
+                (f'GRANT EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) TO {mfa_role};',f'REVOKE EXECUTE ON FUNCTION persistent_intent_lab.read_committed_receipt(uuid,uuid,text,uuid,uuid) FROM {mfa_role};','other function'),
+                ('GRANT EXECUTE ON FUNCTION persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid) TO PUBLIC;','REVOKE EXECUTE ON FUNCTION persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid) FROM PUBLIC;','public grant'),
+                (f'GRANT EXECUTE ON FUNCTION persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid) TO {mfa_role} WITH GRANT OPTION;',
+                 f'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid) FROM {mfa_role};','delegation'),
+                (f'GRANT CREATE ON SCHEMA persistent_intent_lab TO {mfa_role};',
+                 f'REVOKE CREATE ON SCHEMA persistent_intent_lab FROM {mfa_role};','own-schema CREATE'),
+                (f'GRANT USAGE ON SCHEMA persistent_intent_lab TO {mfa_role} WITH GRANT OPTION;',
+                 f'REVOKE GRANT OPTION FOR USAGE ON SCHEMA persistent_intent_lab FROM {mfa_role};','schema delegation'),
+                (f'GRANT CONNECT ON DATABASE {DB} TO {mfa_role} WITH GRANT OPTION;',
+                 f'REVOKE GRANT OPTION FOR CONNECT ON DATABASE {DB} FROM {mfa_role};','database delegation'),
+                (f'GRANT TEMP ON DATABASE {DB} TO {mfa_role};',
+                 f'REVOKE TEMP ON DATABASE {DB} FROM {mfa_role};','database TEMP'),
+                (f'GRANT CREATE ON DATABASE {DB} TO {mfa_role};',
+                 f'REVOKE CREATE ON DATABASE {DB} FROM {mfa_role};','database CREATE'),
+                (f'ALTER ROLE {mfa_role} INHERIT;',f'ALTER ROLE {mfa_role} NOINHERIT;','role inheritance'),
+                (f'GRANT safeai_idbind_reader TO {mfa_role};',f'REVOKE safeai_idbind_reader FROM {mfa_role};','role membership'),
+                ("ALTER FUNCTION persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid) SET lock_timeout='3s';",
+                 "ALTER FUNCTION persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid) SET lock_timeout='2s';",'function timeout drift'),
+                ('ALTER FUNCTION persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid) VOLATILE;','ALTER FUNCTION persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid) STABLE;','function volatility drift')):
+            admin(grant)
+            try:
+                deny(mfa_role,read_only(query),'42501','V8 '+label+' ACL drift')
+            finally:
+                admin(undo)
+        # A grant on any sequence in a non-system schema is forbidden as well.
+        admin('CREATE SEQUENCE persistent_intent_lab.mfa_acl_probe;')
+        try:
+            admin(f'GRANT USAGE ON SEQUENCE persistent_intent_lab.mfa_acl_probe TO {mfa_role};')
+            deny(mfa_role,read_only(query),'42501','V8 sequence ACL drift')
+        finally:
+            admin('DROP SEQUENCE persistent_intent_lab.mfa_acl_probe;')
+        # Exercise the other arm of least(intent expiry, consumed + 15s) with
+        # a real committed short-lived intent, not just a synthetic timestamp.
+        short_mfa=mfa_seed(34500,lifetime=14)
+        ok(stepup_role,consume_intent(short_mfa,34502,34503),str(mfa_epoch),'commit short V8 intent')
+        short_query=mfa_query(short_mfa,34502,34503)
+        short_exact=short_query.replace('count(*)',
+            "count(*) FILTER(WHERE source_deadline=intent_expires_at AND intent_expires_at<consumed_at+interval '15 seconds')")
+        ok(mfa_role,read_only(short_exact),'1','V8 deadline bounded by earlier intent expiry')
+        # Unique new fixture for independent live JDBC and pre-deadline revocation.
+        # Prior sample is used for expiry independently of revocation.
+        time.sleep(15.1)
+        ok(mfa_role,read_only(query),'0','V8 expiry denied with unchanged registry')
+        ok(mfa_role,read_only(short_query),'0','V8 short intent expiry denied with unchanged registry')
+        revocable_mfa=mfa_seed(34400)
+        ok(stepup_role,consume_intent(revocable_mfa,34402,34403),str(mfa_epoch),'commit revocable V8 pair')
+        revoke_query=mfa_query(revocable_mfa,34402,34403)
+        ok(mfa_role,read_only(revoke_query),'1','V8 pair visible before revocation')
+        ledger_mfa_sql = ("SELECT jsonb_build_array((SELECT jsonb_agg(t ORDER BY operation_id) FROM persistent_intent_lab.receipts t),"
+                          "(SELECT jsonb_agg(t ORDER BY operation_id) FROM step_up_lab.consumptions t),"
+                          "(SELECT jsonb_agg(t ORDER BY id) FROM step_up_lab.events t),"
+                          "(SELECT jsonb_agg(t ORDER BY id) FROM step_up_lab.challenges t));")
+        mfa_ledger=admin(ledger_mfa_sql)
+        mfa_signing=admin(ledger_query)
+        def revoke_with_visibility_barrier():
+            # Keep the writer transaction open while a separate reader observes
+            # the last committed version. No fixed sleeps or timing guesses.
+            nonlocal count
+            cmd=['docker','exec','-i',container,'psql','-X','-qAt','-v','ON_ERROR_STOP=1',
+                 '-v','VERBOSITY=verbose','-U',A,'-d',DB,'-f','-']
+            idle=("SELECT count(*) FROM pg_stat_activity WHERE usename="+q(A)
+                  +" AND application_name='safeai-mfa-revoke-barrier' AND state='idle in transaction'"
+                  +" AND query LIKE 'SELECT identity_binding.revoke(%';")
+            with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                  text=True) as revocation_writer:
+                try:
+                    stream = revocation_writer.stdin
+                    if stream is None:
+                        raise AssertionError('Missing MFA revocation writer stdin')
+                    revocation_command = "SET application_name='safeai-mfa-revoke-barrier';\nBEGIN;\n" + revoke(14,34420) + '\n'
+                    if stream.write(revocation_command) != len(revocation_command):
+                        raise AssertionError('Incomplete MFA revocation writer command')
+                    stream.flush()
+                    until=time.monotonic()+3
+                    while admin(idle)!='1':
+                        if revocation_writer.poll() is not None or time.monotonic()>=until:
+                            raise AssertionError('MFA revocation writer did not reach transaction barrier')
+                        time.sleep(0.05)
+                    ok(mfa_role,read_only(revoke_query),'1','V8 sees only committed state during uncommitted revocation')
+                    if admin(idle)!='1':
+                        raise AssertionError('MFA revocation unexpectedly finished before commit')
+                    revocation_output,revocation_error=revocation_writer.communicate(input='COMMIT;\n',timeout=5)
+                    if revocation_writer.returncode or revocation_output.strip()!=str(mfa_epoch+1) or revocation_error:
+                        raise AssertionError('MFA revocation commit failed')
+                    count+=1
+                    print('PASS revoke V8 owner before deadline',flush=True)
+                    ok('postgres','SELECT epoch FROM identity_binding.registry_state;',str(mfa_epoch+1),
+                       'V8 revocation epoch committed')
+                finally:
+                    if revocation_writer.poll() is None:
+                        revocation_writer.kill()
+                        revocation_writer.communicate(timeout=10)
+
+        if opts.jdbc_v3:
+            env_mfa=dict(os.environ, SAFEAI_MFA_IT_URL=f'jdbc:postgresql://127.0.0.1:{loopback_port(container)}/{DB}',
+                         SAFEAI_MFA_IT_READER=mfa_password,SAFEAI_MFA_IT_WRITER=writer_mfa_password)
+            command=[opts.java,'-cp',classpath,'ru.safeai.attestation.JdbcMfaEventReaderIT',
+                     ident(34400),revocable_mfa['digest'],ident(34402),ident(34403),ident(114),ident(102),
+                     digest(34410),digest(34411),digest(34412),digest(34413)]
+            with subprocess.Popen(command,env=env_mfa,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE,text=True) as child:
+                try:
+                    receipt_barrier(child,'MFA EVENT JDBC READY')
+                    revoke_with_visibility_barrier()
+                    output,error=child.communicate(input='REVOKED\n',timeout=10)
+                    marker='MFA EVENT READER JDBC POSTGRES PASS: exact commitments; fresh reads; denied writer and revocation; no PERMIT'
+                    if child.returncode or output.strip()!=marker or error:
+                        raise AssertionError('V8 live JDBC failed (details withheld)')
+                    print(marker,flush=True)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.communicate(timeout=10)
+        else:
+            revoke_with_visibility_barrier()
+        ok(mfa_role,read_only(revoke_query),'0','V8 revoked identity denied')
+        ok('postgres',f"SELECT clock_timestamp()<consumed_at+interval '15 seconds' FROM persistent_intent_lab.receipts WHERE operation_id='{ident(34400)}';",
+           't','V8 denial before expiry')
+        ok('postgres',ledger_mfa_sql,mfa_ledger,'V8 reads leave committed event ledger unchanged')
+        ok('postgres',ledger_query,mfa_signing,'V8 reads leave signing journal unchanged')
+        admin(f'ALTER ROLE {mfa_role} NOLOGIN PASSWORD NULL; ALTER ROLE {stepup_role} NOLOGIN PASSWORD NULL;'
+              f' ALTER ROLE {intent_role} NOLOGIN; ALTER ROLE {receipt_role} NOLOGIN;')
+        print(f'MFA EVENT READER POSTGRES PASS: {count-mfa_base} checks; disposable DB only',flush=True)
+
         if opts.flyway:
             admin(f"ALTER ROLE {MIGRATOR} LOGIN PASSWORD '{migrator_password}';")
             try:
                 flyway(container, migrator_password, 'validate')
-                check_migration(True, 'Flyway validate V1-V7')
+                check_migration(True, 'Flyway validate V1-V8')
                 before = admin('SELECT version,checksum FROM attestation_history.flyway_schema_history '
                                'WHERE version IS NOT NULL ORDER BY installed_rank;')
                 flyway(container, migrator_password, 'migrate')
@@ -1322,15 +1768,15 @@ def main() -> None:
                     flyway(container, migrator_password, 'validate', locations=copy, denial='checksum mismatch')
                     check_migration(True, 'Flyway checksum drift denied')
                     changed.write_bytes(original)
-                    (copy / 'V8__rollback_probe.sql').write_text(
+                    (copy / 'V9__rollback_probe.sql').write_text(
                         'SET LOCAL ROLE safeai_idbind_owner;\n'
                         'CREATE TABLE identity_binding.rollback_probe(id integer);\n'
                         "DO $$ BEGIN RAISE EXCEPTION 'SAFEAI_TEST_ROLLBACK'; END; $$;\n",
                         encoding='utf-8')
                     flyway(container, migrator_password, 'migrate', locations=copy, denial='SAFEAI_TEST_ROLLBACK')
                     check_migration(admin("SELECT to_regclass('identity_binding.rollback_probe') IS NULL "
-                                          "AND NOT EXISTS (SELECT FROM attestation_history.flyway_schema_history "
-                                          "WHERE version='8');") == 't', 'failed V8 rolls back DDL and history')
+                                          "AND NOT EXISTS (SELECT 1 FROM attestation_history.flyway_schema_history "
+                                          "WHERE version='9');") == 't', 'failed V9 rolls back DDL and history')
                 flyway(container, migrator_password, 'validate')
                 check_migration(True, 'original migration history remains valid')
             finally:
@@ -1339,6 +1785,9 @@ def main() -> None:
                         'migrator disabled after migration')
         print(f'ATTESTATION MIGRATION PASS: {migration_checks} checks; '
               + ('real Flyway' if opts.flyway else 'transactional psql, no network'), flush=True)
+        if opts.ide_schema is not None:
+            export_ide_schema(container, opts.ide_schema)
+            print('IDE SCHEMA EXPORT PASS: schema only; disposable Flyway V1-V8', flush=True)
     finally:
         subprocess.run(['docker', 'rm', '-f', '-v', container], capture_output=True, timeout=30)
 

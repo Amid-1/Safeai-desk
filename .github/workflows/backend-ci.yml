@@ -28,12 +28,13 @@ jobs:
 
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Установка Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
@@ -75,15 +76,57 @@ jobs:
         working-directory: .
         run: python3 .github/scripts/check-v111-inventory-reports.py backend/target/surefire-reports --full
 
+      - name: Обязательная независимая инвентаризация сообщения R3b
+        working-directory: .
+        run: python3 .github/scripts/check-message-resource-reports.py backend/target/surefire-reports
+
+      - name: Обязательная приёмка независимых источников и обработки сообщения R3b
+        working-directory: .
+        run: python3 .github/scripts/check-message-unified-reports.py backend/target/surefire-reports
+
+      - name: R3b.5g.2 — отдельные журналы, отзыв полномочий и восстановление
+        working-directory: .
+        run: python3 .github/scripts/check-message-unified-reports.py backend/target/surefire-reports --authority
+
+      - name: R3b.5g.3 — отдельный исполнитель и сверка после остановки JVM
+        working-directory: .
+        run: |
+          python3 -B .github/scripts/test_message_unified_reports.py
+          python3 -B .github/scripts/check-message-unified-reports.py backend/target/surefire-reports --worker
+
+      - name: R3b.6–8 — подача и отзыв заявок на удаление сообщения через API
+        working-directory: .
+        run: python3 -B .github/scripts/check-message-unified-reports.py backend/target/surefire-reports --api
+
+      - name: R3b.5g.1 — контрольные сценарии без внешних учётных данных
+        working-directory: .
+        run: |
+          python3 -B .github/scripts/test_message_live.py
+          python3 -B infra/identity-lab/message_live.py --controls
+
       - name: Контроль всех локальных IT и инвентаризация модулей
         working-directory: .
         run: python3 .github/scripts/check-backend-test-discovery.py
 
       - name: Проверка неизменности истории Flyway
         working-directory: .
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        shell: bash
         run: |
-          git fetch --no-tags origin main:refs/remotes/origin/main
-          python3 .github/scripts/check-flyway-migrations.py --base origin/main
+          set -Eeuo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$PR_BASE" ;;
+            push) base="$PUSH_BASE" ;;
+            *) echo "Unsupported event for Flyway history" >&2; exit 1 ;;
+          esac
+          if [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Missing or invalid Flyway base commit" >&2
+            exit 1
+          fi
+          git rev-parse --verify "$base^{commit}" >/dev/null
+          python3 .github/scripts/check-flyway-migrations.py --base "$base"
 
       - name: Проверка baseline покрытия каждого backend-модуля
         working-directory: .
@@ -109,7 +152,7 @@ jobs:
 
       - name: Сохранение HTML отчёта по покрытию Java
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: safeai-java-coverage-${{ github.sha }}
           path: |
@@ -129,12 +172,12 @@ jobs:
         working-directory: backend
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Установка Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
@@ -157,7 +200,7 @@ jobs:
 
       - name: Сохранение SQL EXPLAIN и отчётов при ошибке
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: usage-performance-failure-${{ github.sha }}
           path: |

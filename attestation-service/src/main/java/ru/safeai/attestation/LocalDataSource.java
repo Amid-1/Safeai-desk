@@ -28,6 +28,15 @@ final class LocalDataSource implements DataSource {
         return new LocalDataSource(url, "safeai_receipt_reader", password, true);
     }
 
+    static LocalDataSource mfaEventReader(String url, char[] password) {
+        if (!"safeai_attestation_lab".equals(database(url))) {
+            throw new IllegalArgumentException("Expected disposable Attestation database");
+        }
+        var source = new LocalDataSource(url, "safeai_mfa_event_reader", password, true);
+        source.properties.setProperty("ApplicationName", "safeai-mfa-event-reader-lab");
+        return source;
+    }
+
     static LocalDataSource backendReader(String url, String role, char[] password) {
         if (!"safeai_v106_disposable".equals(database(url))
             || !("safeai_erasure_authority_source".equals(role) || "safeai_erasure_inventory_source".equals(role))) {

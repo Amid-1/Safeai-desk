@@ -10,6 +10,7 @@ import ru.safeai.gateway.testsupport.AbstractPostgresIntegrationTest;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Objects;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -65,7 +66,7 @@ class KnowledgeIngestionQueueIntegrationTest
         );
 
         Instant firstClaimedAt =
-                createdAt.plusSeconds(5);
+                nextAttemptAt(jobId);
 
         KnowledgeIngestionClaim first =
                 queue.claimNext(
@@ -185,7 +186,12 @@ class KnowledgeIngestionQueueIntegrationTest
         );
 
         Instant claimedAt =
-                createdAt.plusSeconds(5);
+                nextAttemptAt(jobId);
+
+        Instant beforeFirstAttempt = claimedAt.minusMillis(1);
+        assertThat(queue.claimNext(beforeFirstAttempt, beforeFirstAttempt.plus(LEASE), 3))
+                .as("The new job is not due before its initial next_attempt_at")
+                .isEmpty();
 
         KnowledgeIngestionClaim first =
                 queue.claimNext(
@@ -304,7 +310,7 @@ class KnowledgeIngestionQueueIntegrationTest
         );
 
         Instant claimedAt =
-                createdAt.plusSeconds(5);
+                nextAttemptAt(jobId);
 
         KnowledgeIngestionClaim claim =
                 queue.claimNext(
@@ -420,7 +426,7 @@ class KnowledgeIngestionQueueIntegrationTest
     private Instant nextAttemptAt(
             UUID jobId
     ) {
-        return jdbcTemplate.queryForObject(
+        return Objects.requireNonNull(jdbcTemplate.queryForObject(
                 """
                 select next_attempt_at
                 from knowledge_ingestion_jobs
@@ -428,7 +434,7 @@ class KnowledgeIngestionQueueIntegrationTest
                 """,
                 Instant.class,
                 jobId
-        );
+        ), "Missing next_attempt_at for ingestion job");
     }
 
     private Instant finishedAt(
@@ -555,6 +561,8 @@ class KnowledgeIngestionQueueIntegrationTest
                 PLATFORM_ORGANIZATION_ID
         );
 
+        // Фоновый планировщик видит зафиксированную строку, но срок ещё не наступил.
+        // Время захвата задаёт сам тест по значению next_attempt_at из PostgreSQL.
         jdbcTemplate.update(
                 """
                 insert into knowledge_ingestion_jobs (
@@ -565,6 +573,7 @@ class KnowledgeIngestionQueueIntegrationTest
                     document_version_id,
                     status,
                     attempt,
+                    next_attempt_at,
                     version
                 ) values (
                     ?,
@@ -574,6 +583,7 @@ class KnowledgeIngestionQueueIntegrationTest
                     ?,
                     'PENDING',
                     0,
+                    now() + interval '1 day',
                     0
                 )
                 """,

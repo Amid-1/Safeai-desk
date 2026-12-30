@@ -14,19 +14,24 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 
 class ReleaseGateTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         import importlib.util
         spec = importlib.util.spec_from_file_location("check_release_ci", CHECKER)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot load regression test target: {CHECKER}")
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
         self.sha = "a" * 40
 
-    def invoke(self, runs):
+    def invoke(self, runs) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp, "checks.json")
             output.write_text(json.dumps({"check_runs": runs}), encoding="utf-8")
-            return subprocess.run([sys.executable, str(CHECKER), str(output), self.sha],
-                                  capture_output=True, text=True)
+            result = subprocess.run([sys.executable, str(CHECKER), str(output), self.sha],
+                                    capture_output=True, text=True)
+        return result
 
     def valid(self):
         return [dict(id=i + 1, name=name, head_sha=self.sha, status="completed", conclusion="success")
@@ -43,6 +48,15 @@ class ReleaseGateTests(unittest.TestCase):
                 runs = self.valid()
                 next(r for r in runs if r["name"] == name)["conclusion"] = "skipped"
                 self.assertNotEqual(self.invoke(runs).returncode, 0)
+
+    def test_independent_security_checks_are_required_and_no_legacy_bypass(self):
+        required = ("SAST / backend-java", "SAST / attestation-java", "SAST / frontend-and-workflows",
+                    "Dependencies / all advisories (OSV)", "Secrets / Gitleaks",
+                    "CodeQL / java-kotlin", "CodeQL / attestation-java", "CodeQL / javascript-typescript")
+        for name in required:
+            with self.subTest(name=name):
+                self.assertIn(name, self.module.REQUIRED)
+                self.assertNotEqual(self.invoke([r for r in self.valid() if r["name"] != name]).returncode, 0)
 
     def test_missing_check_blocks_release(self):
         self.assertNotEqual(self.invoke(self.valid()[:-1]).returncode, 0)

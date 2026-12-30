@@ -7,6 +7,7 @@ const STATES = ['DELETING', 'NEEDS_REVIEW', 'BLOCKED_BY_RETENTION', 'DELETED'] a
 export type BaseDeletionState = typeof STATES[number]
 export type BaseDeletionOperation = {
     operationId: string
+    receiptState?: 'PENDING' | 'DELIVERING' | 'DELIVERED'
     knowledgeBaseId: string
     state: BaseDeletionState
     createdAt: string
@@ -19,6 +20,10 @@ function parseOperation(value: unknown): BaseDeletionOperation {
     return {
         operationId: expectUuid(record.operationId, 'baseDeletion.operationId'),
         knowledgeBaseId: expectUuid(record.knowledgeBaseId, 'baseDeletion.knowledgeBaseId'),
+        ...(record.receiptState == null ? {} : {
+            receiptState: expectEnum(record.receiptState, 'deletion.receiptState',
+                ['PENDING', 'DELIVERING', 'DELIVERED'] as const),
+        }),
         state: expectEnum(record.state, 'baseDeletion.state', STATES),
         createdAt: expectInstant(record.createdAt, 'baseDeletion.createdAt'),
         completedAt: record.completedAt == null ? null

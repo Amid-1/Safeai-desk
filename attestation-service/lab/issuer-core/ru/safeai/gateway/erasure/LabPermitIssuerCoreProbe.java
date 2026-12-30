@@ -273,13 +273,19 @@ public final class LabPermitIssuerCoreProbe {
                 b.intakeDigest());
         }
         List<Proof> proofs() {
+            return proofs(ChatExecutionPermitVerifier.Profile.HISTORICAL, candidate.envelope().issuedAt());
+        }
+        List<Proof> confirmedProofs() {
+            return proofs(ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND, clock.instant());
+        }
+        List<Proof> proofs(ChatExecutionPermitVerifier.Profile profile, Instant issuedAt) {
             var result = new ArrayList<Proof>();
             var e = candidate.envelope();
             for (Purpose p : Purpose.values()) {
                 if (p == Purpose.PERMIT) continue;
                 UUID nonce = UUID.randomUUID();
-                result.add(new Proof(p, p.name(), nonce, e.issuedAt(), e.expiresAt(), sign(keys.get(p),
-                    ChatExecutionPermitVerifier.signingBytes(e, p, p.name(), nonce, e.issuedAt(), e.expiresAt()))));
+                result.add(new Proof(p, p.name(), nonce, issuedAt, e.expiresAt(), sign(keys.get(p),
+                    ChatExecutionPermitVerifier.signingBytes(e, p, p.name(), nonce, issuedAt, e.expiresAt(), profile))));
             }
             return result;
         }

@@ -106,6 +106,17 @@ class KnowledgeDocumentDeletionAcceptanceIntegrationTest
     }
 
     @Test
+    void staleAdministratorTokenCannotSubmitDeletion() {
+        Fixture fixture = createFixture("Stale actor");
+        var actor = SafeAiUserPrincipal.accessTokenPrincipal(fixture.ownerId(), PLATFORM_ORGANIZATION_ID,
+                41L, 0L, java.util.Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+        assertThatThrownBy(() -> deletion.accept(fixture.baseId(), fixture.documentId(),
+                0L, "stale-admin-" + UUID.randomUUID(), actor)).isInstanceOf(ForbiddenOperationException.class);
+        assertNoDeletionIntent(fixture.documentId());
+        assertAvailable(fixture.documentId());
+    }
+
+    @Test
     void implicitViewerCannotAcceptDeletion() {
         Fixture fixture = createFixture("Viewer forbidden");
         UUID viewerId = UUID.randomUUID();

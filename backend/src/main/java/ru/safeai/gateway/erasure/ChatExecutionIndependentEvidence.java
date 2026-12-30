@@ -83,6 +83,12 @@ final class ChatExecutionIndependentEvidence {
     Outcome verify(Candidate candidate, ChatExecutionInventoryReader.Observation current,
                    AuthorityObservation authority, SignedSnapshot snapshot, ExternalPin pin,
                    List<Proof> proofs) {
+        return verify(candidate, current, authority, snapshot, pin, proofs, ChatExecutionPermitVerifier.Profile.HISTORICAL);
+    }
+
+    Outcome verify(Candidate candidate, ChatExecutionInventoryReader.Observation current,
+                   AuthorityObservation authority, SignedSnapshot snapshot, ExternalPin pin,
+                   List<Proof> proofs, ChatExecutionPermitVerifier.Profile profile) {
         if (candidate == null || current == null || authority == null) return Outcome.DENIED;
         var a = current.assessmentBinding();
         if (isIneligible(a, authority) || a.holdRevision() != candidate.holdRevision()) return Outcome.DENIED;
@@ -106,7 +112,7 @@ final class ChatExecutionIndependentEvidence {
                 observedManifest.messageIds(), observedManifest.retrievalRunIds());
             Binding expected = binding(a, authority, rebased,
                 original.identityProofRef(), original.decisionRef());
-            return trustStore.verifyPreIssuerProofs(snapshot, pin, envelope, proofs, expected)
+            return trustStore.verifyPreIssuerProofs(snapshot, pin, envelope, proofs, expected, profile)
                 ? Outcome.PRE_ISSUER_EVIDENCE_ONLY : Outcome.DENIED;
         } catch (IllegalArgumentException | NullPointerException failure) {
             return Outcome.DENIED;

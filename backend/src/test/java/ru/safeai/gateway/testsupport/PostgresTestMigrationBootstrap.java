@@ -123,9 +123,11 @@ public final class PostgresTestMigrationBootstrap {
                             NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
                         GRANT USAGE ON SCHEMA public TO safeai_erasure_inventory_source;
                         CREATE ROLE safeai_migrator LOGIN PASSWORD 'test-only-shared-migrator-password'
-                            NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+                            NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
                         REVOKE CREATE ON SCHEMA public FROM PUBLIC;
                         ALTER SCHEMA public OWNER TO safeai_migrator;
+                        CREATE ROLE safeai_knowledge_verifier NOLOGIN NOINHERIT;
+                        CREATE SCHEMA knowledge_guard AUTHORIZATION safeai_migrator;
                         CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
                         REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
                         ALTER DEFAULT PRIVILEGES FOR ROLE safeai_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
@@ -206,12 +208,12 @@ public final class PostgresTestMigrationBootstrap {
                         SELECT current_database()='safeai_test' AND current_user='safeai_migrator'
                             AND session_user=current_user
                             AND (SELECT nspowner=current_user::regrole FROM pg_namespace WHERE nspname='public')
-                            AND (SELECT count(*)=111 AND count(DISTINCT version)=111
+                            AND (SELECT count(*)=116 AND count(DISTINCT version)=116
                                 AND bool_and(success AND installed_by='safeai_migrator')
                                 FROM public.flyway_schema_history WHERE version IS NOT NULL)
                         """)) {
                     if (!rs.next() || !rs.getBoolean(1)) {
-                        throw new IllegalStateException("Invoker ACL requires complete disposable V111 history");
+                        throw new IllegalStateException("Invoker ACL requires complete disposable V116 history");
                     }
                 }
                 st.execute(acl.substring(start, finish + end.length()));
@@ -257,7 +259,7 @@ public final class PostgresTestMigrationBootstrap {
     public static void verifyMigratedSchema(JdbcTemplate jdbc, boolean recordedV0) {
         Boolean history = jdbc.queryForObject("""
                 SELECT count(*) FILTER (WHERE version='0' AND success)=?
-                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,111) v) AND success)=111
+                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,116) v) AND success)=116
                     AND bool_and(success AND (version='0' OR installed_by='safeai_migrator'))
                 FROM public.flyway_schema_history WHERE version IS NOT NULL
                 """, Boolean.class, recordedV0 ? 1 : 0);
@@ -288,6 +290,11 @@ public final class PostgresTestMigrationBootstrap {
                     || !Files.isRegularFile(migrations.resolve("V108__erasure_review_guard_lock_privileges.sql"))
                     || !Files.isRegularFile(migrations.resolve("V109__execution_authority_registry.sql"))
                     || !Files.isRegularFile(migrations.resolve("V110__execution_authority_hardening.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V112__message_erasure_journal.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V113__message_erasure_signed_admission.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V116__knowledge_signing_journal.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V115__knowledge_permit.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V114__message_erasure_requests.sql"))
                     || !Files.isRegularFile(migrations.resolve("V111__execution_inventory_source.sql"))
                     || Files.exists(migrations.resolve("V0__test_chat_erasure_roles.sql"))) {
                 throw new IllegalStateException("Expected isolated production migration directory");

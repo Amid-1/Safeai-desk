@@ -51,9 +51,20 @@ final class LabSigningOutcomeJournal {
                                       ChatExecutionPermitIssuer.IssuedCandidate result,
                                       LabPermitIssuerCoreProbe.Fixture fixture, PublicKey externalKey)
         throws GeneralSecurityException {
+        if (!LabPermitIssuerCoreProbe.verified(fixture, result))
+            throw new GeneralSecurityException("Unverified signing outcome");
+        return verify(attempt, request, result, fixture.view, fixture.store, externalKey);
+    }
+
+    /** Verifier used by the canonical path; no fixture or caller-provided digest. */
+    static VerifiedObservation verify(Attempt attempt, ChatExecutionPermitIssuer.SigningRequest request,
+                                      ChatExecutionPermitIssuer.IssuedCandidate result,
+                                      ChatExecutionPermitIssuer.TrustView trust, ChatExecutionTrustStore store,
+                                      PublicKey externalKey) throws GeneralSecurityException {
         if (!attempt.equals(Attempt.from(result.reservation(), request))
-            || !result.envelope().equals(request.envelope()) || !result.pin().equals(fixture.view.pin())
-            || !LabPermitIssuerCoreProbe.verified(fixture, result))
+            || !result.envelope().equals(request.envelope()) || !result.pin().equals(trust.pin())
+            || store.verify(trust.snapshot(), trust.pin(), result.envelope(), result.proofs(),
+                request.envelope().binding(), request.profile()) != ChatExecutionPermitVerifier.Result.VERIFIED_ENVELOPE_ONLY)
             throw new GeneralSecurityException("Unverified signing outcome");
         var proof = result.proofs().getLast();
         if (proof.purpose() != ChatExecutionPermitVerifier.Purpose.PERMIT || !proof.keyId().equals(request.keyId())

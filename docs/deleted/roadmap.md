@@ -1,11 +1,15 @@
 # SafeAI Desk — Production Roadmap: управляемое удаление данных и закрытие организаций
 
-> **Документ:** `roadmap.md` · версия **1.6.1 / 25.12.2026**
-> **Статус:** интегрированный Attestation LAB, Backend V111 / Attestation V1–V7.
-> **Merge HOLD / Production HOLD / NO RELEASED PERMIT.**
-> Актуальный статус и открытые gates — раздел 25; разделы 0–24 сохраняют требования и историю.
-> Проверен [коммит a79c7b7d](https://github.com/Amid-1/Safeai-desk/commit/a79c7b7deae82cabe3025e2e650f20012f4cf909) перед этой редакцией. Все 10 запусков CI прошли.
-> [PR #19](https://github.com/Amid-1/Safeai-desk/pull/19) открыт. Для следующего SHA результат требуется проверить заново.
+> **Документ:** `roadmap.md` · версия **1.7.0 / 28.12.2026**
+> **Статус:** Backend V111 / Attestation V1–V8 LAB; R3a.1d.4b.3 Final — приёмка не завершена.
+> **Merge HOLD для нового кандидата / Production HOLD / NO RELEASED PERMIT.**
+> Актуальные статусы, доказательства и порядок дальнейших этапов — **раздел 26**.
+> Разделы 0–25 сохраняют требования и исторические checkpoint; их статусы не являются текущими.
+> По предоставленному Git-выводу PR #56 объединён в main (`fce2d92a`); последняя показанная
+> отправленная ревизия независимого подписанта — `51069dbd` в `feature/independent-permit-signer`.
+> После неё подготовлены дополнительные изменения IDE/CI. Точный актуальный SHA и итоговая
+> удалённая приёмка этих изменений не предоставлены. Исторический CI 10/10 не переносится на новый SHA.
+> Версия документации не является версией приложения и не изменяет runtime-контракт.
 > Источники и пределы проверки приведены в [SOURCE_AUDIT.md](SOURCE_AUDIT.md).
 > **Область:** USER, ADMIN, SUPER_ADMIN; чаты, отдельные сообщения, AI-запросы, документы, базы знаний,
 > учётные записи, администраторы, организации, модели, секреты, производные данные, выгрузки, резервные
@@ -28,8 +32,9 @@
 - [21. Текущий статус R2.5.6a](#21-текущий-статус-r256a)
 - [22. R2.6 — независимое рассмотрение](#22-r26--независимое-рассмотрение)
 - [23. Исторический срез V110 и Identity Lab (28.11.2026)](#23-текущий-статус-v110-и-identity-lab)
-- [25. Актуальный checkpoint 25.12.2026](#25-актуальный-checkpoint-25122026)
 - [24. Исторический checkpoint 17.12.2026](#24-текущий-статус-план-завершения-r3a-и-контроль-объёма-работ)
+- [25. Исторический checkpoint 25–27.12.2026](#25-актуальный-checkpoint-25122026)
+- [26. Актуальный checkpoint 28.12.2026 и дорожная карта](#26-актуальный-checkpoint-28122026-и-дорожная-карта)
 
 ---
 
@@ -2321,7 +2326,7 @@ SHA, frontend CI/E2E, staging, восстановление backup, production T
 
 ## 24. Текущий статус, план завершения R3a и контроль объёма работ
 
-> Исторический срез версии 1.5. Для текущих статусов использовать раздел 25.
+> Исторический срез версии 1.5. Для текущих статусов использовать раздел 26.
 
 **Срез: 17.12.2026.** Этот раздел обновляет статусы, а не требования разделов 0–23. Он не разрешает
 production rollout, не открывает destructive endpoint и не отменяет отдельную приёмку каждого ресурса.
@@ -2615,6 +2620,9 @@ production deployment/backup restore, external anti-rollback, полный JDBC 
 
 ## 25. Актуальный checkpoint 25.12.2026
 
+> Исторический срез версии 1.6.1, включая дополнение от 27.12.2026. Сохранён для трассируемости.
+> Для текущего статуса, версии миграций и порядка работ использовать раздел 26.
+
 ### 25.1. Реализация и доказательства
 
 Статус «реализован в LAB» означает наличие описанной реализации и тестового контура,
@@ -2664,6 +2672,12 @@ production deployment/backup restore, external anti-rollback, полный JDBC 
 
 ### 25.3. Следующий функциональный gate
 
+[КАНДИДАТ 27.12.2026, база 56744b7d] Реализован новый подтверждаемый canonical
+issuer lifecycle и durable floor в LAB. Не является закрытием Final.
+Пакет, новые проверки, ограничения локального прогона и оставшиеся критерии:
+[R3a.1d.4b.3 Final — независимый signer](../erasure/R3a.1d.4b.3-Final-independent-permit-signer.md).
+Production HOLD / NO RELEASED PERMIT; exact-SHA CI для пакета ещё не получен.
+
 Завершить 3 Final: canonical issuer path, независимые основания и durable external floor,
 проверяемая изоляция signer и согласованная авторизация точного scope, policy и legal holds.
 Не преобразовывать LAB evidence в production proof и не включать destructive runtime.
@@ -2706,3 +2720,261 @@ Production HOLD независимо от merge. NO RELEASED PERMIT; новый 
 После сбоя сверить статус операции до повтора. Восстановление из архива, приём заявки и доказанное
 стирание должны иметь разные состояния в интерфейсе. Порядок допуска к исполнению указан в §25.3.
 Далее действуют R4–R9 из §24.6, включая базы знаний, пользователей, администраторов и организации.
+
+---
+
+## 26. Актуальный checkpoint 28.12.2026 и дорожная карта
+
+### 26.1. Решение и пределы подтверждения
+
+**R3a.1d.4b.3 Final: реализация существенно расширена, приёмка остаётся открытой.**
+Исправление атомарности PR #56 завершено в main по предоставленному Git-выводу. Независимый
+Witness, строгий источник MFA identity, канонический issuer lifecycle и независимый SQL/JDBC
+reader V8 реализованы в лабораторном контуре; это не подтверждает независимое производство
+доказательств реальными пользователями в production, внешнее хранение ключей или выпуск PERMIT.
+
+- **GO на завершение разработки и приёмку Final** в изолированном контуре.
+- **Merge HOLD для нового кандидата:** подтвердить точный HEAD, проверяемое дерево, полный CI и review.
+- **Production HOLD / NO RELEASED PERMIT:** новый destructive executor выключен; активация не разрешена.
+- **Следующий этап после Final:** R3a.1d.5 Replay & Concurrency. Не начинать его приёмку как замену Final.
+
+Маркировка статусов: «готово» относится только к подтверждённому результату; «LAB/offline» означает
+реализацию в ограниченном контуре; «приёмка» означает незакрытый gate. Исторические и новые
+тесты не суммируются. Текущий GitHub, БД и runtime в этой редакции самостоятельно не проверялись;
+использованы предоставленные Git/терминальные журналы, прежняя документация и показанные исходники.
+Не вычислять процент готовности по количеству файлов, тестов или этапов разной трудоёмкости.
+
+### 26.2. Что выполнено после checkpoint 25.12.2026
+
+| Компонент | Результат | Статус |
+| --- | --- | --- |
+| PR #56 — атомарность | Исправление объединено в main, `fce2d92a` | Готово, по Git-выводу |
+| Canonical issuer | Исходный immutable envelope, challenge-bound chronology, подтверждаемый журнал | LAB, приёмка |
+| Durable trust floor | Проверки монотонности, восстановления и несовместимого head | LAB, offline; независимая custody открыта |
+| Независимый Witness | Каноническая публикация, проверяемый signed head | Реализован LAB |
+| Strict MFA Identity Source | Независимая сверка committed identity/evidence и challenge | Реализован offline |
+| SQL/JDBC MFA Event Reader V8 | Отдельный read-only reader и проверка канонических событий | Реализован LAB; integration gate открыт |
+| V8 audit и hygiene | Дополнительные отрицательные проверки, CI отчёты, reviewed hashes | Реализовано; итоговый gate открыт |
+| Среда разработки | Переносимые IDE-модели и preflight всего проекта | Подготовлено и локально проверено |
+| CI: права и Flyway | Устранена причина неаутентифицированного fetch; уточнены права отчётов | Патч применён; remote CI не подтверждён |
+| CI: Prometheus | Ограниченный tmpfs для promtool | Три локальных suite PASS |
+
+**Канонический независимый подписант (R3a.1d.4b.3 Final).**
+
+- Сохранён исходный committed PREAUTH intent; контекст, scope, digest, operation, challenge,
+  authority, identity events и временное окно не подменяются диагностическими evidence.
+- В canonical LAB фиксируются 11 уникальных refs; TTL challenge ограничен 120 секундами.
+  Независимо подписанные Backend Source Evidence не заменяются синтетическими V3 proof.
+- Последовательность: повторная проверка перед reservation → durable reservation → `START`
+  commit/confirm → `PRE_SIGN` recheck → одно KMS обращение → `POST_SIGN` recheck → независимая
+  криптографическая проверка → `VERIFIED` commit/confirm → `OUTCOME_CONFIRMATION` recheck.
+- При неизвестном результате или неоднозначном commit нет автоматической повторной подписи;
+  применяются `UNKNOWN`/`DENIED` по характеру наблюдаемого исхода. `VERIFIED` фиксирует наблюдение
+  подписи, не разрешение на удаление. Внутренний криптографический candidate не является
+  released Backend PERMIT. Полноценная независимая цепочка остаётся предметом Final.
+- Изолированный Transit и внешний witness развиваются отдельно от Backend. LAB floor и проверка
+  rollback не защищают от одновременного восстановления всех доверенных компонентов одним
+  администратором; независимое администрирование и authenticated channel ещё требуют приёмки.
+
+**Attestation V8 — committed MFA events.**
+
+- Новая аддитивная миграция `V8__committed_mfa_event_reader.sql`; предыдущие применённые
+  миграции не переписываются. Предусмотрен отдельный reviewed upgrade V7 → V8.
+- Отдельная bootstrap-роль `safeai_mfa_event_reader` с NOLOGIN по умолчанию и ограниченным доступом
+  к `persistent_intent_lab.read_committed_mfa_events(uuid,text,uuid,uuid)`.
+- SQL возвращает узкую committed metadata projection; без прямого чтения чувствительных таблиц,
+  изменения событий, повторного consume, выдачи permit или подписи. Проверяются точные intent,
+  digest, идентификаторы событий, актуальность связей и права.
+- JDBC reader использует отдельные credentials, свежую read-only сессию READ COMMITTED;
+  неожиданные строки/значения, rollback, revoke, несогласованное состояние, ACL drift и ошибки
+  доступа должны отклоняться. V6 reader committed receipt и V7 journal confirmation сохранены.
+- Строгие canonical MFA policy/session/admission не доверяют произвольному утверждению об MFA.
+  Offline fixtures не являются доказательством реального MFA с независимыми физлицами.
+- Подготовлены реальные PG16/Flyway и JDBC test cases, проверки новой установки и upgrade V7 → V8,
+  неизменности истории V1–V8 и отрицательных сценариев. Тестовые маркеры и наличие тестов сами
+  по себе не подтверждают полный успешный прогон на последнем SHA.
+
+Технические материалы в текущей ветке по предоставленному списку Git:
+
+- [Final independent signer](../erasure/R3a.1d.4b.3-Final-independent-permit-signer.md)
+- [Independent witness publication](../erasure/R3a.1d.4b.3-V2-independent-witness-publication.md)
+- [Independent MFA source](../erasure/R3a.1d.4b.3-V2-independent-MFA-source.md)
+- [MFA source wiring](../erasure/R3a.1d.4b.3-V2-MFA-source-wiring.md)
+- [MFA event reader V8](../erasure/R3a.1d.4b.3-V2-independent-MFA-event-reader-V8.md)
+- [V8 fixture hygiene](../erasure/R3a.1d.4b.3-V8-fixture-hygiene.md)
+- [V8 reader audit](../erasure/R3a.1d.4b.3-V8-reader-audit.md)
+
+### 26.3. Воспроизводимая среда разработки и CI
+
+**Среда разработки.** Вынесены переносимые инструменты `tools/ide` и `tools/dev`.
+DDL-модель `tools/ide/attestation-history.sql` дополняет реальные миграции V1–V8 только для
+статической SQL-инспекции IDE: Flyway самостоятельно создаёт реальную history table при миграции.
+Модель не является миграцией, ACL snapshot, production-схемой или разрешением выполнить SQL.
+Проверка Java 21, Python 3.10+ и синтаксиса lab scripts, при необходимости создание игнорируемого
+venv без pip, инструкции по DDL source/SQL scope отделены от бизнес-логики.
+
+`tools/dev/check-environment.py` читает ограничения из POM, Maven Wrapper и frontend/package.json;
+проверяет Python, Java/javac, Maven, Node.js, npm, Docker CLI, Compose, Git и Bash; поддерживает
+текстовый/JSON отчёт и strict mode. Не собирает проект, не подключается к Docker daemon, не
+устанавливает пакеты и не подтверждает реальную готовность инфраструктуры. IDE-specific настройка
+SQL scopes требуется в новой IDE; исходники и CI не зависят от того, какой редактор выбран.
+
+**CI и качество.** Проверки immutable Flyway history используют проверяемый base SHA из события
+push/PR, полную историю checkout и сохраняют `persist-credentials: false`. Для security workflows
+уточнены минимально нужные права доступа; SARIF отчёт не должен заменять блокирующие проверки
+Trivy. CodeQL, Dependency Review, Trivy upload зависят также от доступности соответствующих
+возможностей конкретного GitHub-репозитория и разрешений. По предыдущим логам они были недоступны
+или завершались ошибками. Не объявлять устранённым ограничение серверной настройки без нового CI.
+
+Promtool тестам требуется временный writable `/tmp`. Добавлен ограниченный tmpfs
+`rw,nosuid,nodev,noexec,size=64m,mode=1777` при сохранении `--read-only`, `--network none`,
+`--cap-drop ALL`, `no-new-privileges` и read-only bind mount правил. Все три suite успешно
+проверены в Docker по предоставленному локальному выводу: `usage`, `model-ai`, `ratelimit`.
+
+| Проверка | Последнее предоставленное свидетельство | Предел доказательства |
+| --- | --- | --- |
+| CI Python unittest | 394 tests, OK | CI scripts и их регрессии, не все тесты проекта |
+| Dev environment regression | 23 tests, OK | Offline тесты отчёта, не реальные интеграции |
+| Dev environment preflight | WARN, без FAIL | Версии; daemon не проверен |
+| Promtool test rules, Docker | usage, model-ai, ratelimit — SUCCESS | Изолированные тесты правил |
+| IDE hygiene, до последних CI fixes | 392 tests, OK; exact SQL preserved | Предыдущий прогон; не складывать с 394 |
+| Full Java/Maven/PG/OpenBao V8 final | Итоговый комплект результатов на новом SHA не предоставлен | Gate открыт |
+| GitHub Actions | Последний exact-SHA результат не предоставлен | Merge gate открыт |
+
+Совместимые, но отличающиеся от заявленных pin версии на Mac: system Maven 3.9.16 вместо Wrapper
+3.9.12 (system Maven необязателен), npm 11.19.1 вместо packageManager 11.17.0, Docker Compose 5.3.0
+при документированном V2. Это предупреждения preflight; версии и совместимость должны оцениваться
+по локальным манифестам и фактическому CI. Не изменять project pin ради исчезновения WARN.
+
+### 26.4. Актуальные статусы R0–R9
+
+| Этап | Статус на 28.12.2026 |
+| --- | --- |
+| R0 — Data & Threat Inventory | Базовый inventory существует; проверять расширение для каждого ресурса |
+| R1 — Case Foundation, V103–V105 | Intake/review/hold реализованы ранее, без execution |
+| R2–R2.6a — UX/Workflow/Independent Review | Ранее реализованные компоненты и локальные checkpoint; отдельные P0/runtime доказательства обязательны |
+| R3a — базовое whole-chat erasure V86, PR #56 | Базовые механизмы и исправление атомарности; новый case workflow ещё не исполняет удаление |
+| Fix1–Fix4, R3a.1d.3c | Trusted Source Evidence V3 — предыдущие LAB checkpoint приняты |
+| R3a.1d.4b.3a–3d.2a | Предыдущие LAB checkpoint приняты, включая V6/V7 |
+| R3a.1d.4b.3d.2b–3d Final | Независимые JDBC/authority/inventory/semantic/revalidation — реализованы LAB, см. §25 |
+| R3a.1d.4b.3e–3f | Witness, persistence, restore, isolated Transit — LAB, независимый runtime не принят |
+| **R3a.1d.4b.3 Final (текущий)** | **Открыт: canonical signer, V8, реальный MFA/KMS, final evidence** |
+| ↳ Независимый Witness | Реализован LAB; внешняя custody/channel и restore gate открыты |
+| ↳ Строгий MFA Identity Source | Реализован offline |
+| ↳ Независимый SQL/JDBC Event Reader V8 | Реализован LAB; полная приёмка открыта |
+| ↳ Аудит V8 и расширение тестов | Реализовано/подготовлено; итоговый прогон требуется |
+| ↳ Реальный MFA и внешний KMS | **Ближайшая функциональная задача**, совместно с canonical integration |
+| R3a.1d.5 — Replay & Concurrency | Следующий этап после Final |
+| R3a.1d.4c.4 — Production Runtime | Предстоит |
+| R3a.1d.6 — End-to-End Integration | Предстоит |
+| R3a.2 — Atomic Execution Worker | Предстоит |
+| R3a.3 — Signed Receipts + Obligation Registry | Предстоит |
+| R3b — отдельные сообщения и ответы AI | Предстоит; отдельный resource gate |
+| R4 — документы | Предстоит |
+| R5 — базы знаний | Предстоит |
+| R6 — пользователи и администраторы | Предстоит |
+| R7 — модели и API-ключи | Предстоит |
+| R8 — закрытие организаций | Предстоит |
+| R9 — Production Operational GO | NO-GO до отдельной приёмки |
+
+### 26.5. Ближайшая работа: закрыть R3a.1d.4b.3 Final
+
+Не строить новые независимые лаборатории вместо подключения уже реализованных компонентов.
+Конкретный результат — контролируемая сквозная приёмка канонического независимого подписанта
+на настоящих источниках и изолированном внешнем KMS, без production release.
+
+1. **Точный baseline, V8 acceptance.** Зафиксировать новый SHA/дерево и проверенный diff; прогнать
+   Backend/Attestation Maven, реальные PG16/Flyway V1–V8 (fresh и V7 upgrade), V6/V7 регрессии,
+   V8 SQL/JDBC ACL/no-write/rollback/revoke и reviewed-source/report gates. Проверить актуальную
+   историю миграций, checksum, roles и отсутствие новых runtime routes. Не пересчитывать лишь
+   манифест ради прохождения CI, если источник не проверен.
+2. **Реальный MFA и происхождение evidence.** На контролируемом IdP проверить предусмотренный
+   политикой step-up, независимых owner/approver (не только разные accounts), fresh challenge,
+   audience/issuer/session, epoch, сроки и текущие permissions. Верификатор получает подлинные
+   committed MFA events через V8, committed receipt через V6 и оригинальный scope. Проверить
+   отсутствие self-approval, replay чужого события, замены intent и расхождения chronology.
+3. **Внешний witness и durable trust.** Provision доверенного anchor/floor вне общего restore
+   дерева, реальный authenticated publishing/reading channel и отдельная custody. Проверить
+   перезапуск, старые и смешанные snapshots, revoke/rotation, недоступность, rollback и
+   equivocation. Не обещать защиту при компрометации всех независимых trust stores.
+4. **Canonical orchestrator и isolated KMS.** Соединить реальные V6/V8, V110/V111, reservation
+   и V3/V7 journal writer/verifier с одним isolated Transit вызовом; backend не получает
+   ключ подписи. Revalidation до/после KMS и после подтверждения журнала использует исходные
+   сроки, точный digest и действительные grant/hold/inventory/trust. Не допускать diagnostic
+   fallback, нового live write пути вне reviewed contract или самостоятельной выдачи PERMIT
+   из-за наличия записи `VERIFIED`.
+5. **Отказы и gate.** Проверить отмену полномочий, новый legal hold, scope/version drift, expiry,
+   timeout, потерю ответа KMS, ambiguous commit, restart/restore и rotation до/после KMS.
+   Нет дополнительного signing call, расширения TTL, повторного consume или ложного успеха.
+   Подтвердить live MFA + PG/JDBC + witness + KMS + verified journal на одном canonical path;
+   собрать точные отчёты, проверить coverage/ACL/boundary и удалённый CI на том же SHA.
+
+**Definition of Done Final:** все обязательные проверки выше и §24.4/§24.9 соблюдены,
+reviewed runtime separation доказана, canonical lab acceptance документирована,
+отказные сценарии не создают неподтверждённое разрешение. Такой результат даёт GO к R3a.1d.5,
+но не автоматически к destructive execution, merge или production rollout. Реальное production
+provisioning и deployment остаются отдельными gates в R3a.1d.4c.4 и R9.
+
+### 26.6. Критический путь до безопасного удаления содержимого чата
+
+| Этап (после Final) | Функциональный результат | Критерии закрытия |
+| --- | --- | --- |
+| R3a.1d.5 | Одноразовый допуск, durable replay/fencing и безопасная конкуренция | Одновременные операции, повтор/duplicate, revoke/hold, commit ambiguity, retry/restart; нет второй выдачи/исполнения |
+| R3a.1d.4c.4 | Production Runtime, отдельные runtime credentials/datasources, config и health | Изоляция signer/verifier/worker, TLS/IdP/KMS, provision/rotation, deny при недоступности, flags OFF до утверждения |
+| R3a.1d.6 | Сквозная связь реального case, scope и проверенного разрешения в изолированной среде | USER/ADMIN/approval flows по policy, реальные server-side identity/authority/inventory, negative path; без преждевременной активации worker |
+| R3a.2 | Единый атомарный executor gate для legacy и нового workflow | Атомарное consume permit и первый безопасный шаг, durable fencing/idempotency, crash/reconcile, общая защита от обхода |
+| R3a.3 | Подписанные квитанции и registry обязательств | Независимая проверка результата и целостности, изолированный receipt signing, остаточные копии/hold/backup/provider obligations не скрыты |
+
+Нумерация сохранена: R3a.1d.4c.4 идёт после R3a.1d.5 по зависимостям.
+R3a.1d.5 специально проверяет межоперационные гонки; прежние source revalidation и отдельные
+journal/replay tests не заменяют этот этап. Первый безопасный workflow демонстрируется только
+на синтетическом tenant в изолированном окружении и точном `FULL_CHAT_CONTENT` scope.
+
+- Согласованный состав: текст чата, сообщения и связанный поисковый контент; сохраняются
+  предусмотренные связи, финансовые факты, аудит, правовые удержания и обязательные метаданные.
+- Заявка, `APPROVED_REVIEW_ONLY`, MFA evidence, подписанное разрешение, исполнение и доказанное
+  стирание различаются. `HTTP 200`, смена флага и подпись PERMIT не означают, что данные удалены.
+- Legacy endpoint не должен обходить общий admission gate. Новые пользовательские сценарии
+  включаются только после отдельного resource-specific GO; не обещать стирание всех backups.
+
+### 26.7. Детальная дорожная карта после первого вертикального сценария R3a
+
+| Этап | Объём разработки | Проверяемый результат |
+| --- | --- | --- |
+| R3b — отдельные сообщения и AI responses | Exact `MESSAGE_CONTENT` и `AI_RESPONSE_CONTENT`, независимые authority/inventory/worker scopes и UX | Соседние сообщения и чужие чаты неизменны, связь request/response и usage/audit сохранены, скрытые копии классифицированы; если невозможно — NOT_SUPPORTED |
+| R4 — документы | Case adapter существующего document lifecycle, S3/object versions, embeddings, previews, search/index, provider/storage inventory | Реальный S3-compatible IT для заявленного провайдера; Object Lock/hold, старые версии, сбои сети, orphan scan; evidence остаточных копий |
+| R5 — базы знаний | Freeze родительской сущности, child document saga, dual control по policy, reconciliation | Никаких orphan objects или active ingestion после freeze; multi-doc/hold/cancel/crash/restart; parent не завершён без проверенных child evidence |
+| R6 — USER/ADMIN | Self-request, административное offboarding, перенос shared ownership, revoke sessions/grants, cleanup по policy | Защищены last admin/SUPER_ADMIN, отсутствует cross-owner delete; legal/financial retention и корректная передача данных; proof на каждого субъекта |
+| R7 — модели/API keys | Tenant detach, global versioned retirement, отозванные ключи, routing/default/budget/usage integrity | Новые вызовы с отозванным key запрещены; scopes разделены; V45 immutable facts и финансовый учёт сохранены |
+| R8 — организации | Freeze, независимое согласование, child sagas R3–R7, tombstone, закрытие доступа | Нет новых provider dispatch, cross-tenant доступа и resurrection при restore/replay; split failures видимы; все child obligations учтены |
+| R9 — производственная приёмка | Staging drills, DR, security/privacy review, monitoring, runbooks, rollout | Отдельный GO каждого ресурса, утверждённые владельцы/политики, canary, backup restore, signed evidence bundle, rollback флагов (не стёртых данных) |
+
+Приёмка каждого ресурса требует собственного data/copy inventory, legal retention policy,
+fresh authorization, scoped preview, executor/ACL, race/replay/hold/restore tests, реальных
+storage/provider proof, receipts/obligations и отдельного GO. R9 агрегирует доказательства,
+а не переносит требования security/production acceptance в конец всей разработки.
+Подготовку R3b/R4 можно вести параллельно с закрытием Final (inventory и тесты), но активация
+исполнения и приёмка не должны обходить зависимости текущего критического пути.
+
+### 26.8. Управление Git, CI и окончательные критерии
+
+1. Подтвердить `git status`, ветку, HEAD, upstream, diff и отчёты. Не переносить факт merge PR #56
+   на изменения `feature/independent-permit-signer`; не считать прежний CI доказательством нового SHA.
+2. Для последних CI-патчей зафиксировать точный commit/push и убедиться, что пройдены все активные
+   required checks. Разрешить доступность Code Scanning/Dependency Graph/Dependency Review,
+   загрузку SARIF и права токена согласно политике репозитория; отсутствие сервисов не превращать
+   в success и не ослаблять блокирующий vulnerability/secret gate. Проверить полный CI merge candidate.
+3. Сохранить production flags OFF, immutable migration history Backend V1–V111 / Attestation
+   V1–V8, reviewed ACL, WORM, fail-closed, crypto separation, policy/hold, thresholds и manifest gates.
+   Не изменять миграции или ограничения безопасности ради подсветки IDE; не добавлять блокирующие
+   подэтапы без нарушенного инварианта и измеримого результата (§24.7).
+4. Для каждого этапа: scope и acceptance заранее; реальные positive/negative tests; evidence на
+   exact SHA, staged/committed tree, review и known limitations. Проверить активный Ruleset main,
+   production environment protections, отдельные release preflight и staging/DR. Исторические
+   10 workflow runs PR и 12 именованных release checks — разные наборы.
+5. После Final перейти к R3a.1d.5, а не повторять старые принятые этапы без реального дефекта.
+
+**Согласованный статус документов:** `openapi-erasure.yaml` версии
+`1.7.0-design-v111-attestation-v8` отражает настоящий checkpoint, остаётся
+`TARGET_DESIGN_NOT_RUNTIME`. Paths, components, security, DTO и семантика runtime не изменены.
+Новые endpoints для V8 не вводятся, клиент из объединённого design-файла не генерируется.

@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Получение исходного кода
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -53,7 +53,8 @@ jobs:
           python3 - <<'PY'
           import ast
           from pathlib import Path
-          roots = [Path('.github/scripts'), Path('infra/scripts'), Path('attestation-service')]
+          roots = [Path('.github/scripts'), Path('infra/scripts'), Path('infra/redis-tls-lab'),
+                   Path('attestation-service')]
           paths = [p for root in roots for p in root.rglob('*.py')]
           if not paths:
               raise SystemExit('Нет Python файлов для проверки')
@@ -66,6 +67,23 @@ jobs:
         run: |
           python3 -m unittest discover -s .github/scripts -p 'test_attestation_ci.py' -v
           python3 -m unittest discover -s .github/scripts -p 'test_validation_gates.py' -v
+
+      - name: Регрессии независимого security pipeline
+        run: python3 -m unittest discover -s .github/scripts -p 'test_independent_security.py' -v
+
+      - name: Соответствие IDE-модели R3b миграциям PostgreSQL
+        run: |
+          python3 -B -m unittest discover -s .github/scripts -p 'test_message_erasure_ide.py' -v
+          python3 -B -m unittest discover -s .github/scripts -p 'test_message_unified_ide.py' -v
+          python3 -B -m unittest discover -s .github/scripts -p 'test_message_erasure_v113.py' -v
+
+      - name: Регрессии изолированной Redis TLS лаборатории
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_redis_topology_lab.py' -v
+
+      - name: Проверка неизменяемых GitHub Actions
+        run: |
+          python3 .github/scripts/check-action-pins.py
+          python3 -m unittest discover -s .github/scripts -p 'test_action_pins.py' -v
 
       - name: Проверка инфраструктурного security policy
         run: python3 .github/scripts/check-infra-security-policy.py

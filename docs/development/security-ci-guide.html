@@ -1,0 +1,1301 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>SafeAI-Desk — независимый контур безопасности CI/CD</title>
+<style>
+:root{--ink:#172b3a;--sub:#496273;--line:#dce4e8;--accent:#075b67;--canvas:#f7f9fa;--wash:#edf5f5;--source:#eaf4f5;--green:#146343;--red:#963d32;--amber:#745010;--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:18px}body{margin:0;color:var(--ink);background:var(--canvas);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+.layout{display:grid;grid-template-columns:278px minmax(0,1fr);max-width:1600px;margin:0 auto;min-height:100vh}
+aside{background:#eaf0f2;border-right:1px solid var(--line);padding:28px 20px;position:sticky;top:0;height:100vh;overflow:auto;align-self:start}
+.brand{font-size:21px;font-weight:800;letter-spacing:-.03em;color:#103e4c;margin-bottom:1px}.brand-sub{font-size:13px;color:var(--sub);margin-bottom:26px}
+nav a{display:block;color:#264855;text-decoration:none;padding:5px 7px;border-radius:4px;line-height:1.35;font-size:13px}nav a:hover,nav a:focus-visible{background:#d7e8eb;color:#064754;text-decoration:underline}nav ul{margin:0;padding:0;list-style:none}nav ul ul{padding-left:12px;border-left:1px solid #cbdade;margin-left:8px}nav>ul>li{margin:5px 0}
+.main{min-width:0;background:#fff}.hero{padding:42px 45px 35px;background:#103e4c;color:#fff}.hero p{margin:0;color:#d9ecf0}.hero h1{font-size:clamp(29px,3.8vw,46px);line-height:1.13;letter-spacing:-.035em;margin:12px 0 16px;max-width:850px}.hero .date{font-size:14px;color:#d5e6e9}
+article{max-width:1120px;padding:22px 45px 70px;margin:auto}h2{font-size:28px;line-height:1.24;letter-spacing:-.02em;color:#103e4c;margin:48px 0 18px;padding-top:22px;border-top:2px solid #e8eff1}h3{font-size:21px;line-height:1.35;color:#254955;margin:28px 0 12px}p{margin:12px 0}a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:2px;overflow-wrap:anywhere}
+blockquote{border-left:4px solid #bb8b2c;background:#fff8e7;margin:12px 0 24px;padding:12px 20px;border-radius:0 6px 6px 0;color:#523d15}blockquote p{margin:0}
+ul,ol{padding-left:24px}li{margin:5px 0}code{font:0.87em/1.55 var(--mono);background:#eff4f5;color:#204e57;padding:.09em .25em;border-radius:4px;overflow-wrap:anywhere}pre{background:#172d39;color:#edf6f7;border-radius:8px;padding:16px 19px;overflow-x:auto;line-height:1.55;margin:16px 0}pre code{font:13px/1.55 var(--mono);color:inherit;background:transparent;padding:0;overflow-wrap:normal;white-space:pre}
+.table-scroll{max-width:100%;overflow-x:auto;margin:17px 0 24px;border:1px solid var(--line);border-radius:8px}table{width:100%;border-collapse:collapse;font-size:14px;min-width:460px}th{text-align:left;color:#163d4b;background:#eaf1f3;padding:11px 13px;font-weight:700;vertical-align:top}td{padding:11px 13px;vertical-align:top;border-top:1px solid var(--line);overflow-wrap:anywhere}tbody tr:nth-child(even){background:#f8fafb}td code{overflow-wrap:anywhere}
+.scheme{margin:20px 0 26px;padding:20px;border-radius:10px;border:1px solid #cfdde1;background:#f6fafb}.scheme figcaption{font-size:15px;font-weight:700;color:#214d59;margin:0 0 16px;padding-bottom:10px;border-bottom:1px solid #d5e2e5}.diagram-row{display:flex;justify-content:center;align-items:stretch;gap:12px;flex-wrap:wrap}.diagram-row>.node{flex:1;min-width:126px;max-width:420px}
+.node{border:1px solid #bdcdd2;border-radius:7px;background:white;padding:11px 12px;display:flex;flex-direction:column;justify-content:center;min-height:56px;text-align:center;line-height:1.35;font-size:14px;overflow-wrap:anywhere}.node strong{font-weight:680}.node small{font-size:12px;color:#4a6471;margin-top:5px}.node.source{background:#e4f2f3;border-color:#94bfc4}.node.decision{background:#fff5d8;border-color:#d6bb73;color:#674b18}.node.pass{background:#eaf5ee;border-color:#9fc8b2;color:#1b593d}.node.fail{background:#fbeeea;border-color:#d9afa2;color:#823d32}
+.connector{display:flex;align-items:center;justify-content:center;gap:7px;color:#527985;padding:3px 4px;min-height:28px;font-size:12px}.connector b{font-size:21px;line-height:1;color:#527985}.boundary{padding:14px;border:2px dashed #7ba1a9;border-radius:9px;background:#eef5f6}.boundary-label{text-align:center;color:#245665;font-size:12px;font-weight:750;margin:0 0 13px}
+footer{padding:20px 45px;color:#61747c;font-size:13px;border-top:1px solid #e2e9eb}
+@media(min-width:1050px){.hero{padding-left:max(45px,calc((100% - 1030px) / 2))}}
+@media(max-width:850px){.layout{grid-template-columns:minmax(0,1fr)}aside{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line);padding:14px 20px}.brand-sub{margin-bottom:10px}nav>ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px}nav ul ul{display:none}.hero{padding:28px 20px}article{padding:15px 20px 45px}h2{font-size:24px}footer{padding:15px 20px}.scheme{padding:12px}}
+@media(max-width:450px){body{font-size:15px}nav a{font-size:12px}article{padding:12px 14px 38px}.diagram-row{gap:7px}.diagram-row>.node{min-width:110px}.node{font-size:13px}.scheme{padding:10px}.hero h1{font-size:29px}}
+@media print{body{background:white;font:11pt/1.5 Arial,sans-serif}.layout{display:block}aside{display:none}.hero{padding:18pt 0;background:white;color:#103e4c}.hero p,.hero .date{color:#496273}.hero h1{font-size:30pt}article{padding:0;max-width:none}h2,h3{break-after:avoid}.scheme{break-inside:avoid}pre{color:#172b3a;background:#f0f3f4;white-space:pre-wrap;overflow-wrap:anywhere}pre code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:9pt}table{min-width:0;font-size:9pt}td,th{padding:6px;max-width:200px}tr{break-inside:avoid}.table-scroll{overflow:visible}footer{padding:10pt 0}}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside><div class="brand">SafeAI-Desk</div><div class="brand-sub">Документация разработчика</div><nav aria-label="Содержание"><ul>
+<li><a href="#зачем-это-сделали" id="toc-зачем-это-сделали">1. Зачем это
+сделали</a></li>
+<li><a href="#архитектура" id="toc-архитектура">2. Архитектура</a></li>
+<li><a href="#что-проверяет-security-ci"
+id="toc-что-проверяет-security-ci">3. Что проверяет Security CI</a></li>
+<li><a href="#как-система-решает-pass-или-fail"
+id="toc-как-система-решает-pass-или-fail">4. Как система решает PASS или
+FAIL</a></li>
+<li><a href="#redis-tls-лаборатория" id="toc-redis-tls-лаборатория">5.
+Redis TLS-лаборатория</a></li>
+<li><a href="#как-пользоваться-на-macbook"
+id="toc-как-пользоваться-на-macbook">6. Как пользоваться на
+MacBook</a></li>
+<li><a href="#как-смотреть-результаты-github-actions"
+id="toc-как-смотреть-результаты-github-actions">7. Как смотреть
+результаты GitHub Actions</a></li>
+<li><a href="#диагностика-что-означает-красный-ci"
+id="toc-диагностика-что-означает-красный-ci">8. Диагностика: что
+означает красный CI</a></li>
+<li><a href="#перед-коммитом-push-и-релизом"
+id="toc-перед-коммитом-push-и-релизом">9. Перед коммитом, push и
+релизом</a></li>
+<li><a href="#фактические-результаты-на-момент-подготовки"
+id="toc-фактические-результаты-на-момент-подготовки">10. Фактические
+результаты на момент подготовки</a></li>
+<li><a href="#связанные-документы" id="toc-связанные-документы">11.
+Связанные документы</a></li>
+</ul></nav></aside>
+<div class="main">
+<header class="hero"><p>Разработка / CI/CD / безопасность</p><h1>Независимый контур безопасности CI/CD</h1><p class="date">Назначение · архитектура · практическое руководство · 28 декабря 2026 г.</p></header>
+<article><blockquote>
+<p><strong>Статус: кандидат, переходный HOLD.</strong> Описана
+реализация проверочной ветки
+<code>feature/independent-permit-signer</code> по состоянию на коммит
+<code>a87e6f27</code> и последующие локальные исправления IDE.
+Результаты отдельных запусков приведены для ориентира, а не как
+разрешение на merge, production release или утверждение об отсутствии
+уязвимостей. Истина о текущем состоянии — файлы конкретного коммита,
+отчёты его CI и настройки репозитория.</p>
+</blockquote>
+<h2 id="зачем-это-сделали">1. Зачем это сделали</h2>
+<p>SafeAI-Desk — приватный репозиторий. Прежний security workflow
+опирался на GitHub Code Scanning / CodeQL, загрузку SARIF через Code
+Scanning API и Dependency Review. Недоступность необходимых возможностей
+на текущем тарифе приводила к отказам CI, которые сами по себе не
+доказывали наличие уязвимостей в приложении.</p>
+<p>Мы перенесли проверки в независимый контур: инструменты запускаются в
+GitHub Actions или локально, результаты проверяет собственный валидатор,
+а отчёты сохраняются как Actions Artifacts. Приватность репозитория
+сохраняется. Платный API Code Scanning для нового контура не
+требуется.</p>
+<p><strong>Это не новый модуль продукта, не REST-сервис и не
+пользовательский экран.</strong> Это подсистема контроля качества и
+безопасности исходного кода, цепочки зависимостей, секретов и некоторых
+реальных интеграционных сценариев. Рабочие frontend, backend,
+Attestation Service и production Redis не получают новую сетевую службу
+от этой подсистемы.</p>
+<p>В составе работ отдельно создана временная Redis TLS-лаборатория. Она
+позволяет воспроизводимо проверить Cluster, взаимную аутентификацию TLS
+и переключение Sentinel, не подключаясь к внешнему Redis.</p>
+<div class="table-scroll"><table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Было</th>
+<th>Стало в проверочной ветке</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>CodeQL и Dependency Review зависят от возможностей GitHub</td>
+<td>Semgrep CE, OSV и Gitleaks запускаются отдельно</td>
+</tr>
+<tr class="even">
+<td>SARIF передавался через Code Scanning API</td>
+<td>Отчёты сохраняются как Artifacts; Trivy SARIF не отправляется в Code
+Scanning</td>
+</tr>
+<tr class="odd">
+<td>Секреты и тестовые примеры могли требовать ручного разбора</td>
+<td>Точечная квалификация находок по правилу, пути, строке и SHA-256
+файла</td>
+</tr>
+<tr class="even">
+<td>Redis-тесты требовали выделенной внешней топологии</td>
+<td>Временная лаборатория Cluster и Sentinel с mTLS</td>
+</tr>
+<tr class="odd">
+<td>Версии Actions могли быть ссылками на теги</td>
+<td>Проверяемые ссылки на полные SHA коммитов и lock</td>
+</tr>
+<tr class="even">
+<td>Неочевидно, что именно проверил сканер</td>
+<td>Контроль состава файлов, SBOM, кодов завершения и результатов</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="архитектура">2. Архитектура</h2>
+<h3 id="общий-контур">2.1 Общий контур</h3>
+<figure class="scheme" aria-label="Контур проверок и приёмки">
+<figcaption>
+Контур проверок и приёмки
+</figcaption>
+<div class="diagram-row">
+<div class="node source">
+<strong>Разработчик / commit / PR</strong><small>Git checkout с
+определённым SHA</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node source">
+<strong>GitHub Actions или локальный запуск</strong><small>Оркестрация
+проверок</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node">
+<strong>Security CI</strong><small>Semgrep · OSV · Gitleaks ·
+Trivy</small>
+</div>
+<div class="node">
+<strong>CI Policy</strong><small>Pins · правила · регрессии</small>
+</div>
+<div class="node">
+<strong>Redis TLS lab</strong><small>Реальная изолированная
+топология</small>
+</div>
+<div class="node">
+<strong>Другие CI</strong><small>Backend · frontend · Docker · Qodana ·
+Attestation</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node source">
+<strong>Валидаторы и отчёты</strong><small>Доказательства выполнения и
+полноты</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node decision">
+<strong>Все обязательные доказательства для нужного SHA?</strong>
+</div>
+</div>
+<div class="connector">
+<span>Результат проверки</span><b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node fail">
+<strong>Нет — FAIL / HOLD</strong><small>Исправить или повторить
+проверку</small>
+</div>
+<div class="node pass">
+<strong>Да — кандидат к приёмке</strong><small>Не автоматическое
+разрешение на merge</small>
+</div>
+</div>
+</figure>
+<p>Контроль слияния в GitHub и релизный шлюз — отдельные уровни. Они не
+становятся автоматически успешными от того, что сканер или локальная
+лаборатория вернули PASS. В частности, переходные legacy-требования ещё
+могут блокировать выпуск.</p>
+<h3 id="где-искать-исходники">2.2 Где искать исходники</h3>
+<div class="table-scroll"><table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Путь от корня проекта</th>
+<th>Назначение</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><a
+href="../../.github/workflows/security-ci.yml"><code>.github/workflows/security-ci.yml</code></a></td>
+<td>Шесть jobs независимого Security CI</td>
+</tr>
+<tr class="even">
+<td><a
+href="../../.github/workflows/ci-policy.yml"><code>.github/workflows/ci-policy.yml</code></a></td>
+<td>Контроль workflow, action pins, политик и регрессионных тестов</td>
+</tr>
+<tr class="odd">
+<td><a
+href="../../.github/workflows/redis-topology-ci.yml"><code>.github/workflows/redis-topology-ci.yml</code></a></td>
+<td>Отдельный job Redis Cluster и Sentinel</td>
+</tr>
+<tr class="even">
+<td><a
+href="../../.github/scripts/independent-security.py"><code>.github/scripts/independent-security.py</code></a></td>
+<td>Проверка структуры отчётов, охвата, находок и итогового
+PASS/FAIL</td>
+</tr>
+<tr class="odd">
+<td><a
+href="../../.github/scripts/run-independent-sast.sh"><code>.github/scripts/run-independent-sast.sh</code></a></td>
+<td>Запуск Semgrep и проверка его результата</td>
+</tr>
+<tr class="even">
+<td><a
+href="../../.github/scripts/run-independent-osv.sh"><code>.github/scripts/run-independent-osv.sh</code></a></td>
+<td>Загрузка баз OSV, offline-сканирование трёх SBOM</td>
+</tr>
+<tr class="odd">
+<td><a
+href="../../.github/scripts/run-independent-secrets.sh"><code>.github/scripts/run-independent-secrets.sh</code></a></td>
+<td>Gitleaks с выбором нативной архитектуры</td>
+</tr>
+<tr class="even">
+<td><a
+href="../../.github/scripts/create-security-snapshot.py"><code>.github/scripts/create-security-snapshot.py</code></a></td>
+<td>Точный снимок regular Git blobs текущего HEAD</td>
+</tr>
+<tr class="odd">
+<td><a
+href="../../.github/scripts/check-action-pins.py"><code>.github/scripts/check-action-pins.py</code></a></td>
+<td>Проверка внешних Action-ссылок по lock</td>
+</tr>
+<tr class="even">
+<td><a
+href="../../.github/security/action-pins.json"><code>.github/security/action-pins.json</code></a></td>
+<td>Фиксация внешних Actions</td>
+</tr>
+<tr class="odd">
+<td><a
+href="../../.github/security/semgrep-rules.sha256"><code>.github/security/semgrep-rules.sha256</code></a></td>
+<td>Контрольные суммы наборов правил</td>
+</tr>
+<tr class="even">
+<td><a
+href="../../.github/security/reviewed-findings.json"><code>.github/security/reviewed-findings.json</code></a></td>
+<td>Журнал узко квалифицированных находок</td>
+</tr>
+<tr class="odd">
+<td><a
+href="../../.github/scripts/check-release-ci.py"><code>.github/scripts/check-release-ci.py</code></a></td>
+<td>Релизный шлюз с проверкой SHA и обязательных статусов</td>
+</tr>
+<tr class="even">
+<td><a
+href="../../infra/redis-tls-lab/run.py"><code>infra/redis-tls-lab/run.py</code></a></td>
+<td>Оркестратор временной Redis TLS-лаборатории</td>
+</tr>
+<tr class="odd">
+<td><a
+href="../../infra/redis-tls-lab/images.json"><code>infra/redis-tls-lab/images.json</code></a></td>
+<td>Зафиксированные Docker-образы Redis и JDK</td>
+</tr>
+<tr class="even">
+<td><a
+href="../../.github/scripts/check-redis-topology-reports.py"><code>.github/scripts/check-redis-topology-reports.py</code></a></td>
+<td>Проверка свежих Failsafe-отчётов лаборатории</td>
+</tr>
+<tr class="odd">
+<td><a
+href="../../.github/scripts/test_independent_security.py"><code>.github/scripts/test_independent_security.py</code></a>,
+<a
+href="../../.github/scripts/test_action_pins.py"><code>test_action_pins.py</code></a>,
+<a
+href="../../.github/scripts/test_redis_topology_lab.py"><code>test_redis_topology_lab.py</code></a></td>
+<td>Offline-регрессии защитных механизмов CI</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="что-проверяет-security-ci">3. Что проверяет Security CI</h2>
+<h3 id="шесть-обязательных-для-приёмки-jobs">3.1 Шесть обязательных для
+приёмки jobs</h3>
+<div class="table-scroll"><table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Job</th>
+<th>Область</th>
+<th>Что блокирует</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>SAST / backend-java</td>
+<td>Отслеживаемые Java/Kotlin в backend и infra</td>
+<td>Необоснованные находки, ошибки разбора, несовпадение списка файлов
+или кода завершения</td>
+</tr>
+<tr class="even">
+<td>SAST / attestation-java</td>
+<td>Отслеживаемые Java/Kotlin в attestation-service</td>
+<td>Те же условия</td>
+</tr>
+<tr class="odd">
+<td>SAST / frontend-and-workflows</td>
+<td>JS/TS/HTML в выбранных каталогах; YAML workflow</td>
+<td>Те же условия</td>
+</tr>
+<tr class="even">
+<td>Dependencies / all advisories (OSV)</td>
+<td>CycloneDX backend, Attestation и frontend</td>
+<td>Любая advisory, отсутствующий пакет или ошибка проверки</td>
+</tr>
+<tr class="odd">
+<td>Secrets / Gitleaks</td>
+<td>Точный снимок текущего HEAD</td>
+<td>Неквалифицированная находка, ошибка, отсутствие/невалидность
+отчёта</td>
+</tr>
+<tr class="even">
+<td>Trivy / зависимости и секреты</td>
+<td>Файловая система репозитория</td>
+<td>Исправимая HIGH/CRITICAL, любая CRITICAL, секрет или отказ
+сканирования</td>
+</tr>
+</tbody>
+</table></div>
+<p>SAST — статический анализ исходного кода. SCA — анализ состава
+сторонних компонентов. SBOM — инвентарь фактически представленных
+зависимостей и версий. Это разные виды проверок, которые дополняют друг
+друга.</p>
+<h3 id="semgrep-поиск-проблем-в-исходниках">3.2 Semgrep: поиск проблем в
+исходниках</h3>
+<p><code>run-independent-sast.sh</code> строит точный перечень файлов из
+Git index через <code>independent-security.py targets</code>. Затем
+копирует ранее проверенные rule packs из
+<code>.github/security/semgrep-rules/</code> в новый рабочий каталог,
+сверяет контрольные суммы с <code>semgrep-rules.sha256</code>,
+разрешает зафиксированный образ и проверяет его версию.
+Запросы к изменяемому Registry не выполняются. Сами правила и checkout передаются контейнеру для
+чтения; сканирование выполняется без сети и без назначения
+GitHub-токена. Исходные данные не отправляются в облачный сканирующий
+сервис.</p>
+<p>Снимок правил предназначен только для закрытого внутреннего использования.
+Восстановление точных байтов из предыдущих локальных запусков:
+<code>python3 -B .github/scripts/restore-reviewed-semgrep-rules.py --home "$HOME"</code>.
+Отсутствие файла или несовпадение контрольной суммы блокирует SAST;
+автоматическая загрузка новых правил и изменение lock запрещены.
+При обновлении требуется отдельное ревью с соблюдением лицензий.</p>
+<p>Валидатор требует, чтобы набор ожидаемых файлов совпал с набором
+просканированных, отчёт был корректным, ошибки отсутствовали, а каждая
+находка была квалифицирована. Состав выборки не означает покрытие всех
+уязвимостей: Python, SQL, shell и произвольная YAML-конфигурация не
+становятся автоматически покрытыми этой SAST-выборкой. Для frontend YAML
+выбирается только в <code>.github/workflows/</code>. Правила CE не
+объявляются эквивалентными CodeQL.</p>
+<h3 id="osv-зависимости-maven-и-npm">3.3 OSV: зависимости Maven и
+npm</h3>
+<p>Workflow создаёт три CycloneDX SBOM:</p>
+<ul>
+<li>Backend и Attestation: CycloneDX Maven plugin, в том числе test,
+compile, runtime, provided и system scope.</li>
+<li>Frontend: <code>npm sbom --package-lock-only</code>, включая dev,
+optional и peer.</li>
+</ul>
+<p><code>run-independent-osv.sh</code> скачивает полные публичные базы
+Maven и npm, проверяет архивы и записывает их контрольные суммы.
+Контейнер сравнивает SBOM с локальными базами без сети. Координаты
+зависимостей не отправляются в сервис поиска уязвимостей; разрешение
+Maven/npm зависимостей на этапе подготовки использует штатные реестры.
+Валидатор сверяет пакеты по ecosystem/name/version. Любая найденная
+advisory, включая LOW и без исправления, блокирует проверку — это
+сканирование всего представленного состава, не только разницы между
+ветками.</p>
+<p>Границы: охват определяется SBOM, а свежесть выводов — загруженной
+базой. Maven-плагины, иные экосистемы и содержимое образов не считаются
+полностью проверенными лишь на основании этого отчёта.</p>
+<h3 id="gitleaks-поиск-секретов">3.4 Gitleaks: поиск секретов</h3>
+<p><code>create-security-snapshot.py</code> перечисляет regular blobs
+именно коммита HEAD, извлекает их через Git и сверяет хеш каждого blob.
+В снимок не входят локальные незакоммиченные правки, untracked-файлы,
+каталоги <code>.git</code> и рабочие секреты вне дерева. Недопустимые
+или неканонические записи блокируют создание снимка. Такой подход
+устраняет различия из-за преобразований checkout и export
+attributes.</p>
+<p>На macOS/Apple Silicon исправлен отдельный инфраструктурный дефект:
+launcher определяет платформу Docker Engine (<code>linux/amd64</code>
+или <code>linux/arm64</code>), использует соответствующий
+зафиксированный digest Gitleaks и явно задаёт платформу.
+Неподдерживаемая архитектура — отказ, а не скрытый переход к
+эмуляции.</p>
+<p>Контейнер сканирует снимок без сети, с полной редакцией секретных
+значений и специальным кодом находок 42. Корневые
+<code>.gitleaks.toml</code> и <code>.gitleaksignore</code> в снимке
+запрещены текущим launcher; inline allow также игнорируется.
+<strong>Сканируется содержимое HEAD, не вся история Git.</strong> При
+подозрении на действительный секрет нужны отдельное исследование
+истории, отзыв и ротация.</p>
+<h3 id="trivy-сохранённые-защитные-пороги">3.5 Trivy: сохранённые
+защитные пороги</h3>
+<p>Trivy FS выполняет отдельные проверки:</p>
+<ol type="1">
+<li>Формирует SARIF только с результатами vulnerability scan.</li>
+<li>Блокирует исправимые HIGH/CRITICAL.</li>
+<li>Блокирует найденные секреты.</li>
+<li>Блокирует все CRITICAL, включая те, для которых пока нет
+исправления.</li>
+</ol>
+<p>Первый шаг подготовки SARIF с кодом 0 сам по себе не считается
+защитным шлюзом: обязательные шаги имеют блокирующие коды завершения.
+Существующие Docker/image scan, Qodana, проверки качества, тесты
+Attestation и остальные контуры CI сохраняются. Dependabot —
+дополнительный источник уведомлений и обновлений, а не замена OSV или
+Trivy. Его фактическое состояние проверяется в настройках
+репозитория.</p>
+<h2 id="как-система-решает-pass-или-fail">4. Как система решает PASS или
+FAIL</h2>
+<figure class="scheme" aria-label="Fail-closed: независимая оценка результата">
+<figcaption>
+Fail-closed: независимая оценка результата
+</figcaption>
+<div class="diagram-row">
+<div class="node source">
+<strong>Утверждённая конфигурация / исходники / SBOM</strong>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node">
+<strong>Сканер</strong>
+</div>
+<div class="node">
+<strong>Сырой отчёт</strong><small>Приватный scratch</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node source">
+<strong>Python-валидатор</strong><small>Проверка структуры и
+полноты</small>
+</div>
+<div class="node">
+<strong>Санитизированный отчёт</strong><small>Artifact; только
+допустимые поля</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node decision">
+<strong>Структура, охват и exit code корректны?</strong>
+</div>
+</div>
+<div class="connector">
+<span>Нет / да</span><b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node fail">
+<strong>Нет — FAIL</strong><small>Доказательства неполны</small>
+</div>
+<div class="node decision">
+<strong>Да — есть блокирующие находки?</strong>
+</div>
+</div>
+<div class="connector">
+<span>Если проверка корректна</span><b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node fail">
+<strong>Да — FAIL</strong><small>Исследовать и исправить</small>
+</div>
+<div class="node pass">
+<strong>Нет — PASS</strong><small>Только в пределах проверенного
+охвата</small>
+</div>
+</div>
+</figure>
+<p>Это принцип <strong>fail-closed</strong>: отсутствие доказательств
+безопасности не превращается в успех. Сканер может не найти ни одной
+проблемы и всё равно упасть, если он не смог разобрать файл или
+представить полный отчёт.</p>
+<div class="table-scroll"><table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Поле отчёта SAST/Gitleaks</th>
+<th>Как читать</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>status</code></td>
+<td>Итог валидатора: PASS или FAIL</td>
+</tr>
+<tr class="even">
+<td><code>scanner_exit</code></td>
+<td>Исходный код процесса, не обязательно итог job</td>
+</tr>
+<tr class="odd">
+<td><code>targets</code>, <code>scanned</code></td>
+<td>Число ожидаемых и фактически просканированных уникальных путей
+SAST</td>
+</tr>
+<tr class="even">
+<td><code>errors</code>, <code>error_diagnostics</code></td>
+<td>Ошибки сканера; диагностика без сырых фрагментов исходника</td>
+</tr>
+<tr class="odd">
+<td><code>missing</code>, <code>unexpected</code></td>
+<td>Расхождения состава файлов</td>
+</tr>
+<tr class="even">
+<td><code>findings</code></td>
+<td>Все находки, а не только блокирующие</td>
+</tr>
+<tr class="odd">
+<td><code>reviewed_findings</code></td>
+<td>Находки с подтверждённой квалификацией</td>
+</tr>
+<tr class="even">
+<td><code>blocking_findings</code></td>
+<td>Находки без принятого доказательства; причина отказа</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="что-такое-квалификация-находок">Что такое квалификация
+находок</h3>
+<p>Например, проверка SAST может пометить незашифрованный сокет в тесте,
+который намеренно проверяет отказ на loopback. Или Gitleaks распознаёт
+текстовый маркер PEM-парсера, не содержащий ключа. Такие выводы требуют
+исследования; нельзя автоматически объявлять их безопасными.</p>
+<p>Запись в <code>reviewed-findings.json</code> связана со сканером,
+правилом, точным путём и строкой, SHA-256 полного файла и допустимой
+причиной. Изменение файла, несовпадение хеша/позиции, неизвестная
+находка или её дубликат не получает старое разрешение. В манифесте
+trusted-source валидатор сверяет SHA-256 с содержимым двух миграций, скрипта приёмки
+и теста доступа V114. Для скрипта и теста он дополнительно проверяет точную пару
+из пути и ранее проверенного хеша. Меняя эти файлы, повторите проверку. Находки
+остаются в отчёте. Не обновляйте хеши исключений вслепую.</p>
+<p>При наличии только квалифицированных находок Semgrep может
+завершиться с 1, Gitleaks — с 42, а валидатор выдать PASS. Это не
+игнорирование ошибки: отчёт сохраняет все находки и проверяет
+согласованность статуса со списком. При аварии сканера, отсутствующем
+отчёте или неизвестном коде итог остаётся FAIL.</p>
+<p>Хеши и lock защищают от незаметного изменения после ревью, но не
+заменяют ревью содержимого. Сам валидатор, наборы правил, workflow и
+журнал квалификаций должны контролироваться доверенным процессом
+изменения кода.</p>
+<h2 id="redis-tls-лаборатория">5. Redis TLS-лаборатория</h2>
+<h3 id="назначение-и-структура">5.1 Назначение и структура</h3>
+<p>Отдельный orchestrator <code>infra/redis-tls-lab/run.py</code>
+создаёт одноразовую лабораторию: Redis, OpenSSL PKI, JDK/Maven и
+реальные Java-тесты. Она не запускает основной SafeAI backend как
+службу. Не нужны production secrets, внешние адреса Redis,
+опубликованные порты, GitHub Environment
+<code>redis-topology-test</code> или подключение к локальным рабочим
+Redis/PostgreSQL/MinIO.</p>
+<figure class="scheme" aria-label="Изолированное испытание Redis TLS">
+<figcaption>
+Изолированное испытание Redis TLS
+</figcaption>
+<div class="diagram-row">
+<div class="node source">
+<strong>Checkout + зафиксированные образы</strong>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node">
+<strong>Подготовка Java / Maven</strong><small>Сеть для подготовки
+зависимостей</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node source">
+<strong>Временная PKI, mTLS и пароли</strong><small>Новые для каждого
+запуска</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="boundary">
+<div class="boundary-label">
+Изолированное сетевое пространство · network none · только loopback
+</div>
+<div class="diagram-row">
+<div class="node">
+<strong>Cluster</strong><small>3 primary + 3 replicas</small>
+</div>
+<div class="node">
+<strong>Sentinel topology</strong><small>1 primary + 2 replicas + 3
+Sentinel</small>
+</div>
+<div class="node">
+<strong>Неверный identity</strong><small>Отдельный TLS-сервер</small>
+</div>
+</div>
+<div class="connector">
+<span>Реальные соединения и отрицательные
+пробы</span><b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node source">
+<strong>JDK / Failsafe offline</strong><small>Сетевое пространство
+Redis; без внешней сети</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node">
+<strong>3 Java test cases</strong><small>Транспорт и promotion</small>
+</div>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node">
+<strong>Очистка ресурсов запуска</strong>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node decision">
+<strong>summary.json</strong><small>PASS или FAIL</small>
+</div>
+</div>
+</figure>
+<p>Сначала загружаются зафиксированные образы и зависимости Maven,
+backend копируется во временную директорию. На этапе подготовки
+контейнеру не передаются PKI, реальные секреты, пользовательский Maven
+cache или Docker socket. Затем Redis поднимается с
+<code>--network none</code>, JDK присоединяется к его сетевому
+пространству и запускает Maven offline. Контейнеры не публикуют порты,
+имеют read-only root filesystem, сброшенные capabilities, отдельные
+необходимые монтирования.</p>
+<p>Каждый запуск создаёт новую CA, краткоживущие сертификаты и случайные
+раздельные пароли. Клиент проверяет сервер с режимом
+<code>SslVerifyMode.FULL</code>, Redis проверяет клиентский сертификат.
+У лаборатории отдельные data и control plane credentials.
+Незашифрованные отрицательные пробы не передают пароли.</p>
+<h3 id="java-классы">5.2 Java-классы</h3>
+<p>Все три класса находятся в <a
+href="../../backend/src/test/java/ru/safeai/gateway/ratelimit/external/"><code>backend/src/test/java/ru/safeai/gateway/ratelimit/external/</code></a>.</p>
+<div class="table-scroll"><table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Класс</th>
+<th>За что отвечает</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>RedisTlsLab.java</code></td>
+<td>Только loopback-адреса, разрешённые порты, чтение временной PKI и
+паролей, настройки Lettuce TLS и запрет reconnect для прямых
+административных операций</td>
+</tr>
+<tr class="even">
+<td><code>RedisClusterRateLimitIT.java</code></td>
+<td><code>luaScriptsExecuteWithoutCrossSlot</code>: Lua-операции rate
+limiter в Cluster без ошибки CROSSSLOT</td>
+</tr>
+<tr class="odd">
+<td><code>RedisSentinelFailoverIT.java</code></td>
+<td><code>rateLimiterRecoversAfterSentinelFailover</code>: проверка
+сохранённых счётчиков, epoch-fence, отказа при смене primary и
+последующего безопасного восстановления;
+<code>rejectsTrustedCertificateWithWrongServerIdentity</code>: отказ при
+неверном удостоверении сервера</td>
+</tr>
+</tbody>
+</table></div>
+<p>В тесте Sentinel ресурсы <code>RedisClient</code> и соединения
+закрываются через try-with-resources после локального исправления IDE.
+Код продукта для этого не изменён.</p>
+<h3 id="сценарий-sentinel-failover">5.3 Сценарий Sentinel failover</h3>
+<figure class="scheme" aria-label="Проверка переключения primary без потери лимита">
+<figcaption>
+Проверка переключения primary без потери лимита
+</figcaption>
+<div class="diagram-row">
+<div class="node source">
+<strong>1. Исходный primary</strong><small>Epoch ACTIVE +
+счётчики</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node">
+<strong>2. Обе реплики</strong><small>Подтверждены точные
+значения</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node">
+<strong>3. Управляемый failover</strong><small>Команда через
+Sentinel</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node decision">
+<strong>4. Соединение
+восстановлено</strong><small>PRIMARY_CHANGED</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node fail">
+<strong>5. Новая попытка отклоняется</strong><small>Epoch
+unavailable</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node">
+<strong>6. Сохранность подтверждена</strong><small>Ключи · значения ·
+fence · TTL</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node pass">
+<strong>7. Контролируемый rebind-preserved</strong><small>ACTIVE</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node pass">
+<strong>8. Лимиты сохранены</strong><small>Старые счётчики и новые
+допустимые запросы</small>
+</div>
+</div>
+<div class="connector">
+<b aria-hidden="true">↓</b>
+</div>
+<div class="diagram-row">
+<div class="node pass">
+<strong>9. Sentinel согласован</strong><small>Старый primary стал
+репликой</small>
+</div>
+</div>
+</figure>
+<p>Безопасность здесь важнее доступности: до подтверждения сохранности
+состояния rate limiter не должен начать считать лимиты как с чистого
+листа. Тест не подменяет потерянные счётчики дополнительными записями.
+Восстановление разрешается только после сравнений.</p>
+<h3 id="отрицательные-пробы">5.4 Отрицательные пробы</h3>
+<div class="table-scroll"><table>
+<thead>
+<tr class="header">
+<th>Проверка</th>
+<th>Data primary</th>
+<th>Cluster node</th>
+<th>Sentinel</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Plaintext без паролей</td>
+<td>Отклонить</td>
+<td>Отклонить</td>
+<td>Отклонить</td>
+</tr>
+<tr class="even">
+<td>Недоверенная CA</td>
+<td>Отклонить</td>
+<td>Отклонить</td>
+<td>Отклонить</td>
+</tr>
+<tr class="odd">
+<td>Нет клиентского сертификата</td>
+<td>Отклонить</td>
+<td>Отклонить</td>
+<td>Отклонить</td>
+</tr>
+<tr class="even">
+<td>Корректная TLS-сессия после проб</td>
+<td>PONG</td>
+<td>PONG</td>
+<td>PONG</td>
+</tr>
+</tbody>
+</table></div>
+<p>Это девять отрицательных транспортных проб плюс положительный
+контроль каждого типа порта. Отдельный Java-тест проверяет ошибку
+handshake при сертификате доверенной CA, но чужом серверном identity.
+Простой сетевой timeout или ошибка авторизации не засчитываются как
+доказательство отказа TLS. Отчёт проверяет все три ожидаемых тестовых
+метода без пропусков.</p>
+<p><strong>Границы лаборатории:</strong> все Redis-процессы работают в
+одном временном сетевом пространстве. Это не испытание независимых
+физических узлов, сетевого разделения, production TLS/ACL, аварийного
+RPO/RTO или реального production failover. Она ничего не перенастраивает
+в production.</p>
+<h2 id="как-пользоваться-на-macbook">6. Как пользоваться на MacBook</h2>
+<h3 id="подготовка-и-быстрые-проверки">6.1 Подготовка и быстрые
+проверки</h3>
+<p>Требуются Git, Python 3.10+ (для работы всех скриптов проекта
+используйте поддерживаемую проектом версию), OpenSSL, Docker Desktop с
+локальным Unix context и достаточной памятью (для Redis lab не менее 4
+ГБ для контейнеров). Для SAST также нужны Bash 5 и GNU coreutils; curl используется OSV.
+Для работы с CI удобен авторизованный GitHub CLI (<code>gh</code>). На
+Linux обычно достаточно штатных GNU-утилит; на macOS системный Bash 3.2
+и реализация sha256sum могут не поддерживать параметры launcher.</p>
+<pre class="bash"><code>cd &quot;$HOME/Workspace/Projects/Products/SafeAI-Desk&quot;
+git status --short
+git rev-parse HEAD
+
+git diff --check
+python3 -B -m unittest discover -s .github/scripts -p &#39;test_*.py&#39;
+python3 -B .github/scripts/check-action-pins.py</code></pre>
+<p>На macOS при отсутствии нужных утилит установите их через Homebrew,
+предварительно просмотрев список зависимостей. Для конкретного
+сеанса:</p>
+<pre class="bash"><code>brew install bash coreutils
+
+export PATH=&quot;$(brew --prefix bash)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH&quot;
+bash --version | head -1
+sha256sum --version | head -1
+docker version --format &#39;{{.Server.Os}}/{{.Server.Arch}}&#39;</code></pre>
+<p>Python-регрессии проверяют валидаторы, правила и защитные сценарии на
+тестовых данных. Они не заменяют фактический Semgrep, Gitleaks, OSV и
+Java-интеграции.</p>
+<h3 id="важно-какой-именно-код-проверяется">6.2 Важно: какой именно код
+проверяется</h3>
+<p>Gitleaks сканирует <strong>коммит HEAD</strong>. SAST использует
+список отслеживаемых файлов, но читает рабочий checkout. Redis lab
+копирует выбранные отслеживаемые файлы backend из текущего checkout (и
+специальный helper). Поэтому для проверок кандидата лучше использовать
+отдельный чистый worktree на нужном коммите. Это особенно важно, когда
+одновременно ведётся работа над erasure и другими функциями.</p>
+<p>Не выполняйте <code>git add .</code> или
+<code>git reset --hard</code>, чтобы добиться чистоты. Сохраняйте свои
+изменения отдельно. Для проверки ещё не закоммиченного небольшого патча
+можно применить именно его в отдельном worktree; для Gitleaks
+потребуется коммит этой версии, прежде чем результат будет относиться к
+ней.</p>
+<pre class="bash"><code>cd &quot;$HOME/Workspace/Projects/Products/SafeAI-Desk&quot;
+SCAN_ROOT=&quot;$(mktemp -d &quot;$HOME/Downloads/SafeAI-Security-XXXXXX&quot;)&quot;
+CANDIDATE_SHA=&quot;$(git rev-parse HEAD)&quot;
+
+git worktree add --detach &quot;$SCAN_ROOT/checkout&quot; &quot;$CANDIDATE_SHA&quot;
+cd &quot;$SCAN_ROOT/checkout&quot;
+git rev-parse HEAD
+git status --short
+echo &quot;Отчёты и временные файлы: $SCAN_ROOT&quot;</code></pre>
+<p>В следующих командах работайте из этого checkout. Переменные остаются
+доступны только в текущем сеансе терминала. Если открыт новый терминал,
+задайте их заново; не продолжайте, если <code>SCAN_ROOT</code> пуст.</p>
+<h3 id="gitleaks">6.3 Gitleaks</h3>
+<pre class="bash"><code>GITLEAKS_DIR=&quot;$(mktemp -d &quot;$SCAN_ROOT/gitleaks-XXXXXX&quot;)&quot;
+bash .github/scripts/run-independent-secrets.sh \
+  &quot;$GITLEAKS_DIR/work&quot; &quot;$GITLEAKS_DIR/report&quot;</code></pre>
+<p>Если создан <code>$GITLEAKS_DIR/report/findings.json</code>, это
+санитизированный отчёт. <code>platform.txt</code>,
+<code>image.txt</code> и <code>scanner-exit.txt</code> помогают
+подтвердить условия запуска. Сырой каталог <code>work/raw</code> не
+передавайте в чаты или CI artifacts. При повторном запуске используйте
+новый каталог.</p>
+<h3 id="semgrep">6.4 Semgrep</h3>
+<p>На Apple Silicon нативный ARM64-образ Semgrep 1.189.0 доступен в
+зафиксированном multi-architecture index (проверено в локальном
+диагностическом запуске). Для Apple Silicon используйте
+<code>DOCKER_DEFAULT_PLATFORM=linux/arm64</code>, для AMD64/Intel —
+<code>linux/amd64</code>. Не меняйте digest ради ускорения.</p>
+<pre class="bash"><code>export PATH=&quot;$(brew --prefix bash)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH&quot;
+export DOCKER_DEFAULT_PLATFORM=&quot;$(docker version --format &#39;{{.Server.Os}}/{{.Server.Arch}}&#39;)&quot;
+SAST_DIR=&quot;$(mktemp -d &quot;$SCAN_ROOT/sast-XXXXXX&quot;)&quot;
+
+(
+  failed=0
+  for scope in backend-java attestation-java frontend-and-workflows; do
+    echo &quot;===== $scope =====&quot;
+    bash .github/scripts/run-independent-sast.sh &quot;$scope&quot; \
+      &quot;$SAST_DIR/work/$scope&quot; &quot;$SAST_DIR/report/$scope&quot; || failed=1
+  done
+  exit &quot;$failed&quot;
+)</code></pre>
+<pre class="bash"><code>find &quot;$SAST_DIR/report&quot; -type f -name findings.json -exec cat {} \;</code></pre>
+<p>Ожидайте все три отчёта: 0 ошибок, нет missing/unexpected, пустой
+<code>blocking_findings</code>. Важные доказательства рядом:
+<code>rules.sha256</code>, <code>image-digests.json</code>,
+<code>version.txt</code>. Начальная загрузка/проверка версии и анализ
+могут занять несколько минут. Отчёт только одного scope не заменяет все
+три.</p>
+<h3 id="redis-tls-lab">6.5 Redis TLS lab</h3>
+<p>Из чистого checkout или отдельного worktree с проверяемыми
+изменениями:</p>
+<pre class="bash"><code>LAB_DIR=&quot;$(mktemp -d &quot;$HOME/Downloads/SafeAI-Redis-TLS-XXXXXX&quot;)&quot;
+python3 -B infra/redis-tls-lab/run.py \
+  --report-dir &quot;$LAB_DIR/report&quot; \
+  --local-logs &quot;$LAB_DIR/local-logs&quot;</code></pre>
+<pre class="bash"><code>cat &quot;$LAB_DIR/report/summary.json&quot;</code></pre>
+<p>Признаки результата: <code>status: PASS</code>,
+<code>stage: complete</code>, девять отрицательных проб, три успешных
+метода тестов, подтверждённый новый primary в
+<code>promoted_lab_port</code>. Нет skipped-тестов и неудачной очистки.
+<code>--local-logs</code> необязателен: он создаёт новый приватный
+каталог, который должен быть вне репозитория и отчёта. Не передавайте
+сырые Maven-логи в Artifacts.</p>
+<p>Первый этап требует загрузить зависимости, поэтому время зависит от
+сети и машины. Не останавливайте рабочие Redis/PostgreSQL/MinIO ради
+лаборатории: у неё своё сетевое пространство. При прерывании обычная
+очистка удаляет только собственные ресурсы запуска. После жёсткого сбоя
+проверьте оставшиеся контейнеры с label
+<code>safeai.redis-tls-lab</code>, не выполняйте глобальный Docker
+prune.</p>
+<h3 id="osv-и-trivy">6.6 OSV и Trivy</h3>
+<p>Полная воспроизводимая процедура подготовки SBOM, баз Maven/npm и
+Trivy находится в <a
+href="../../.github/workflows/security-ci.yml"><code>security-ci.yml</code></a>.
+Предпочтительный способ запуска этих проверок — соответствующие jobs
+GitHub Actions с зафиксированными инструментами и версиями. Локальный
+запуск OSV возможен с тремя SBOM, подготовленными ровно по workflow, и
+поддерживаемой платформой образа. Один <code>npm audit</code>, один
+Maven dependency tree или запуск Trivy с другими порогами не
+эквивалентны этим jobs.</p>
+<h2 id="как-смотреть-результаты-github-actions">7. Как смотреть
+результаты GitHub Actions</h2>
+<p>Security workflow запускается для PR в main, push в main, по
+расписанию и вручную при доступности workflow. Redis workflow — для
+PR/push в main и ручного запуска. Веточный push без открытого PR не
+следует считать гарантией запуска всех workflow. Для scheduled run
+используется версия workflow из default branch; поэтому старый main
+может по-прежнему запускать CodeQL.</p>
+<ol type="1">
+<li>В репозитории откройте Actions → «Security и зависимости».</li>
+<li>Выберите запуск нужной ветки/PR, а не старый scheduled main.</li>
+<li>Откройте Summary, проверьте все jobs и их статусы.</li>
+<li>В блоке Artifacts скачайте санитизированный отчёт нужного сканера.
+Если отображается прочерк, проверьте job сохранения отчёта, срок
+хранения и права доступа.</li>
+<li>Сопоставьте проверенный checkout и SHA. У PR checkout может быть
+merge commit, а head SHA ветки — другим коммитом; имя артефакта
+использует <code>github.sha</code>. Не выдавайте отчёт другого SHA за
+проверку текущего кандидата.</li>
+</ol>
+<p>CLI из корня репозитория:</p>
+<pre class="bash"><code>gh run list --workflow security-ci.yml \
+  --branch feature/independent-permit-signer --limit 5
+
+gh run list --workflow redis-topology-ci.yml --limit 5</code></pre>
+<p>После просмотра списка введите <strong>числовой ID нужного
+запуска</strong> (переменная заполняется вашим вводом, не строкой
+RUN_ID):</p>
+<pre class="bash"><code>printf &#39;ID запуска Security CI: &#39;
+read -r RUN_ID
+gh run view &quot;$RUN_ID&quot;
+
+REPORT_DIR=&quot;$(mktemp -d &quot;$HOME/Downloads/SafeAI-Security-Reports-XXXXXX&quot;)&quot;
+gh run download &quot;$RUN_ID&quot; --dir &quot;$REPORT_DIR&quot; \
+  --pattern &#39;sast-*&#39; --pattern &#39;gitleaks-*&#39; \
+  --pattern &#39;osv-*&#39; --pattern &#39;trivy-filesystem-*&#39;</code></pre>
+<div class="table-scroll"><table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Artifact (суффикс — SHA checkout)</th>
+<th>Содержимое</th>
+<th>Retention по workflow</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>sast-backend-java-…</code>,
+<code>sast-attestation-java-…</code>,
+<code>sast-frontend-and-workflows-…</code></td>
+<td>findings.json, версия, хеши правил и образ</td>
+<td>7 дней</td>
+</tr>
+<tr class="even">
+<td><code>gitleaks-…</code></td>
+<td>findings.json, образ, платформа, код завершения</td>
+<td>7 дней</td>
+</tr>
+<tr class="odd">
+<td><code>osv-…</code></td>
+<td>Три отчёта модулей, хеши баз, образ</td>
+<td>7 дней</td>
+</tr>
+<tr class="even">
+<td><code>trivy-filesystem-…</code></td>
+<td>SARIF только с vulnerability scan</td>
+<td>7 дней</td>
+</tr>
+<tr class="odd">
+<td><code>redis-topology-reports-…</code></td>
+<td>summary.json</td>
+<td>14 дней</td>
+</tr>
+</tbody>
+</table></div>
+<p>При отказе до формирования отчёта Artifact может отсутствовать; это
+не доказывает отсутствие находок. Шаг сохранения с
+<code>if-no-files-found: error</code> специально не считает пустоту
+успешным доказательством. Отчёты содержат имена файлов, модулей или
+пакетов и должны оставаться внутри доверенного контура. Сырые отчёты
+новых сканеров не предназначены для публикации.</p>
+<h2 id="диагностика-что-означает-красный-ci">8. Диагностика: что
+означает красный CI</h2>
+<div class="table-scroll"><table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Симптом</th>
+<th>Что это значит и что делать</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Code Scanning API: Resource not accessible by integration</td>
+<td>Проверьте ветку, событие и версию workflow: возможно, выполняется
+прежний main. Не открывайте репозиторий ради CI.</td>
+</tr>
+<tr class="even">
+<td>SAST FAIL, <code>errors &gt; 0</code>,
+<code>PartialParsing</code></td>
+<td>Неполный анализ. Проверьте синтаксис в пределах диагностированных
+строк и совместимость парсера. Не исключайте файл.</td>
+</tr>
+<tr class="odd">
+<td>SAST FAIL, <code>errors = 0</code>, <code>blocking_findings</code>
+непуст</td>
+<td>Правило обнаружило требующий разбора участок. Исправьте реализацию
+либо обоснуйте точечную квалификацию по принятому процессу.</td>
+</tr>
+<tr class="even">
+<td>SAST PASS, <code>scanner_exit: 1</code></td>
+<td>Допустимо только при корректном отчёте, ожидаемом охвате и
+квалификации всех находок.</td>
+</tr>
+<tr class="odd">
+<td>Gitleaks PASS, <code>scanner_exit: 42</code></td>
+<td>Сканер нашёл совпадения, но валидатор подтвердил их квалификацию;
+изучите список.</td>
+</tr>
+<tr class="even">
+<td>Gitleaks exit 2, отчёта нет, <code>fatal error: lfstack.push</code>
+на ARM</td>
+<td>Это наблюдавшийся сбой Go runtime при запуске AMD64-образа на ARM, а
+не доказанная утечка. Используйте нативный launcher и проверьте его
+отчёт.</td>
+</tr>
+<tr class="odd">
+<td><code>usage: sha256sum ...</code> на macOS</td>
+<td>Нужен GNU coreutils в PATH; не удаляйте проверку контрольных
+сумм.</td>
+</tr>
+<tr class="even">
+<td>Semgrep долго стоит на <code>--version</code></td>
+<td>Проверьте конкретный контейнер через <code>docker ps</code> /
+<code>docker stats --no-stream</code>, платформу и состояние Docker; при
+необходимости повторите нативно в новом каталоге.</td>
+</tr>
+<tr class="odd">
+<td>Нет findings.json</td>
+<td>Проверка могла не дойти до формирования отчёта. Изучите код
+завершения и приватную диагностику, не создавайте пустой фиктивный
+отчёт.</td>
+</tr>
+<tr class="even">
+<td>Redis lab FAIL</td>
+<td>Посмотрите <code>stage</code> summary.json. Возможны подготовка
+Maven, TLS, Failsafe, promotion или cleanup.</td>
+</tr>
+<tr class="odd">
+<td><code>quote&gt;</code> в zsh</td>
+<td>Незакрытая кавычка. Нажмите Ctrl+C и вставьте команды без лишнего
+открывающего апострофа.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Пример из истории разработки: исходно Semgrep блокировал
+незашифрованный сокет в <code>RedisSentinelFailoverIT.java</code>. Это
+привело не к глобальному исключению правила, а к реализации реального
+временного mTLS-контура и проверки отрицательных транспортных сценариев.
+Другие подтверждённые находки, например намеренный loopback-тест или
+параметризованный SQL, остаются видимыми с точной квалификацией.</p>
+<h2 id="перед-коммитом-push-и-релизом">9. Перед коммитом, push и
+релизом</h2>
+<h3 id="обычный-порядок-разработчика">Обычный порядок разработчика</h3>
+<ul>
+<li>Проверить <code>git status --short</code>, собственный diff и
+отсутствие случайных секретов.</li>
+<li>Запустить regression suite, pin checker, необходимые Java/frontend
+тесты.</li>
+<li>Выбрать одну согласованную группу изменений. Стадировать только её
+файлы, проверить staged diff и сделать отдельный commit.</li>
+<li>Проверить конкретный чистый committed SHA (Gitleaks, все SAST
+scopes; Redis lab — если затронуты лаборатория или соответствующие
+тесты).</li>
+<li>Отправить согласованный коммит в проверочную ветку, дождаться всех
+относящихся к нему CI jobs. Проверить реальные отчёты, а не только цвет
+интерфейса.</li>
+</ul>
+<h3 id="отдельная-приёмка-перехода">Отдельная приёмка перехода</h3>
+<p>Релизный <a
+href="../../.github/scripts/check-release-ci.py"><code>check-release-ci.py</code></a>
+в рассматриваемой версии требует успешных check runs для одного и того
+же SHA. В списке уже есть пять новых jobs SAST/OSV/Gitleaks, но
+<strong>три legacy CodeQL checks ещё сохранены</strong> как
+преднамеренная переходная блокировка. Наличие Redis topology workflow
+само по себе не означает, что он уже назначен обязательным в Rulesets
+или этом release gate.</p>
+<p>До закрытия HOLD нужно:</p>
+<ul>
+<li>Получить реальные успешные локальные и CI прогоны новых проверок,
+включая Redis lab и существующие обязательные gates, для согласованного
+кандидата.</li>
+<li>Подтвердить полноту правил, их лицензии, положительные/отрицательные
+контрольные примеры, границы SAST и SBOM; отдельно проверить
+необходимость history scan и ротации бывших тестовых ключей, если они
+использовались вне тестов.</li>
+<li>Проверить защиту workflow, валидатора, журнала квалификаций, pin
+locks и trusted-source manifest от несогласованного изменения. SHA lock
+сам по себе не удостоверяет корректность кода.</li>
+<li>Проверить фактические возможности и текущую конфигурацию
+Rulesets/branch protection приватного репозитория на оплачиваемом
+тарифе.</li>
+<li>Только затем согласованным изменением заменить устаревшие
+обязательные checks на принятые новые, сохранив прочие требования, и
+повторно проверить релизный gate на целевом SHA. При недоступности
+настроек merge должен оставаться заблокированным.</li>
+</ul>
+<p>Не применять <code>continue-on-error: true</code>, не снижать пороги,
+не делать репозиторий публичным, не подменять доказательства, не
+обходить проверку административным merge. Успешный push проверочной
+ветки не является разрешением на merge.</p>
+<h3 id="контроль-обновлений">Контроль обновлений</h3>
+<p>При изменении версий Semgrep, Gitleaks, OSV, Trivy, Redis или JDK
+проверить происхождение образа/действия, digest, поведение кодов
+завершения, форматы отчётов и регрессии. Обновлять lock после проверки,
+а не чтобы автоматически погасить ошибку. Периодически оценивать охват,
+свежесть advisory-баз и лицензию правил. При изменении теста с
+квалифицированной находкой повторить ревью полного файла.</p>
+<h2 id="фактические-результаты-на-момент-подготовки">10. Фактические
+результаты на момент подготовки</h2>
+<p>Следующие данные приведены из переданных разработчиком журналов; это
+исторический срез, а не автоматическое обновление статуса CI.</p>
+<div class="table-scroll"><table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Проверка</th>
+<th>Зафиксированное наблюдение</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Python</td>
+<td>451 тест, OK после двух локальных исправлений IDE</td>
+</tr>
+<tr class="even">
+<td>Gitleaks</td>
+<td>Снимок <code>a87e6f27</code>: 2605 regular blobs, 12
+квалифицированных находок, 0 блокирующих, PASS на ARM64</td>
+</tr>
+<tr class="odd">
+<td>SAST backend</td>
+<td><code>a87e6f27</code>: 1295 из 1295 файлов, 0 ошибок, 3
+квалифицированные находки, 0 блокирующих</td>
+</tr>
+<tr class="even">
+<td>SAST Attestation</td>
+<td><code>a87e6f27</code>: 89 из 89 файлов, 0 ошибок и находок</td>
+</tr>
+<tr class="odd">
+<td>SAST frontend/workflows</td>
+<td><code>a87e6f27</code>: 634 из 634 файлов, 0 ошибок и находок,
+нативный ARM64</td>
+</tr>
+<tr class="even">
+<td>OSV, Trivy</td>
+<td>Успех в прежнем PR run 52311690360; не доказательство для
+последующего SHA</td>
+</tr>
+<tr class="odd">
+<td>Redis TLS lab</td>
+<td>Успешный реальный локальный прогон первоначального TLS-кандидата: 9
+отрицательных проб и 3 случая без пропусков</td>
+</tr>
+<tr class="even">
+<td>Исправления IDE</td>
+<td>Патчи Python и Java применены; полный повторный Redis lab после
+Java-изменений на момент составления не подтверждён</td>
+</tr>
+<tr class="odd">
+<td>Merge / release</td>
+<td>HOLD до согласованной независимой приёмки</td>
+</tr>
+</tbody>
+</table></div>
+<p>Поскольку руководство добавляется после этих результатов, новый
+коммит документации тоже получает собственный SHA. Не переносите
+результаты прежнего SHA на новый без надлежащей повторной проверки.</p>
+<h2 id="связанные-документы">11. Связанные документы</h2>
+<ul>
+<li><a href="independent-security-ci.md">Независимый Security CI —
+существующий технический документ</a></li>
+<li><a href="redis-tls-lab.md">Redis TLS lab — технический запуск и
+диагностика</a></li>
+<li><a href="ide-setup.md">Настройка среды разработки</a></li>
+<li><a href="../../.github/security/README.md">Политика pins и
+квалификаций</a></li>
+<li><a href="../runMacBook/SAFEAI_GIT_CHEATSHEET_RU.md">Работа с Git на
+MacBook</a></li>
+</ul>
+<p>Этот обзор не заменяет перечисленные контракты и workflow. При
+последующем изменении архитектуры обновляйте Markdown и соответствующую
+HTML-копию вместе.</p></article>
+<footer>SafeAI-Desk · Основной источник: <a href="security-ci-guide.md">security-ci-guide.md</a> · Автономная HTML-копия без сетевых ресурсов</footer>
+</div></div>
+</body></html>

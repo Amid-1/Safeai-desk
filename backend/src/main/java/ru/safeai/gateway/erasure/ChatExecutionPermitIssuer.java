@@ -51,16 +51,21 @@ final class ChatExecutionPermitIssuer {
     @FunctionalInterface
     interface Signer { String sign(SigningRequest request); }
 
-    record SigningRequest(Envelope envelope, String keyId, UUID nonce, Instant issuedAt, Instant expiresAt) {
+    record SigningRequest(Envelope envelope, String keyId, UUID nonce, Instant issuedAt, Instant expiresAt,
+                          ChatExecutionPermitVerifier.Profile profile) {
+        SigningRequest(Envelope envelope, String keyId, UUID nonce, Instant issuedAt, Instant expiresAt) {
+            this(envelope, keyId, nonce, issuedAt, expiresAt, ChatExecutionPermitVerifier.Profile.HISTORICAL);
+        }
         SigningRequest {
             Objects.requireNonNull(envelope);
+            Objects.requireNonNull(profile);
             new Proof(Purpose.PERMIT, keyId, nonce, issuedAt, expiresAt, EMPTY_SIGNATURE);
             if (issuedAt.isBefore(envelope.issuedAt()) || !expiresAt.equals(envelope.expiresAt()))
                 throw new IllegalArgumentException("Invalid permit signing window");
         }
         byte[] bytes() {
             return ChatExecutionPermitVerifier.signingBytes(envelope, Purpose.PERMIT, keyId, nonce,
-                issuedAt, expiresAt);
+                issuedAt, expiresAt, profile);
         }
     }
 
@@ -80,6 +85,28 @@ final class ChatExecutionPermitIssuer {
     record IssuedCandidate(Envelope envelope, List<Proof> proofs, VerifiedSource source,
                            ExternalPin pin, Reservation reservation, Instant checkedAt) {
         IssuedCandidate { proofs = List.copyOf(proofs); }
+    }
+
+    enum Checkpoint { RESERVATION, PRE_SIGN, POST_SIGN, OUTCOME_CONFIRMATION }
+
+    /** Exact, retained attempt; no caller-supplied digest or unsigned replacement is accepted. */
+    record SigningContext(TrustView trust, VerifiedSource source, List<Proof> preProofs,
+                          SigningRequest request, Reservation reservation) {
+        SigningContext { preProofs = List.copyOf(preProofs); }
+    }
+
+    /**
+     * Internal independent-service boundary. A checkpoint must freshly verify committed
+     * identity/receipt evidence and the independently maintained trust floor, not merely
+     * repeat an HTTP request or the earlier source response. begin/verified must return
+     * only after durable commit and fresh confirmation. An uncertain terminal write is
+     * never retried. No default implementation or Spring binding.
+     */
+    interface ConfirmedLifecycle {
+        boolean check(Checkpoint phase, SigningContext context) throws SQLException;
+        void begin(SigningContext context) throws SQLException;
+        void verified(SigningContext context, IssuedCandidate candidate) throws SQLException;
+        void rejected(SigningContext context, boolean responseObserved) throws SQLException;
     }
 
     private final Clock clock;
@@ -108,27 +135,48 @@ final class ChatExecutionPermitIssuer {
         this.signer = Objects.requireNonNull(signer);
     }
 
+    /** Historical offline core probe, not the confirmed independent issuer path. */
     Optional<IssuedCandidate> issue(Candidate candidate, List<Proof> preProofs) {
+        return issue(candidate, preProofs, Instant.MAX, null);
+    }
+
+    /** Canonical candidate only, even after a confirmed outcome. No runtime release. */
+    Optional<IssuedCandidate> issueConfirmed(Candidate candidate, List<Proof> preProofs,
+                                             Instant deadlineCeiling, ConfirmedLifecycle lifecycle) {
+        if (deadlineCeiling == null || lifecycle == null) return Optional.empty();
+        return issue(candidate, preProofs, deadlineCeiling, lifecycle);
+    }
+
+    private Optional<IssuedCandidate> issue(Candidate candidate, List<Proof> preProofs,
+                                            Instant deadlineCeiling, ConfirmedLifecycle lifecycle) {
         if (candidate == null || preProofs == null) return Optional.empty();
         try {
             var envelope = candidate.envelope();
             var proofs = List.copyOf(preProofs);
             Instant started = clock.instant();
+            long startedTick = System.nanoTime();
+            if (lifecycle != null && Thread.currentThread().isInterrupted()) return Optional.empty();
+            var profile = lifecycle == null ? ChatExecutionPermitVerifier.Profile.HISTORICAL
+                : ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND;
             var view = trust.current();
             if (view == null || !store.verifyPreIssuerProofs(view.snapshot(), view.pin(), envelope,
-                proofs, envelope.binding())) return Optional.empty();
+                proofs, envelope.binding(), profile)) return Optional.empty();
             var verified = sourceGate.verifyFresh(candidate, view.snapshot(), view.pin(), proofs, source,
-                inventory).orElse(null);
-            if (verified == null || isRecheckRejected(view, verified, proofs, started)) return Optional.empty();
+                inventory, deadlineCeiling, profile).orElse(null);
+            if (verified == null || isRecheckRejected(view, verified, proofs, started, profile)) return Optional.empty();
             Instant now = clock.instant();
             var key = view.snapshot().snapshot().keys().stream().filter(k -> k.purpose() == Purpose.PERMIT)
                 .findFirst().orElseThrow();
             if (key.revoked() || now.isBefore(key.validFrom()) || envelope.expiresAt().isAfter(key.validUntil())
                 || isOutsideWindow(verified, started, now)) return Optional.empty();
-            var request = new SigningRequest(envelope, key.keyId(), UUID.randomUUID(), now, envelope.expiresAt());
+            var request = new SigningRequest(envelope, key.keyId(), UUID.randomUUID(), now, envelope.expiresAt(), profile);
             var reservation = reservation(verified, proofs, request);
+            if (lifecycle != null) {
+                var context = new SigningContext(view, verified, proofs, request, reservation);
+                return issueConfirmed(context, lifecycle, started, startedTick);
+            }
             // A committed reservation is burned even if signing fails or the process crashes.
-            if (!journal.reserve(reservation) || isRecheckRejected(view, verified, proofs, now)) return Optional.empty();
+            if (!journal.reserve(reservation) || isRecheckRejected(view, verified, proofs, now, profile)) return Optional.empty();
             Instant beforeSign = clock.instant();
             if (isOutsideWindow(verified, now, beforeSign)) return Optional.empty();
             String signature = signer.sign(request);
@@ -136,8 +184,8 @@ final class ChatExecutionPermitIssuer {
                 request.expiresAt(), signature);
             var complete = new ArrayList<>(proofs);
             complete.add(permitProof);
-            if (isRecheckRejected(view, verified, proofs, beforeSign)
-                || store.verify(view.snapshot(), view.pin(), envelope, complete, envelope.binding())
+            if (isRecheckRejected(view, verified, proofs, beforeSign, profile)
+                || store.verify(view.snapshot(), view.pin(), envelope, complete, envelope.binding(), profile)
                     != Result.VERIFIED_ENVELOPE_ONLY) return Optional.empty();
             Instant end = clock.instant();
             if (isOutsideWindow(verified, beforeSign, end)) return Optional.empty();
@@ -147,13 +195,94 @@ final class ChatExecutionPermitIssuer {
         }
     }
 
-    private boolean isRecheckRejected(TrustView view, VerifiedSource verified, List<Proof> proofs, Instant lower)
-        throws SQLException {
+    private Optional<IssuedCandidate> issueConfirmed(SigningContext context, ConfirmedLifecycle lifecycle,
+                                                     Instant started, long startedTick) throws SQLException {
+        var window = new AttemptWindow(started, startedTick, context.reservation().deadline());
+        if (!checkpoint(Checkpoint.RESERVATION, context, lifecycle, window)
+            || !journal.reserve(context.reservation()) || !window.fresh()) return Optional.empty();
+        // If commit acknowledgement is ambiguous, don't sign or write another terminal outcome.
+        lifecycle.begin(context);
+        boolean terminalAttempted = false;
+        boolean responseObserved = false;
+        try {
+            if (!checkpoint(Checkpoint.PRE_SIGN, context, lifecycle, window)) return Optional.empty();
+            var request = context.request();
+            String signature = signer.sign(request);
+            responseObserved = true;
+            var complete = new ArrayList<>(context.preProofs());
+            complete.add(new Proof(Purpose.PERMIT, request.keyId(), request.nonce(), request.issuedAt(),
+                request.expiresAt(), signature));
+            if (!checkpoint(Checkpoint.POST_SIGN, context, lifecycle, window)
+                || store.verify(context.trust().snapshot(), context.trust().pin(), request.envelope(), complete,
+                    request.envelope().binding(), request.profile()) != Result.VERIFIED_ENVELOPE_ONLY || !window.fresh()) {
+                return Optional.empty();
+            }
+            var candidate = new IssuedCandidate(request.envelope(), complete, context.source(),
+                context.trust().pin(), context.reservation(), window.last);
+            terminalAttempted = true;
+            lifecycle.verified(context, candidate);
+            // A committed VERIFIED observation is not permission. Re-read all sources
+            // after commit confirmation. Never overwrite/retry a possibly committed terminal.
+            if (!checkpoint(Checkpoint.OUTCOME_CONFIRMATION, context, lifecycle, window)
+                || store.verify(context.trust().snapshot(), context.trust().pin(), request.envelope(), complete,
+                    request.envelope().binding(), request.profile()) != Result.VERIFIED_ENVELOPE_ONLY || !window.fresh()) {
+                return Optional.empty();
+            }
+            return Optional.of(new IssuedCandidate(request.envelope(), complete, context.source(),
+                context.trust().pin(), context.reservation(), window.last));
+        } finally {
+            if (!terminalAttempted) {
+                // The reservation is already burned. A failure during this one write
+                // also denies the candidate; reconciliation owns any incomplete start.
+                lifecycle.rejected(context, responseObserved);
+            }
+        }
+    }
+
+    private boolean checkpoint(Checkpoint phase, SigningContext context, ConfirmedLifecycle lifecycle,
+                               AttemptWindow window) throws SQLException {
+        return window.fresh() && lifecycle.check(phase, context) && window.fresh()
+            && !isRecheckRejected(context.trust(), context.source(), context.preProofs(), window.last,
+                context.request().profile())
+            && window.fresh();
+    }
+
+    private final class AttemptWindow {
+        private final Instant started;
+        private final long startedTick;
+        private final Instant deadline;
+        private Instant last;
+        private long lastTick;
+
+        private AttemptWindow(Instant started, long startedTick, Instant deadline) {
+            this.started = started;
+            this.startedTick = startedTick;
+            this.deadline = deadline;
+            this.last = started;
+            this.lastTick = startedTick;
+        }
+
+        private boolean fresh() {
+            Instant now = clock.instant();
+            long tick = System.nanoTime();
+            long elapsed = tick - startedTick;
+            if (Thread.currentThread().isInterrupted() || now.isBefore(last) || tick - lastTick < 0
+                || elapsed < 0 || !now.isBefore(deadline) || !started.plusNanos(elapsed).isBefore(deadline)) {
+                return false;
+            }
+            last = now;
+            lastTick = tick;
+            return true;
+        }
+    }
+
+    private boolean isRecheckRejected(TrustView view, VerifiedSource verified, List<Proof> proofs, Instant lower,
+                                      ChatExecutionPermitVerifier.Profile profile) throws SQLException {
         var q = verified.query();
         var b = q.candidate().envelope().binding();
         var signed = verified.response().authority();
         if (isOutsideWindow(verified, lower, clock.instant()) || !view.equals(trust.current())
-            || !sourceGate.recheck(verified, view.snapshot(), view.pin(), proofs, inventory)) return true;
+            || !sourceGate.recheck(verified, view.snapshot(), view.pin(), proofs, inventory, profile)) return true;
         var observed = authority.observe(b.requestId(), b.organizationId(), b.executionApproverId()).orElse(null);
         Instant checked = clock.instant();
         return observed == null || !observed.matches(b, q.candidate().holdRevision(), checked)
@@ -184,7 +313,7 @@ final class ChatExecutionPermitIssuer {
             out.writeUTF(response.authority().signature());
             for (Proof p : proofs.stream().sorted(Comparator.comparing(x -> x.purpose().name())).toList()) {
                 write(out, ChatExecutionPermitVerifier.signingBytes(request.envelope(), p.purpose(), p.keyId(),
-                    p.nonce(), p.issuedAt(), p.expiresAt()));
+                    p.nonce(), p.issuedAt(), p.expiresAt(), request.profile()));
                 out.writeUTF(p.signature());
             }
             out.flush();

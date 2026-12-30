@@ -9,5 +9,6 @@ public record KnowledgeDocumentDeletionResponse(
         UUID documentId,
         String state,
         Instant createdAt,
-        Instant completedAt
+        Instant completedAt,
+        String receiptState
 ) { }

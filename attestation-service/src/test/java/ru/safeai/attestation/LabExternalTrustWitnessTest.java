@@ -79,11 +79,15 @@ final class LabExternalTrustWitnessTest {
         private Fixture() throws Exception { }
 
         private LabExternalTrustWitness reader() throws Exception {
+            return reader(null);
+        }
+
+        private LabExternalTrustWitness reader(LabExternalTrustWitness.DurableFloor floor) throws Exception {
             return new LabExternalTrustWitness(ID, key, digest, rootKey, challenge -> {
                 reads++;
                 if (!nonces.add(challenge.nonce())) throw new AssertionError("Reused challenge");
                 return source.read(challenge);
-            }, clock, tick::get);
+            }, clock, tick::get, floor);
         }
 
         private byte[] answer(Challenge challenge) throws Exception {
@@ -325,12 +329,54 @@ final class LabExternalTrustWitnessTest {
         check("canonical wire vector", HEX.formatHex(LabExternalTrustWitness.canonical(value)).equals(vector));
     }
 
+    private static void durableFloorChecks() throws Exception {
+        var noFloor = new Fixture();
+        check("durable admission requires provisioned floor", !noFloor.reader().matchesDurably(LATEST, NOW.plusSeconds(5))
+            && noFloor.reads == 0);
+        var retained = new Fixture();
+        var last = new java.util.concurrent.atomic.AtomicReference<Head>();
+        var reader = retained.reader(head -> { last.set(head); return true; });
+        check("authentic mismatching head still retained", !reader.matchesDurably(OLD, NOW.plusSeconds(5))
+            && last.get().equals(LATEST));
+        check("exact retained head accepted", reader.matchesDurably(LATEST, NOW.plusSeconds(5)));
+        var stale = new Fixture();
+        var rejected = stale.reader(head -> false);
+        check("floor rejects and poisons reader", !rejected.matchesDurably(LATEST, NOW.plusSeconds(5))
+            && !rejected.matchesDurably(LATEST, NOW.plusSeconds(5)) && stale.reads == 1);
+        var unavailable = new Fixture();
+        check("floor exception denied", !unavailable.reader(head -> { throw new IOException("fixture"); })
+            .matchesDurably(LATEST, NOW.plusSeconds(5)));
+        var elapsed = new Fixture();
+        check("floor wall deadline denied", !elapsed.reader(head -> {
+            elapsed.clock.now = NOW.plusSeconds(5); return true;
+        }).matchesDurably(LATEST, NOW.plusSeconds(5)));
+        var monotonic = new Fixture();
+        check("floor monotonic deadline denied", !monotonic.reader(head -> {
+            monotonic.tick.set(5_000_000_000L); return true;
+        }).matchesDurably(LATEST, NOW.plusSeconds(5)));
+        var rollback = new Fixture();
+        check("floor wall rollback denied", !rollback.reader(head -> {
+            rollback.clock.now = NOW.minusNanos(1); return true;
+        }).matchesDurably(LATEST, NOW.plusSeconds(5)));
+        var rollbackTick = new Fixture();
+        check("floor monotonic rollback denied", !rollbackTick.reader(head -> {
+            rollbackTick.tick.set(-1); return true;
+        }).matchesDurably(LATEST, NOW.plusSeconds(5)));
+        var interrupted = new Fixture();
+        try {
+            check("floor interruption preserved", !interrupted.reader(head -> {
+                throw new InterruptedException("fixture");
+            }).matchesDurably(LATEST, NOW.plusSeconds(5)) && Thread.currentThread().isInterrupted());
+        } finally { Thread.interrupted(); }
+    }
+
     static int runChecks() throws Exception {
         checks = 0;
         trustAndRestore();
         badResponses();
         timeAndConfiguration();
         rotationAndReplay();
+        durableFloorChecks();
         System.out.println("EXTERNAL WITNESS JAVA PASS: " + checks + " checks; signed fresh head; simulated witness; no PERMIT");
         return checks;
     }

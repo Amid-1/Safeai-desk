@@ -14,10 +14,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Protocol, TypedDict
 
 SPEC = importlib.util.spec_from_file_location('checkpoint', Path(__file__).with_name('audit-checkpoint.py'))
+if SPEC is None or SPEC.loader is None:
+    raise ImportError('Cannot load audit checkpoint module')
 checkpoint = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checkpoint)
 require = checkpoint.require
@@ -32,16 +36,17 @@ DOMAIN = b'SafeAI audit archive signed envelope v1\x00'
 FORMAT = 'safeai-audit-archive-v1'
 
 
-def now():
+def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def stamp(value):
+def stamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat(timespec='microseconds')
 
 
-def date(value):
-    require(isinstance(value, str), 'missing timestamp')
+def date(value: object) -> datetime:
+    if not isinstance(value, str):
+        raise Invalid('missing timestamp')
     try:
         parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
         require(parsed.tzinfo is not None and parsed.utcoffset() == timedelta(0), 'UTC timestamp required')
@@ -103,29 +108,71 @@ class Trust:
         self.dataset, self.root, self.retention, self.genesis = dataset, root, retention, genesis
 
 
-def validate_pin(pin, trust, kind=None):
-    require(isinstance(pin, dict) and set(pin) == {'dataset', 'kind', 'sequence', 'bucket', 'account',
-            'sha256', 'version_id', 'retain_until', 'stored_at'}, 'invalid archive receipt')
-    require(pin['dataset'] == trust.dataset and pin['kind'] in ('bundle', 'permit')
-            and (kind is None or pin['kind'] == kind), 'receipt scope mismatch')
-    require(type(pin['sequence']) is int and 0 <= pin['sequence'] <= MAX_STEPS
-            and checkpoint.is_hash(pin['sha256']), 'invalid archive sequence or hash')
-    require(isinstance(pin['bucket'], str) and re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', pin['bucket'])
-            and isinstance(pin['account'], str) and re.fullmatch(r'\d{12}', pin['account']), 'invalid storage identity')
-    require(isinstance(pin['version_id'], str) and 0 < len(pin['version_id']) <= 1024
-            and pin['version_id'] != 'null' and all(32 < ord(c) < 127 for c in pin['version_id']), 'invalid S3 version')
-    require(date(pin['retain_until']) > date(pin['stored_at']), 'invalid storage interval')
-    return pin
+class Pin(TypedDict):
+    dataset: str
+    kind: str
+    sequence: int
+    bucket: str
+    account: str
+    sha256: str
+    version_id: str
+    retain_until: str
+    stored_at: str
 
 
-def read_bounded(path, limit):
+def version_identifier(value: object) -> str:
+    if not isinstance(value, str) or not 0 < len(value) <= 1024 or value == 'null' or not all(
+            32 < ord(c) < 127 for c in value):
+        raise Invalid('invalid S3 version')
+    return value
+
+
+def receipt_text(value: object) -> str:
+    if not isinstance(value, str):
+        raise Invalid('invalid archive receipt field')
+    return value
+
+
+def sequence_number(value: object) -> int:
+    if not isinstance(value, int) or type(value) is not int or not 0 <= value <= MAX_STEPS:
+        raise Invalid('invalid archive sequence')
+    return value
+
+
+def validate_pin(pin: object, trust: Trust, kind: str | None = None) -> Pin:
+    # A parsed JSON object is not yet a receipt. Preserve the signed strings verbatim.
+    if not isinstance(pin, dict) or set(pin) != set(Pin.__annotations__):
+        raise Invalid('invalid archive receipt')
+    receipt: Pin = {
+        'dataset': receipt_text(pin['dataset']), 'kind': receipt_text(pin['kind']),
+        'sequence': sequence_number(pin['sequence']), 'bucket': receipt_text(pin['bucket']),
+        'account': receipt_text(pin['account']), 'sha256': receipt_text(pin['sha256']),
+        'version_id': version_identifier(pin['version_id']), 'retain_until': receipt_text(pin['retain_until']),
+        'stored_at': receipt_text(pin['stored_at']),
+    }
+    require(receipt['dataset'] == trust.dataset and receipt['kind'] in ('bundle', 'permit')
+            and (kind is None or receipt['kind'] == kind), 'receipt scope mismatch')
+    require(checkpoint.is_hash(receipt['sha256']), 'invalid archive hash')
+    require(re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', receipt['bucket']) is not None
+            and re.fullmatch(r'\d{12}', receipt['account']) is not None, 'invalid storage identity')
+    require(date(receipt['retain_until']) > date(receipt['stored_at']), 'invalid storage interval')
+    return receipt
+
+
+def optional_pin(value: object, trust: Trust, kind: str) -> Pin | None:
+    if value is None:
+        return None
+    return validate_pin(value, trust, kind)
+
+
+def read_bounded(path: Path, limit: int) -> bytes:
     with Path(path).open('rb') as stream:
         data = stream.read(limit + 1)
     require(len(data) <= limit, 'file too large')
     return data
 
 
-def read_pin(path, trust, kind=None):
+def read_pin(path: Path, trust: Trust, kind: str | None = None) -> Pin:
     return validate_pin(checkpoint.parse_line(read_bounded(path, 8192)), trust, kind)
 
 
@@ -134,7 +181,7 @@ def write_file(path, contents):
 
 
 class Envelope:
-    def __init__(self, data, trust):
+    def __init__(self, data: bytes, trust: Trust):
         require(len(data) <= MAX_OBJECT, 'archive object too large')
         stream = io.BytesIO(data)
         header = stream.readline(MAX_HEADER + 1)
@@ -145,12 +192,15 @@ class Envelope:
         require(len(payload) <= checkpoint.MAX_MANIFEST, 'manifest exceeds size limit')
         self.manifest = checkpoint.Manifest(payload)
         fields = self.fields
-        require(fields.get('format') == FORMAT and fields.get('dataset') == trust.dataset
-                and self.manifest.header['dataset'] == trust.dataset and fields.get('manifest_sha256') == self.manifest.sha256,
+        require(fields.get('format') == FORMAT
+                and fields.get('dataset') == trust.dataset == self.manifest.header['dataset']
+                and fields.get('manifest_sha256') == self.manifest.sha256,
                 'archive envelope scope or hash mismatch')
-        require(type(fields.get('sequence')) is int and 0 <= fields['sequence'] <= MAX_STEPS, 'invalid sequence')
-        self.sequence = fields['sequence']
-        self.kind = fields.get('kind')
+        self.sequence = sequence_number(fields.get('sequence'))
+        kind = fields.get('kind')
+        if not isinstance(kind, str):
+            raise Invalid('invalid envelope kind')
+        self.kind = kind
         common = {'format', 'dataset', 'kind', 'sequence', 'manifest_sha256', 'previous', 'public_key', 'signature'}
         if self.kind == 'bundle':
             require(set(fields) == common | {'old_signature', 'permit'}, 'invalid bundle fields')
@@ -167,30 +217,36 @@ class Envelope:
             issued, expires = date(fields['issued_at']), date(fields['expires_at'])
             require(self.manifest.captured_at <= issued < expires <= issued + timedelta(days=7), 'invalid permit validity')
             items = fields['items']
-            require(isinstance(items, list) and 0 < len(items) <= MAX_REMOVALS, 'invalid permit items')
+            if not isinstance(items, list) or not 0 < len(items) <= MAX_REMOVALS:
+                raise Invalid('invalid permit items')
             last = ''
             for item in items:
-                require(isinstance(item, list) and len(item) == 2 and checkpoint.is_uuid(item[0])
-                        and item[0] > last and checkpoint.is_hash(item[1]), 'invalid or duplicate permit item')
-                last = item[0]
+                if not isinstance(item, list) or len(item) != 2:
+                    raise Invalid('invalid permit item')
+                event_id, digest = item
+                require(checkpoint.is_uuid(event_id) and event_id > last and checkpoint.is_hash(digest),
+                        'invalid or duplicate permit item')
+                last = event_id
         else:
             require(sha(self.key) != trust.retention, 'retention key cannot sign a checkpoint')
-        if fields['previous'] is not None:
-            prior = validate_pin(fields['previous'], trust, 'bundle')
+        prior = optional_pin(fields['previous'], trust, 'bundle')
+        if prior is not None:
             require(prior['sequence'] + 1 == self.sequence, 'noncontiguous archive sequence')
         else:
             require(self.kind == 'bundle' and self.sequence == 0, 'missing predecessor')
 
-    def matches(self, pin, trust):
-        validate_pin(pin, trust, self.kind)
-        require(self.sequence == pin['sequence'] and self.sha256 == pin['sha256'], 'pinned archive object changed')
+    def matches(self, pin: Pin, trust: Trust) -> None:
+        receipt = validate_pin(pin, trust, self.kind)
+        require(self.sequence == receipt['sequence'] and self.sha256 == receipt['sha256'],
+                'pinned archive object changed')
 
 
-def load_envelope(path, trust):
+def load_envelope(path: Path, trust: Trust) -> Envelope:
     return Envelope(read_bounded(path, MAX_OBJECT), trust)
 
 
-def create_envelope(fields, manifest, private, trust, old_private=None):
+def create_envelope(fields: dict[str, object], manifest, private: Path, trust: Trust,
+                    old_private: Path | None = None) -> Envelope:
     fields = dict(fields, format=FORMAT, dataset=trust.dataset, manifest_sha256=manifest.sha256,
                   public_key=b64(private_der(private)))
     unsigned = dict(fields)
@@ -209,24 +265,27 @@ def differences(previous, current):
     return missing
 
 
-def missing_rows(previous, current):
-    old, new = iter(previous.events()), iter(current.events())
-    left, right = next(old, None), next(new, None)
-    missing = []
-    while left is not None:
-        if right is None or left[0] < right[0]:
-            missing.append(list(left))
-            require(len(missing) <= MAX_REMOVALS, 'retention batch exceeds limit')
-            left = next(old, None)
-        elif right[0] < left[0]:
-            right = next(new, None)
+class EventSource(Protocol):
+    def events(self) -> Iterable[tuple[str, str]]: ...
+
+
+def missing_rows(previous: EventSource, current: EventSource) -> list[list[str]]:
+    new = iter(current.events())
+    current_id, current_hash = next(new, (None, None))
+    missing: list[list[str]] = []
+    for event, digest in previous.events():
+        while current_id is not None and current_id < event:
+            current_id, current_hash = next(new, (None, None))
+        if current_id == event:
+            require(digest == current_hash, 'anchored event content changed')
+            current_id, current_hash = next(new, (None, None))
         else:
-            require(left[1] == right[1], 'anchored event content changed')
-            left, right = next(old, None), next(new, None)
+            missing.append([event, digest])
+            require(len(missing) <= MAX_REMOVALS, 'retention batch exceeds limit')
     return missing
 
 
-def validate_permit(permit, previous, previous_pin, trust):
+def validate_permit(permit: Envelope, previous: Envelope, previous_pin: Pin, trust: Trust) -> None:
     require(permit.kind == 'permit' and permit.fields['previous'] == previous_pin, 'permit predecessor mismatch')
     previous.matches(previous_pin, trust)
     require(not differences(previous.manifest, permit.manifest), 'pre-deletion snapshot missing anchored evidence')
@@ -236,17 +295,21 @@ def validate_permit(permit, previous, previous_pin, trust):
     require(matched == selected, 'permit includes unknown or altered evidence')
 
 
-def validate_link(current, previous, previous_pin, trust, permit=None, permit_pin=None):
+def validate_link(current: Envelope, previous: Envelope | None, previous_pin: Pin | None, trust: Trust,
+                  permit: Envelope | None = None, permit_pin: Pin | None = None) -> list[str]:
     require(current.kind == 'bundle', 'expected checkpoint bundle')
     fields = current.fields
     if previous is None:
-        require(fields['previous'] is None and fields['permit'] is None and fields['old_signature'] is None
+        require(previous_pin is None and permit is None and permit_pin is None
+                and fields['previous'] is None and fields['permit'] is None and fields['old_signature'] is None
                 and current.manifest.header['previous_sha256'] is None and sha(current.key) == trust.root
                 and current.manifest.sha256 == trust.genesis,
                 'invalid archive genesis')
         return []
-    previous.matches(previous_pin, trust)
+    if previous_pin is None:
+        raise Invalid('archive ancestry mismatch')
     require(fields['previous'] == previous_pin, 'archive ancestry mismatch')
+    previous.matches(previous_pin, trust)
     require(current.manifest.captured_at >= date(previous_pin['stored_at']), 'capture predates archived predecessor')
     if current.key == previous.key:
         require(fields['old_signature'] is None, 'unexpected rotation proof')
@@ -254,15 +317,17 @@ def validate_link(current, previous, previous_pin, trust, permit=None, permit_pi
         verify_message(current.unsigned, fields['old_signature'], previous.key)
     missing = differences(previous.manifest, current.manifest)
     if permit is None:
-        require(fields['permit'] is None and not missing, 'unapproved deletion')
+        require(permit_pin is None and fields['permit'] is None and not missing, 'unapproved deletion')
     else:
-        require(fields['permit'] == permit_pin and permit_pin is not None, 'permit receipt mismatch')
+        if permit_pin is None:
+            raise Invalid('permit receipt mismatch')
+        require(fields['permit'] == permit_pin, 'permit receipt mismatch')
         permit.matches(permit_pin, trust)
         validate_permit(permit, previous, previous_pin, trust)
         require(missing == permit.fields['items'], 'deletion differs from exact approved set')
         require(missing_rows(permit.manifest, current.manifest) == missing, 'pre-deletion evidence disappeared or changed')
-        require(date(permit.fields['issued_at']) <= date(permit_pin['stored_at']) + timedelta(seconds=1)
-                and date(permit_pin['stored_at']) + timedelta(seconds=1) <= current.manifest.captured_at
+        anchored = date(permit_pin['stored_at']) + timedelta(seconds=1)
+        require(date(permit.fields['issued_at']) <= anchored <= current.manifest.captured_at
                 <= date(permit.fields['expires_at']), 'permit not anchored before capture or expired')
     return [item[0] for item in missing]
 
@@ -310,32 +375,44 @@ class S3:
     def key(self, kind, sequence):
         return f'audit-checkpoints/{self.trust.dataset}/{kind}/{sequence:012d}'
 
-    def version(self, kind, sequence):
+    def version(self, kind: str, sequence: int) -> dict[str, object] | None:
         key = self.key(kind, sequence)
         result = self.call('list-object-versions', '--prefix', key, '--max-keys', '2', '--no-paginate')
-        require(result.get('IsTruncated') is False and not result.get('DeleteMarkers'), 'ambiguous archive versions or delete marker')
+        require(result.get('IsTruncated') is False and result.get('DeleteMarkers', []) == [],
+                'ambiguous archive versions or delete marker')
         versions = result.get('Versions', [])
+        if not isinstance(versions, list):
+            raise Invalid('invalid S3 version list')
         if not versions:
             return None
-        require(len(versions) == 1 and versions[0].get('Key') == key and versions[0].get('IsLatest') is True,
-                'archive object replaced or forked')
-        return versions[0]
+        version = versions[0]
+        if (len(versions) != 1 or not isinstance(version, dict)
+                or version.get('Key') != key or version.get('IsLatest') is not True):
+            raise Invalid('archive object replaced or forked')
+        return version
 
-    def validate_scope(self, pin):
+    def validate_scope(self, pin: Pin) -> None:
         validate_pin(pin, self.trust)
         require(pin['bucket'] == self.bucket and pin['account'] == self.account, 'wrong archive bucket/owner')
 
-    def read(self, pin):
+    def retention_deadline(self, *options: str) -> datetime:
+        retention = self.call('get-object-retention', *options).get('Retention')
+        if not isinstance(retention, dict) or retention.get('Mode') != 'COMPLIANCE':
+            raise Invalid('pinned COMPLIANCE retention missing')
+        return date(retention.get('RetainUntilDate'))
+
+    def read(self, pin: Pin) -> Envelope:
         self.validate_scope(pin)
         version = self.version(pin['kind'], pin['sequence'])
-        require(version is not None and version.get('VersionId') == pin['version_id']
+        if version is None:
+            raise Invalid('pinned version missing or superseded')
+        require(version.get('VersionId') == pin['version_id']
                 and date(version.get('LastModified')) == date(pin['stored_at']), 'pinned version missing or superseded')
         key = self.key(pin['kind'], pin['sequence'])
         options = ('--key', key, '--version-id', pin['version_id'])
-        retention = self.call('get-object-retention', *options).get('Retention', {})
-        require(retention.get('Mode') == 'COMPLIANCE' and date(retention.get('RetainUntilDate')) >= date(pin['retain_until'])
-                and date(pin['retain_until']) > now()
-                and date(pin['retain_until']) >= date(pin['stored_at']) + timedelta(days=self.days),
+        deadline = self.retention_deadline(*options)
+        until = date(pin['retain_until'])
+        require(deadline >= until > now() and until >= date(pin['stored_at']) + timedelta(days=self.days),
                 'pinned COMPLIANCE retention missing, reduced or expired')
         head = self.call('head-object', *options)
         size = head.get('ContentLength')
@@ -351,7 +428,7 @@ class S3:
         require(self.version(pin['kind'], pin['sequence']) == version, 'archive changed during read')
         return record
 
-    def store(self, record):
+    def store(self, record: Envelope) -> Pin:
         require(self.version(record.kind, record.sequence) is None, 'archive slot already exists; never overwrite')
         until = (now() + timedelta(days=self.days, minutes=5)).replace(microsecond=0)
         with tempfile.TemporaryDirectory(prefix='safeai-archive-write-') as directory:
@@ -363,56 +440,62 @@ class S3:
                                  '--checksum-sha256', b64(bytes.fromhex(record.sha256)))
         return self.confirm(record, response.get('VersionId'), until)
 
-    def confirm(self, record, version_id, minimum_until):
+    def confirm(self, record: Envelope, version_id: object, minimum_until: datetime) -> Pin:
+        version_id = version_identifier(version_id)
         version = self.version(record.kind, record.sequence)
-        require(version is not None and version.get('VersionId') == version_id, 'S3 version not confirmed')
-        retain = self.call('get-object-retention', '--key', self.key(record.kind, record.sequence),
-                           '--version-id', version_id).get('Retention', {})
-        require(retain.get('Mode') == 'COMPLIANCE' and date(retain.get('RetainUntilDate')) >= minimum_until,
-                'S3 retention below requested deadline')
-        pin = dict(dataset=self.trust.dataset, kind=record.kind, sequence=record.sequence, bucket=self.bucket,
-                   account=self.account, sha256=record.sha256, version_id=version_id,
-                   retain_until=stamp(date(retain['RetainUntilDate'])), stored_at=stamp(date(version['LastModified'])))
+        if version is None or version.get('VersionId') != version_id:
+            raise Invalid('S3 version not confirmed')
+        deadline = self.retention_deadline('--key', self.key(record.kind, record.sequence), '--version-id', version_id)
+        require(deadline >= minimum_until, 'S3 retention below requested deadline')
+        pin: Pin = {
+            'dataset': self.trust.dataset, 'kind': record.kind, 'sequence': record.sequence, 'bucket': self.bucket,
+            'account': self.account, 'sha256': record.sha256, 'version_id': version_id,
+            'retain_until': stamp(deadline), 'stored_at': stamp(date(version.get('LastModified'))),
+        }
         self.read(pin)
         return pin
 
 
-def verify_chain(storage, tip, trust):
+def verify_chain(storage: S3, tip: Pin | None, trust: Trust) -> tuple[Envelope, set[str]]:
     # Walk backwards to obtain pinned pointers; then validate every transition forwards.
-    chain = []
-    pin = tip
-    while pin is not None:
+    chain: list[Pin] = []
+    cursor = tip
+    while cursor is not None:
         require(len(chain) <= MAX_STEPS, 'archive history exceeds verification bound')
-        record = storage.read(pin)
+        record = storage.read(cursor)
         require(record.kind == 'bundle', 'non-checkpoint in archive chain')
-        chain.append(pin)
-        pin = record.fields['previous']
-    previous = previous_pin = None
-    tombstones = set()
+        chain.append(cursor)
+        cursor = optional_pin(record.fields['previous'], trust, 'bundle')
+    previous: Envelope | None = None
+    previous_pin: Pin | None = None
+    tombstones: set[str] = set()
     for pin in reversed(chain):
         record = storage.read(pin)
         require(not any(event in tombstones for event, _ in record.manifest.events()), 'deleted evidence reappeared')
-        permit_pin = record.fields['permit']
+        permit_pin = optional_pin(record.fields['permit'], trust, 'permit')
         permit = storage.read(permit_pin) if permit_pin is not None else None
         tombstones.update(validate_link(record, previous, previous_pin, trust, permit, permit_pin))
         require(len(tombstones) <= 1000000, 'retention history exceeds verification bound')
         previous, previous_pin = record, pin
+    if previous is None:
+        raise Invalid('empty archive chain')
     return previous, tombstones
 
 
-def validate_candidate(storage, record, previous_pin, trust):
+def validate_candidate(storage: S3, record: Envelope, previous_pin: Pin | None, trust: Trust) -> None:
     require(record.manifest.captured_at <= now(), 'capture timestamp is in the future')
-    previous, tombstones = verify_chain(storage, previous_pin, trust) if previous_pin else (None, set())
+    previous, tombstones = verify_chain(storage, previous_pin, trust) if previous_pin is not None else (None, set())
     if record.kind == 'permit':
-        require(previous is not None, 'permit needs archived checkpoint')
+        if previous is None or previous_pin is None:
+            raise Invalid('permit needs archived checkpoint')
         require(date(record.fields['issued_at']) <= now() < date(record.fields['expires_at']), 'permit expired or not yet issued')
         validate_permit(record, previous, previous_pin, trust)
         require(not any(event in tombstones for event, _ in record.manifest.events()), 'deleted evidence reappeared')
         require(storage.version('bundle', record.sequence) is None, 'checkpoint already published for permit slot')
     else:
         require(not any(event in tombstones for event, _ in record.manifest.events()), 'deleted evidence reappeared')
-        permit_pin = record.fields['permit']
-        permit = storage.read(permit_pin) if permit_pin else None
+        permit_pin = optional_pin(record.fields['permit'], trust, 'permit')
+        permit = storage.read(permit_pin) if permit_pin is not None else None
         if permit_pin is None:
             require(storage.version('permit', record.sequence) is None, 'unresolved retention authorization exists')
         validate_link(record, previous, previous_pin, trust, permit, permit_pin)
@@ -457,21 +540,25 @@ def main():
         manifest = checkpoint.read_manifest(args.manifest)
         require(bool(args.previous) == bool(args.previous_pin), 'previous bundle and receipt required together')
         previous = load_envelope(args.previous, trust) if args.previous else None
-        pin = read_pin(args.previous_pin, trust, 'bundle') if args.previous_pin else None
-        fields = {'sequence': pin['sequence'] + 1 if pin else 0, 'previous': pin}
+        parent_pin = read_pin(args.previous_pin, trust, 'bundle') if args.previous_pin else None
+        sequence = 0 if parent_pin is None else parent_pin['sequence'] + 1
+        fields: dict[str, object] = {'sequence': sequence, 'previous': parent_pin}
         if args.command == 'permit':
+            if previous is None or parent_pin is None:
+                raise Invalid('permit needs archived checkpoint')
             items = json.loads(read_bounded(args.items, MAX_HEADER))
             fields.update(kind='permit', items=items, issued_at=stamp(now()), expires_at=stamp(date(args.expires_at)),
                           policy_evidence_sha256=args.policy_evidence_sha256)
             record = create_envelope(fields, manifest, args.private_key, trust)
-            validate_permit(record, previous, pin, trust)
+            validate_permit(record, previous, parent_pin, trust)
         else:
             require(bool(args.permit) == bool(args.permit_pin), 'permit and receipt required together')
             approval = load_envelope(args.permit, trust) if args.permit else None
             approval_pin = read_pin(args.permit_pin, trust, 'permit') if args.permit_pin else None
             if previous is None:
-                require(args.genesis_signature is not None and args.genesis_sha256 == manifest.sha256
-                        and not args.old_private_key and not approval, 'independently pinned stage 7.5B.4.2.1 genesis required')
+                if (args.genesis_signature is None or args.genesis_sha256 != manifest.sha256
+                        or args.old_private_key or approval):
+                    raise Invalid('independently pinned stage 7.5B.4.2.1 genesis required')
                 require(sha(private_der(args.private_key)) == trust.root, 'wrong genesis signing key')
                 with tempfile.TemporaryDirectory(prefix='safeai-genesis-') as directory:
                     public = Path(directory) / 'public.pem'
@@ -483,7 +570,7 @@ def main():
                     require(private_der(args.old_private_key) == previous.key, 'wrong retiring key')
             fields.update(kind='bundle', permit=approval_pin)
             record = create_envelope(fields, manifest, args.private_key, trust, args.old_private_key)
-            validate_link(record, previous, pin, trust, approval, approval_pin)
+            validate_link(record, previous, parent_pin, trust, approval, approval_pin)
         write_file(args.output, record.data)
         print('SEALED (not archived): ' + record.sha256)
         return
@@ -491,19 +578,19 @@ def main():
     storage.preflight()
     if args.command in ('publish', 'recover'):
         require(not args.output_pin.exists(), 'receipt output exists')
-        pin = read_pin(args.previous_pin, trust, 'bundle') if args.previous_pin else None
+        publish_parent = read_pin(args.previous_pin, trust, 'bundle') if args.previous_pin else None
         record = load_envelope(args.record, trust)
-        validate_candidate(storage, record, pin, trust)
+        validate_candidate(storage, record, publish_parent, trust)
         receipt = (storage.store(record) if args.command == 'publish' else storage.confirm(
             record, args.version_id, now() + timedelta(days=storage.days)))
         write_file(args.output_pin, line(receipt))
         print('ARCHIVED: ' + receipt['sha256'] + '; independently accept receipt only after verification')
     else:
-        pin = read_pin(args.pin, trust, 'bundle')
-        last, tombstones = verify_chain(storage, pin, trust)
-        require(storage.version('bundle', pin['sequence'] + 1) is None, 'newer unaccepted checkpoint exists')
+        tip = read_pin(args.pin, trust, 'bundle')
+        last, tombstones = verify_chain(storage, tip, trust)
+        require(storage.version('bundle', tip['sequence'] + 1) is None, 'newer unaccepted checkpoint exists')
         current = checkpoint.read_manifest(args.current)
-        require(date(pin['stored_at']) <= current.captured_at <= now(), 'current capture is not fresh')
+        require(date(tip['stored_at']) <= current.captured_at <= now(), 'current capture is not fresh')
         require(not any(event in tombstones for event, _ in current.events()), 'deleted evidence reappeared')
         require(not differences(last.manifest, current), 'anchored evidence missing')
         if args.output:

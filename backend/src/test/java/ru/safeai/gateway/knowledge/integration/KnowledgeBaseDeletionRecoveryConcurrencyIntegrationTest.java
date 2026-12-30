@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.integration;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import io.minio.ListObjectsArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
@@ -444,8 +446,8 @@ class KnowledgeBaseDeletionRecoveryConcurrencyIntegrationTest
         SafeAiUserPrincipal admin = SafeAiUserPrincipal.accessTokenPrincipal(
                 fixture.actor(), PLATFORM_ORGANIZATION_ID, 0L, 0L,
                 Set.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
-        KnowledgeBaseDeletionService service = new KnowledgeBaseDeletionService(
-                jdbcTemplate, audit, true, true, true, true);
+        KnowledgeBaseDeletionService service = reviewed(jdbcTemplate, new KnowledgeBaseDeletionService(
+                jdbcTemplate, audit, true, true, true, true));
         KnowledgeBaseDeletionResponse result = new TransactionTemplate(transactionManager)
                 .execute(tx -> service.accept(fixture.base(), 0L,
                         "recovery-" + UUID.randomUUID(), admin));
@@ -464,11 +466,11 @@ class KnowledgeBaseDeletionRecoveryConcurrencyIntegrationTest
     }
 
     private KnowledgeDocumentDeletionExecutor childWorker(ObjectStorage store) {
-        return new KnowledgeDocumentDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), store, null, KnowledgeErasureTestJournal.INSTANCE);
+        return reviewed(jdbcTemplate, new KnowledgeDocumentDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), store, null, KnowledgeErasureTestJournal.INSTANCE));
     }
 
     private KnowledgeBaseDeletionExecutor parentWorker() {
-        return new KnowledgeBaseDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), true, null, KnowledgeErasureTestJournal.INSTANCE);
+        return reviewed(jdbcTemplate, new KnowledgeBaseDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), true, null, KnowledgeErasureTestJournal.INSTANCE));
     }
 
     private String childState(UUID operation) {

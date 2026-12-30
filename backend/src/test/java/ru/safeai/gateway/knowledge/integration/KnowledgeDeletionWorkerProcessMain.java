@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.integration;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -51,6 +53,9 @@ public final class KnowledgeDeletionWorkerProcessMain {
         DriverManagerDataSource source = new DriverManagerDataSource(
                 jdbcUrl, required("SAFEAI_SIGKILL_TEST_DB_USER"),
                 required("SAFEAI_SIGKILL_TEST_DB_PASSWORD"));
+        // Separate reader in the disposable JVM crash fixture only.
+        JdbcTemplate reviewReader = new JdbcTemplate(new DriverManagerDataSource(
+                jdbcUrl, required("SAFEAI_SIGKILL_TEST_READER"), required("SAFEAI_SIGKILL_TEST_READER_PASSWORD")));
         JdbcTemplate jdbc = new JdbcTemplate(source);
         DataSourceTransactionManager transactionManager = new DataSourceTransactionManager(source);
         S3ObjectStorage realStorage = new S3ObjectStorage(new KnowledgeStorageProperties(
@@ -62,16 +67,16 @@ public final class KnowledgeDeletionWorkerProcessMain {
                     ? new HaltAfterVerifiedPurge(realStorage, expectedKey, nonce)
                     : realStorage;
             KnowledgeDocumentDeletionExecutor documentExecutor =
-                    new KnowledgeDocumentDeletionExecutor(
-                            jdbc, transactionManager, storage, null, KnowledgeErasureTestJournal.INSTANCE);
+                    reviewed(reviewReader, new KnowledgeDocumentDeletionExecutor(
+                            jdbc, transactionManager, storage, null, KnowledgeErasureTestJournal.INSTANCE));
             documentExecutor.processOperation(childOperationId);
             if ("crash".equals(mode)) {
                 throw new IllegalStateException(
                         "Crash phase returned without observed purge for operation " + childOperationId);
             }
             KnowledgeBaseDeletionExecutor baseExecutor =
-                    new KnowledgeBaseDeletionExecutor(
-                            jdbc, transactionManager, true, null, KnowledgeErasureTestJournal.INSTANCE);
+                    reviewed(reviewReader, new KnowledgeBaseDeletionExecutor(
+                            jdbc, transactionManager, true, null, KnowledgeErasureTestJournal.INSTANCE));
             baseExecutor.processOperation(baseOperationId);
             System.out.println("SAFEAI_TEST_RECOVERED " + nonce);
             System.out.flush();

@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 from xml.etree import ElementTree
 
 HERE = Path(__file__).parent
@@ -13,9 +14,9 @@ HERE = Path(__file__).parent
 
 def load(name: str, filename: str):
     spec = importlib.util.spec_from_file_location(name, HERE / filename)
-    module = importlib.util.module_from_spec(spec)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load {filename}")
+    module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
@@ -25,7 +26,9 @@ coverage = load("safeai_coverage_guard", "check-backend-coverage.py")
 
 
 class FlywayGuardTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name)
@@ -82,7 +85,9 @@ class FlywayGuardTests(unittest.TestCase):
 
 
 class CoverageGuardTests(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.xml = Path(self.temp.name) / "jacoco.xml"
@@ -107,7 +112,7 @@ class CoverageGuardTests(unittest.TestCase):
 
     def test_rejects_coverage_regression(self):
         current = coverage.coverage_report(self.xml)
-        modules: dict[str, dict[str, float | None]] = {
+        modules: dict[str, dict[str, Optional[float]]] = {
             name: {"line": value["line"], "branch": value["branch"]}
             for name, value in current.items()
         }
@@ -122,6 +127,14 @@ class CoverageGuardTests(unittest.TestCase):
             for name, value in current.items()
         }}
         self.assertEqual(coverage.enforce(current, baseline, 0.01), [])
+
+
+class ModuleLoaderTests(unittest.TestCase):
+    def test_missing_spec_fails_with_import_error(self):
+        from unittest.mock import patch
+        with patch.object(importlib.util, "spec_from_file_location", return_value=None):
+            with self.assertRaisesRegex(ImportError, "Cannot load"):
+                load("missing", "missing.py")
 
 
 class ModelMatrixTests(unittest.TestCase):

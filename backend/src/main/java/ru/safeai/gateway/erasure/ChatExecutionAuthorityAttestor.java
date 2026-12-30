@@ -63,7 +63,22 @@ final class ChatExecutionAuthorityAttestor {
     /** Current pin and inventory supplier must be independently obtained, never client DTOs. */
     Optional<Authority> attest(Query query, Identity identity, SignedSnapshot snapshot, ExternalPin currentPin,
                                List<Proof> proofs, Supplier<ChatExecutionInventoryReader.Observation> inventory) {
-        if (query == null || currentPin == null || !currentPin.equals(query.pin()) || proofs == null
+        return attest(query, identity, snapshot, currentPin, proofs, inventory,
+            ChatExecutionPermitVerifier.Profile.HISTORICAL);
+    }
+
+    /** Explicit LAB challenge-bound adapter; do not infer protocol from request data. */
+    Optional<Authority> attestChallengeBound(Query query, Identity identity, SignedSnapshot snapshot,
+                                             ExternalPin currentPin, List<Proof> proofs,
+                                             Supplier<ChatExecutionInventoryReader.Observation> inventory) {
+        return attest(query, identity, snapshot, currentPin, proofs, inventory,
+            ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND);
+    }
+
+    private Optional<Authority> attest(Query query, Identity identity, SignedSnapshot snapshot, ExternalPin currentPin,
+                                      List<Proof> proofs, Supplier<ChatExecutionInventoryReader.Observation> inventory,
+                                      ChatExecutionPermitVerifier.Profile profile) {
+        if (query == null || query.profile() != profile || currentPin == null || !currentPin.equals(query.pin()) || proofs == null
             || inventory == null) {
             return Optional.empty();
         }
@@ -73,6 +88,8 @@ final class ChatExecutionAuthorityAttestor {
             var envelope = candidate.envelope();
             var b = envelope.binding();
             proofs = List.copyOf(proofs);
+            if (profile == ChatExecutionPermitVerifier.Profile.CHALLENGE_BOUND
+                && !ChatExecutionSourceEvidence.proofsAfterAuthentication(query, identity, proofs)) return Optional.empty();
             var current = inventory.get();
             var observation = lookup.observe(b.requestId(), b.organizationId(), b.executionApproverId()).orElse(null);
             if (observation == null || !observation.matches(b, candidate.holdRevision(), clock.instant())
@@ -81,7 +98,7 @@ final class ChatExecutionAuthorityAttestor {
                 || !clock.instant().isBefore(query.expiresAt())) return Optional.empty();
             var authority = new AuthorityObservation(b.organizationId(), b.executionApproverId(),
                 b.approverTokenVersion(), b.organizationAuthVersion(), b.authorityEpoch(), b.allHoldsEpoch(), true);
-            if (gate.verify(candidate, current, authority, snapshot, currentPin, proofs)
+            if (gate.verify(candidate, current, authority, snapshot, currentPin, proofs, profile)
                 != Outcome.PRE_ISSUER_EVIDENCE_ONLY || !clock.instant().isBefore(query.expiresAt())) {
                 return Optional.empty();
             }

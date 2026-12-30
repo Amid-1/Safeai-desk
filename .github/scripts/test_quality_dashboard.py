@@ -46,6 +46,13 @@ class DashboardTests(unittest.TestCase):
             data = report.backend_stats(xml, baseline, reports)
             self.assertEqual(data['overall']['line'], 0.75)
             self.assertEqual(data['overall']['branch'], 0.5)
+            rows = {row['name']: row for row in data['rows']}
+            self.assertEqual(rows['knowledge'], {
+                'name': 'knowledge', 'line': 0.75, 'branch': 0.5, 'line_count': 4, 'branch_count': 2,
+                'baseline_line': None, 'baseline_branch': None,
+            })
+            self.assertEqual(rows['chat']['line_count'], 0)
+            self.assertIsNone(rows['chat']['line'])
             self.assertEqual(data['tests']['integration'], 1)
             self.assertIn('<table>', report.html_page(data))
 
@@ -58,7 +65,9 @@ class DashboardTests(unittest.TestCase):
                 encoding='utf-8',
             )
             data = report.frontend_stats(p)
-            self.assertEqual(data['rows'][0]['name'], 'chat')
+            self.assertEqual(data['rows'], [{
+                'name': 'chat', 'line': 0.8, 'branch': 0.5, 'line_count': 10, 'branch_count': 4,
+            }])
             self.assertEqual(data['overall']['line'], 0.8)
 
     def test_invalid_vitest_counter_is_not_truncated(self):

@@ -1,7 +1,5 @@
 package ru.safeai.attestation;
 
-import java.io.ByteArrayInputStream;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
@@ -20,14 +18,25 @@ public final class LabIssuerCoreTransit {
     private static final int LIMIT = 8192;
     private final PublicKey pin;
     private final Transport transport;
+    private final boolean challengeBound;
     private final AtomicBoolean used = new AtomicBoolean();
 
     @FunctionalInterface
     public interface Transport { byte[] sign(byte[] bytes) throws Exception; }
 
     public LabIssuerCoreTransit(PublicKey pin, Transport transport) {
+        this(pin, transport, false);
+    }
+
+    /** Separate LAB profile, never fall back to the historical frame. */
+    public static LabIssuerCoreTransit challengeBound(PublicKey pin, Transport transport) {
+        return new LabIssuerCoreTransit(pin, transport, true);
+    }
+
+    private LabIssuerCoreTransit(PublicKey pin, Transport transport, boolean challengeBound) {
         this.pin = Objects.requireNonNull(pin);
         this.transport = Objects.requireNonNull(transport);
+        this.challengeBound = challengeBound;
     }
 
     public static PublicKey pinnedKey(String raw) throws Exception { return LabEd25519.pinnedKey(raw); }
@@ -37,12 +46,10 @@ public final class LabIssuerCoreTransit {
         try {
             byte[] canonical = Objects.requireNonNull(bytes).clone();
             if (canonical.length > LIMIT) throw new IOException("Statement limit");
-            try (var in = new DataInputStream(new ByteArrayInputStream(canonical))) {
-                if (!in.readUTF().equals("SAFEAI_CHAT_EXECUTION_PERMIT_CANDIDATE_V1")
-                    || !in.readUTF().equals("CHAT") || !in.readUTF().equals("REDACT_CONTENT")
-                    || !in.readUTF().equals("FULL_CHAT_CONTENT") || !in.readUTF().equals("PERMIT")
-                    || !in.readUTF().equals("lab-issuer-core")) throw new IOException("Foreign signing domain");
-            }
+            if (!(challengeBound
+                ? ru.safeai.gateway.erasure.LabCanonicalSigningFrame.validChallengeBound(canonical)
+                : ru.safeai.gateway.erasure.LabCanonicalSigningFrame.valid(canonical)))
+                throw new IOException("Invalid canonical signing frame");
             byte[] response = transport.sign(canonical.clone());
             if (response == null || response.length > LIMIT) throw new IOException("Response limit");
             var object = StrictJson.object(response);
@@ -54,6 +61,19 @@ public final class LabIssuerCoreTransit {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new IllegalStateException("Issuer core test signature denied");
         }
+    }
+
+    /** Never forward KMS response metadata or unchecked strings over the worker pipe. */
+    public static byte[] signatureOnly(byte[] response) throws Exception {
+        var object = StrictJson.object(response);
+        if (!(object.get("data") instanceof Map<?, ?> data)
+            || !(data.get("signature") instanceof String value)
+            || !value.matches("vault:v1:[A-Za-z0-9+/]{86}=="))
+            throw new IOException("Malformed Transit response");
+        var raw = Base64.getDecoder().decode(value.substring("vault:v1:".length()));
+        if (raw.length != 64 || !value.equals("vault:v1:" + Base64.getEncoder().encodeToString(raw)))
+            throw new IOException("Noncanonical Transit signature");
+        return ("{\"data\":{\"signature\":\"" + value + "\"}}").getBytes(StandardCharsets.US_ASCII);
     }
 
     public static Transport loopback(int port, String token) {

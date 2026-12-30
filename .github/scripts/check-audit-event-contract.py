@@ -82,7 +82,7 @@ def main() -> int:
 def inventory(repo: Path, codes: list[str]) -> dict:
     """Индекс точных текстовых ссылок для последующего ручного анализа."""
     refs = {code: {"runtime": [], "tests": [], "sql": []} for code in codes}
-    matcher = re.compile(r"\b(?:" + "|".join(map(re.escape, codes)) + r")\b")
+    matcher = re.compile(r"\b(" + "|".join(map(re.escape, codes)) + r")\b")
     for group, directory, pattern in (
         ("runtime", "backend/src/main/java", "*.java"),
         ("tests", "backend/src/test/java", "*.java"),

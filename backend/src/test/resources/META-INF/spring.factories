@@ -1,0 +1,3 @@
+# Loaded only on the backend test classpath.
+org.springframework.context.ApplicationContextInitializer=\
+ru.safeai.gateway.common.security.EphemeralJwtKeyInitializer

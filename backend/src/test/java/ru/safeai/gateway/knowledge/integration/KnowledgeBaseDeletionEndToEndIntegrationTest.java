@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.integration;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import io.minio.GetBucketVersioningArgs;
 import io.minio.ListObjectsArgs;
 import io.minio.MakeBucketArgs;
@@ -398,7 +400,7 @@ class KnowledgeBaseDeletionEndToEndIntegrationTest extends AbstractPostgresInteg
     }
 
     private KnowledgeBaseDeletionService deletionService() {
-        return new KnowledgeBaseDeletionService(jdbcTemplate, audit, true, true, true, true);
+        return reviewed(jdbcTemplate, new KnowledgeBaseDeletionService(jdbcTemplate, audit, true, true, true, true));
     }
 
     private KnowledgeBaseDeletionResponse accept(UUID base, String key, SafeAiUserPrincipal admin) {
@@ -412,11 +414,11 @@ class KnowledgeBaseDeletionEndToEndIntegrationTest extends AbstractPostgresInteg
     }
 
     private KnowledgeBaseDeletionExecutor parentWorker() {
-        return new KnowledgeBaseDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), true, null, KnowledgeErasureTestJournal.INSTANCE);
+        return reviewed(jdbcTemplate, new KnowledgeBaseDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), true, null, KnowledgeErasureTestJournal.INSTANCE));
     }
 
     private KnowledgeDocumentDeletionExecutor childWorker(ObjectStorage storage) {
-        return new KnowledgeDocumentDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), storage, null, KnowledgeErasureTestJournal.INSTANCE);
+        return reviewed(jdbcTemplate, new KnowledgeDocumentDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), storage, null, KnowledgeErasureTestJournal.INSTANCE));
     }
 
     private UUID documentOperation(UUID base, UUID document) {

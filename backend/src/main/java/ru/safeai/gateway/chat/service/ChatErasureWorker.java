@@ -113,10 +113,12 @@ public class ChatErasureWorker {
         UUID token = UUID.randomUUID();
         List<Claim> claims = jdbc.query("""
                 WITH candidate AS (
-                   SELECT id FROM public.chat_erasure_operations_v86
-                   WHERE state='ERASING' AND next_attempt_at<=clock_timestamp()
-                     AND (lease_until IS NULL OR lease_until<clock_timestamp())
-                   ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                   SELECT o.id FROM public.chat_erasure_operations_v86 o
+                   JOIN public.chat_sessions s ON s.id=o.chat_id AND s.organization_id=o.organization_id
+                   WHERE o.state='ERASING' AND s.erasure_state='ERASING'
+                     AND o.next_attempt_at<=clock_timestamp()
+                     AND (o.lease_until IS NULL OR o.lease_until<clock_timestamp())
+                   ORDER BY o.next_attempt_at,o.id LIMIT 1 FOR UPDATE OF o,s SKIP LOCKED
                 )
                 UPDATE public.chat_erasure_operations_v86 op
                    SET lease_token=?,lease_until=clock_timestamp()+interval '2 minutes',
@@ -238,19 +240,18 @@ public class ChatErasureWorker {
     }
 
     private void requireLiveLease(Claim claim) {
+        // A hold or another worker may have won either lock since claim committed.
+        // Leave the lease to expire. Never clear a token on an unlocked operation.
         List<UUID> ids = jdbc.query("""
-                SELECT id FROM public.chat_erasure_operations_v86
-                WHERE id=? AND chat_id=? AND organization_id=?
-                  AND lease_token=? AND lease_until>clock_timestamp()
-                  AND state='ERASING' FOR UPDATE
+                SELECT o.id FROM public.chat_erasure_operations_v86 o
+                JOIN public.chat_sessions s ON s.id=o.chat_id AND s.organization_id=o.organization_id
+                WHERE o.id=? AND o.chat_id=? AND o.organization_id=?
+                  AND o.lease_token=? AND o.lease_until>clock_timestamp()
+                  AND o.state='ERASING' AND s.erasure_state='ERASING'
+                FOR UPDATE OF o,s SKIP LOCKED
                 """, (rs, index) -> rs.getObject(1, UUID.class),
                 claim.id(), claim.chatId(), claim.organizationId(), claim.token());
         if (ids.size() != 1) throw new LeaseLost();
-        String state = jdbc.queryForObject("""
-                SELECT erasure_state FROM public.chat_sessions
-                WHERE id=? AND organization_id=? FOR UPDATE
-                """, String.class, claim.chatId(), claim.organizationId());
-        if (!"ERASING".equals(state)) throw new LeaseLost();
     }
 
     private void bindLeaseToTransaction(Claim claim) {

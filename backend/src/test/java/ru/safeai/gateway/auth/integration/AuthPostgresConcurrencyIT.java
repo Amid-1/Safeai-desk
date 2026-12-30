@@ -144,9 +144,10 @@ class AuthPostgresConcurrencyIT {
 
     private static final int CONCURRENT_CLEANUP_BATCH_SIZE = 4;
 
+    // V113 is intentionally restricted to PostgreSQL 16, like the production database.
     @Container
     static final PostgreSQLContainer POSTGRES =
-            new PostgreSQLContainer("pgvector/pgvector:pg17");
+            new PostgreSQLContainer("pgvector/pgvector:pg16");
 
     @DynamicPropertySource
     static void isolatedMigrationProperties(DynamicPropertyRegistry registry) {

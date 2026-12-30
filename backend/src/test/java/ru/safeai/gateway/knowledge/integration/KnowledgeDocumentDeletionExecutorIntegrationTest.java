@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.integration;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
@@ -49,6 +51,15 @@ class KnowledgeDocumentDeletionExecutorIntegrationTest extends AbstractPostgresI
 
     @Test
     void purgesOriginalAndOnlineMetadataThenKeepsMinimalDeletionEvidence() {
+        exerciseInventory(false);
+    }
+
+    @Test
+    void extraKeyOutsideFirstPageStopsBeforeAnyPurge() {
+        exerciseInventory(true);
+    }
+
+    private void exerciseInventory(boolean polluted) {
         UUID actor = UUID.randomUUID(), base = UUID.randomUUID(), doc = UUID.randomUUID();
         UUID version = UUID.randomUUID();
         String key = "deletion-test/" + UUID.randomUUID();
@@ -82,10 +93,29 @@ class KnowledgeDocumentDeletionExecutorIntegrationTest extends AbstractPostgresI
             @Override public void delete(String k) { }
             @Override public void purgeAllVersionsVerified(String k) { purged.add(k); }
         };
-        new KnowledgeDocumentDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), store, null, KnowledgeErasureTestJournal.INSTANCE)
+        if (polluted) {
+            deletionWorkerConnections.jdbc().update("""
+                    INSERT INTO public.knowledge_document_erasure_objects_v81(operation_id,storage_key)
+                    SELECT ?, 'zz/foreign/' || i FROM generate_series(1,129) i
+                    """, operation.operationId());
+            reviewed(jdbcTemplate, new KnowledgeDocumentDeletionExecutor(deletionWorkerConnections.jdbc(),
+                    deletionWorkerConnections.transactionManager(), store, null, KnowledgeErasureTestJournal.INSTANCE))
+                    .pollOperation(operation.operationId());
+            assertThat(purged).isEmpty();
+            var blocked = acceptance.status(base, operation.operationId(), admin);
+            assertThat(blocked.state()).isEqualTo("NEEDS_REVIEW");
+            assertThat(blocked.receiptState()).isNull();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT storage_key FROM knowledge_document_versions WHERE id=?", String.class, version))
+                    .isEqualTo(key);
+            return;
+        }
+        reviewed(jdbcTemplate, new KnowledgeDocumentDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), store, null, KnowledgeErasureTestJournal.INSTANCE))
                 .processOperation(operation.operationId());
 
         assertThat(purged).containsExactly(key);
+        assertThat(acceptance.status(base, operation.operationId(), admin).receiptState())
+                .isEqualTo("PENDING");
         assertThat(acceptance.status(base, operation.operationId(), admin).state())
                 .isEqualTo("DELETED");
         assertThat(jdbcTemplate.queryForObject(
@@ -135,7 +165,7 @@ class KnowledgeDocumentDeletionExecutorIntegrationTest extends AbstractPostgresI
             @Override public void delete(String k) { }
             @Override public void purgeAllVersionsVerified(String k) { purged.add(k); }
         };
-        new KnowledgeDocumentDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), store, null, KnowledgeErasureTestJournal.INSTANCE)
+        reviewed(jdbcTemplate, new KnowledgeDocumentDeletionExecutor(deletionWorkerConnections.jdbc(), deletionWorkerConnections.transactionManager(), store, null, KnowledgeErasureTestJournal.INSTANCE))
                 .pollOperation(operation.operationId());
         assertThat(purged).isEmpty();
         assertThat(acceptance.status(base, operation.operationId(), admin).state())

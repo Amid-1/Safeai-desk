@@ -44,7 +44,9 @@ function view(options: {
 }
 
 function tab(name: string) {
-    return screen.getByRole('tab', {name: new RegExp(name)})
+    return screen.getByRole('tab', {
+        name: accessibleName => accessibleName === name,
+    })
 }
 
 async function confirmPreview() {

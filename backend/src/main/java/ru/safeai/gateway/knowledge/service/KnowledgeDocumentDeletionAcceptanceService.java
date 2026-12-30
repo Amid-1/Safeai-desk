@@ -24,6 +24,18 @@ import java.util.UUID;
  */
 @Service
 public class KnowledgeDocumentDeletionAcceptanceService {
+    private KnowledgeErasureReviewGate reviewGate;
+
+    private KnowledgeErasureReviewGate requiredGate() {
+        if (reviewGate == null) throw new IllegalStateException("Knowledge review gate is unavailable");
+        return reviewGate;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void installReviewGate(KnowledgeErasureReviewGate gate) {
+        this.reviewGate = java.util.Objects.requireNonNull(gate);
+    }
+
     private final KnowledgeAccessService access;
     private final KnowledgeDocumentRepository documents;
     private final KnowledgeDocumentDeletionRepository deletions;
@@ -52,6 +64,7 @@ public class KnowledgeDocumentDeletionAcceptanceService {
         access.requireAccess(knowledgeBaseId, user, KnowledgeBaseAccessLevel.OWNER);
         UUID orgId = user.getOrganizationId();
 
+        requiredGate().checkActor(user, knowledgeBaseId);
         var replay = deletions.findByKey(orgId, key);
         if (replay.isPresent()) {
             return requireSameRequest(replay.get(), knowledgeBaseId, documentId,
@@ -76,6 +89,7 @@ public class KnowledgeDocumentDeletionAcceptanceService {
             throw new ConflictException("Документ изменился. Обновите список и повторите действие.");
         }
 
+        requiredGate().check(orgId, knowledgeBaseId, documentId);
         UUID operationId = UUID.randomUUID();
         if (!deletions.insertIfAbsent(operationId, orgId, knowledgeBaseId,
                 documentId, user.getId(), key, expectedVersion)) {

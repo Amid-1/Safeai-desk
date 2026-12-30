@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.storage;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import io.minio.GetBucketVersioningArgs;
 import io.minio.GetObjectArgs;
 import io.minio.ListObjectsArgs;
@@ -149,9 +151,9 @@ class KnowledgeDocumentErasureRealMinioIntegrationTest extends AbstractPostgresI
                 // Настоящий исполнитель использует PostgreSQL lease, fencing,
                 // реальную инвентаризацию и реальное S3 purge всех версий.
                 // Однократный запуск не касается других операций общей БД.
-                new KnowledgeDocumentDeletionExecutor(
+                reviewed(jdbcTemplate, new KnowledgeDocumentDeletionExecutor(
                         jdbcTemplate, transactionManager, storage, null,
-                        KnowledgeErasureTestJournal.INSTANCE).pollOne();
+                        KnowledgeErasureTestJournal.INSTANCE)).pollOne();
 
                 // Нельзя заменять состояние вручную или повторять ошибочные purge
                 // до видимости успеха. При отказе предъявляем данные операции,

@@ -1,0 +1,2 @@
+# The lock authenticates raw registry bytes, not normalized YAML.
+*.yml -text -filter -ident -working-tree-encoding

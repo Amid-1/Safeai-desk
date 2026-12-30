@@ -1,5 +1,7 @@
 package ru.safeai.gateway.knowledge.integration;
 
+import static ru.safeai.gateway.knowledge.service.KnowledgeReviewFixtures.reviewed;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -64,8 +66,8 @@ class KnowledgeErasureReceiptV89IT extends AbstractPostgresIntegrationTest {
         };
         try (WorkerConnections worker=new WorkerConnections(POSTGRES.getJdbcUrl(),
                 "safeai_knowledge_erasure_worker","test-only-knowledge-worker-password")) {
-            new KnowledgeDocumentDeletionExecutor(worker.jdbc(),worker.transactionManager(),
-                    storage,null,KnowledgeErasureTestJournal.INSTANCE)
+            reviewed(jdbcTemplate, new KnowledgeDocumentDeletionExecutor(worker.jdbc(),worker.transactionManager(),
+                    storage,null,KnowledgeErasureTestJournal.INSTANCE))
                     .processOperation(operationId);
         }
         assertThat(jdbcTemplate.queryForObject("""

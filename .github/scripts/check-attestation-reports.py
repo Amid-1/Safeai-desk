@@ -27,7 +27,11 @@ JAVA: dict[str, tuple[str, int]] = {
     'independentAdmission': ('INDEPENDENT ADMISSION JAVA PASS: 111 checks; simulated sources; no PERMIT', 111),
     'signingRevalidation': ('SIGNING REVALIDATION JAVA PASS: 68 checks; ordered fresh sources; no PERMIT', 68),
     'persistentWitness': ('PERSISTENT WITNESS JAVA PASS: 32 checks; separate JVMs; signed CAS; no PERMIT', 32),
-    'externalTrustWitness': ('EXTERNAL WITNESS JAVA PASS: 67 checks; signed fresh head; simulated witness; no PERMIT', 67),
+    'externalTrustWitness': ('EXTERNAL WITNESS JAVA PASS: 77 checks; signed fresh head; simulated witness; no PERMIT', 77),
+    'durableTrustFloor': ('DURABLE TRUST FLOOR OFFLINE PASS: 23 checks; signed witness; fresh JVM; no released PERMIT', 23),
+    'canonicalReceiptChronology': ('CANONICAL RECEIPT CHRONOLOGY PASS: 16 checks; retained simulated receipt; no PERMIT', 16),
+    'canonicalMfaAdmission': ('CANONICAL MFA ADMISSION PASS: 22 checks; signed RSA/Ed25519, simulated realm and event rows; no PERMIT', 22),
+    'mfaEventReaderJdbc': ('MFA EVENT READER JDBC JAVA PASS: 132 checks; simulated JDBC; no PERMIT', 132),
     'trustedSemanticEvidence': ('TRUSTED SEMANTIC EVIDENCE JAVA PASS: 60 checks; verified lab commitments and independent sources; no PERMIT', 60),
 }
 SQL = {
@@ -37,6 +41,7 @@ SQL = {
     'PERSISTENT INTENT POSTGRES PASS': 69,
     'PERSISTENT RECEIPT READER POSTGRES PASS': 73,
     'SIGNING CONFIRMATION HARDENING POSTGRES PASS': 39,
+    'MFA EVENT READER POSTGRES PASS': 61,
 }
 JDBC_CASES = {
     'valid': '1|1|1', 'race2': '1|1|1', 'race10': '1|1|1',
@@ -49,6 +54,8 @@ JDBC_MARKER = 'SOURCE EVIDENCE V3 JDBC POSTGRES PASS: 12 checks; disposable DB o
 RECEIPT_LIVE_MARKERS = (
     'COMMITTED RECEIPT JDBC LIVE CASE PASS: exact receipt; fresh read; wrong role denied; revoked identity denied',
     'COMMITTED RECEIPT JDBC POSTGRES PASS: V1-V7; unchanged ledgers; no PERMIT',
+    'MFA V7 ROLE UPGRADE PASS: one-time NOLOGIN provisioning; exact V1-V7 history',
+    'MFA EVENT READER JDBC POSTGRES PASS: exact commitments; fresh reads; denied writer and revocation; no PERMIT',
 )
 PACKAGE = 'ru/safeai/attestation'
 CONTRACTS = 'ru/safeai/gateway/erasure'
@@ -68,6 +75,8 @@ INDEPENDENT_ADMISSION_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
 SEMANTIC_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
 REVALIDATION_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
 WITNESS_MIN = {'LINE': 85, 'BRANCH': 70, 'INSTRUCTION': 85}
+MFA_EVENT_MIN = {'LINE': 85, 'BRANCH': 75, 'INSTRUCTION': 85}
+CANONICAL_MFA_SOURCES = ('LabCanonicalMfaPolicy.java', 'LabCanonicalMfaSession.java', 'LabCanonicalMfaAdmission.java')
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -149,7 +158,7 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     contract_pkg = next(p for p in packages if p.attrib['name'] == CONTRACTS)
     actual = [s.attrib.get('name') for s in pkg.findall('sourcefile')]
     expected = {p.name for p in sources.glob('*.java') if p.is_file() and not p.is_symlink()}
-    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java', 'LabSourceAdmissionContract.java', 'JdbcCommittedReceiptReader.java', 'LabIndependentAdmission.java', 'LabTrustedSemanticEvidence.java', 'LabSigningRevalidation.java', 'LabExternalTrustWitness.java'} <= expected, 'Missing Attestation sources')
+    need(len(expected) >= 20 and {'LabSourceEvidenceV3.java', 'JdbcInventorySource.java', 'IndependentTrustReader.java', 'LabCryptographicEvidenceV3.java', 'LabSourceAdmissionContract.java', 'JdbcCommittedReceiptReader.java', 'LabIndependentAdmission.java', 'LabTrustedSemanticEvidence.java', 'LabSigningRevalidation.java', 'LabExternalTrustWitness.java', 'JdbcMfaEventReader.java'} <= expected, 'Missing Attestation sources')
     need(len(actual) == len(set(actual)) and set(actual) == expected, 'Missing or unexpected JaCoCo source files')
     need(sorted(s.attrib.get('name', '') for s in contract_pkg.findall('sourcefile')) ==
          CONTRACT_SOURCES,
@@ -196,6 +205,16 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
     if witness is None:
         raise ValueError('Missing external witness coverage')
     check_minimum(witness, WITNESS_MIN)
+    mfa_event = pkg.find("sourcefile[@name='JdbcMfaEventReader.java']")
+    if mfa_event is None:
+        raise ValueError('Missing MFA event reader coverage')
+    check_minimum(mfa_event, MFA_EVENT_MIN)
+    canonical_mfa = [pkg.find(f"sourcefile[@name='{name}']") for name in CANONICAL_MFA_SOURCES]
+    need(all(source is not None for source in canonical_mfa), 'Missing canonical MFA coverage')
+    for source in canonical_mfa:
+        for kind in BASELINE:
+            covered, missed = counter(source, kind)
+            need(covered > 0 and covered + missed > 0, 'Unexercised canonical MFA source: ' + source.get('name'))
     for kind in TRUST_MIN:
         covered, missed = counter(trust_contract, kind)
         need(covered > 0 and covered + missed > 0, f'Shared trust contract {kind} not exercised')
@@ -226,8 +245,22 @@ def coverage(report: Path, sources: Path) -> dict[str, tuple[int, int]]:
         semantic_covered, semantic_missed = counter(semantic, kind)
         revalidation_covered, revalidation_missed = counter(revalidation, kind)
         witness_covered, witness_missed = counter(witness, kind)
-        prior_covered = covered - witness_covered
-        prior_total = total - witness_covered - witness_missed
+        mfa_covered, mfa_missed = counter(mfa_event, kind)
+        # Moving the issuer components into Maven must not mask regressions in the older modules.
+        canonical_counts = [counter(source, kind) for source in canonical_mfa]
+        canonical_covered = sum(c for c, _ in canonical_counts)
+        canonical_total = sum(c + m for c, m in canonical_counts)
+        v8_covered = covered - canonical_covered
+        v8_total = total - canonical_total
+        need(v8_total >= floor_total and v8_covered * floor_total >= floor_covered * v8_total,
+             f'Pre-canonical-MFA Attestation {kind} regression')
+        pre_v8_covered = v8_covered - mfa_covered
+        pre_v8_total = v8_total - mfa_covered - mfa_missed
+        need(pre_v8_total >= floor_total, f'Pre-V8 Attestation {kind} denominator shrank')
+        need(pre_v8_covered * floor_total >= floor_covered * pre_v8_total,
+             f'Pre-V8 Attestation {kind} regression')
+        prior_covered = pre_v8_covered - witness_covered
+        prior_total = pre_v8_total - witness_covered - witness_missed
         need(prior_total >= floor_total, f'Pre-witness Attestation {kind} denominator shrank')
         need(prior_covered * floor_total >= floor_covered * prior_total,
              f'Pre-witness Attestation {kind} regression')
@@ -262,7 +295,7 @@ def check_logs(java: str, psql: str, maven: str) -> None:
         marker(psql, expected)
         marker(maven, expected)
     marker(psql, 'ATTESTATION MIGRATION PASS: 15 checks; transactional psql, no network')
-    marker(maven, 'ATTESTATION MIGRATION PASS: 31 checks; real Flyway')
+    marker(maven, 'ATTESTATION MIGRATION PASS: 32 checks; real Flyway')
     for mode, state in JDBC_CASES.items():
         marker(maven, f'PASS V3 JDBC {mode}: durable state {state}')
     marker(maven, JDBC_MARKER)
@@ -296,7 +329,7 @@ def main() -> int:
                 '| Committed receipt JDBC live | PASS; exact receipt, role, revocation, unchanged ledgers |\n'
                 '| Independent authority / inventory admission | 111/111 (lab contract; V111 live gate separate) |\n'
                 '| Signing revalidation | 68/68 (four ordered fresh checkpoints; V111 live gate separate) |\n'
-                '| External trust witness | 67/67 (signed response contract; simulated head) |\n'
+                '| External trust witness | 77/77 (signed response and floor contract; simulated head) |\n'
                 '| Persistent witness | 32/32 (separate lab JVMs, signed CAS, synthetic digests) |\n'
                 '| Trusted semantic evidence | 60/60 (signed lab commitments + independent sources; V111 live gate separate) |\n'
                 '| Authority JDBC hardening (simulated) | 91/91 (included in Java total) |\n'
@@ -304,10 +337,14 @@ def main() -> int:
                 '| Independent Trust Reader | 79/79 (included in Java total; external lab pin) |\n'
                 '| Trusted Context | 67/67 (real signatures, simulated JDBC; live V111 gate separate) |\n'
                 '| Cryptographic Evidence V3 | 141/141 (lab commitments; live V111 gate separate) |\n'
-                '| PostgreSQL / psql, без сети | 314 + 15 |\n'
-                '| PostgreSQL / Flyway (Maven verify) | 314 + 31 |\n'
+                f'| PostgreSQL / psql, без сети | {sum(SQL.values())} + 15 |\n'
+                f'| PostgreSQL / Flyway (Maven verify) | {sum(SQL.values())} + 32 |\n'
                 '| Persistent receipt reader (SQL only) | 73/73; no signing |\n'
                 '| Signing confirmation hardening (SQL only) | 39/39; no released PERMIT |\n'
+                '| Durable trust floor | 23/23 (partial/failed writes; signed witness; bounded child termination) |\n'
+                '| Canonical receipt chronology | 16/16 (exact boundary; prior proof and invalid list denied) |\n'
+                '| Canonical MFA admission | 22/22 (Maven + offline runner; signed policy and JWT, simulated rows) |\n'
+                '| MFA event reader V8 | 132 simulated JDBC; 61 SQL; real JDBC and V7 upgrade |\n'
                 '| V3 real JDBC, disposable DB | 12/12 |\n'
                 '| JAR / CLI boundary | PASS |\n')
         for kind, (covered, total) in metrics.items():

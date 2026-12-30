@@ -8,15 +8,22 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from typing import Optional
 
 MANIFEST = '.github/trusted-source-v3-lab.sha256.json'
 DIRECTORIES = (
+    'infra/message-authority',
+    'attestation-service/lab/message-live',
     'attestation-service/src', 'attestation-service/sql', 'attestation-service/lab/issuer-core',
     'backend/src/main/resources/db/migration', 'backend/src/main/resources/db/acl',
     'backend/src/main/java/ru/safeai/gateway/erasure',
     'backend/src/test/java/ru/safeai/gateway/erasure',
 )
 FILES = (
+    'infra/identity-lab/lab.py', 'infra/identity-lab/compose.yml', 'infra/identity-lab/realm.json',
+    'infra/identity-lab/bao.hcl', 'infra/identity-lab/message_live.py', 'infra/identity-lab/message_transit.py',
+    'infra/identity-lab/message_policy.py', 'infra/identity-lab/message_policy_test.py',
+    'infra/identity-lab/message_transit_test.py', '.github/scripts/test_message_live.py',
     'attestation-service/run.sh', 'attestation-service/maven.sh', 'attestation-service/pom.xml',
     'attestation-service/Dockerfile', 'attestation-service/Dockerfile.dockerignore',
     'attestation-service/verify_package.py', 'attestation-service/test_inventory_v111_e2e.py',
@@ -24,6 +31,43 @@ FILES = (
     'attestation-service/test_permit_openbao.py', 'backend/mvnw', 'backend/.mvn/wrapper/maven-wrapper.properties',
     'attestation-service/stepup_live_lab.py', 'backend/pom.xml',
     'backend/src/main/java/ru/safeai/gateway/chat/service/ChatErasureLimits.java',
+    'backend/src/main/java/ru/safeai/gateway/common/db/DatabaseMigrationMain.java',
+    'backend/src/main/java/ru/safeai/gateway/common/db/RuntimeAclPolicy.java',
+    'backend/src/test/resources/erasure-pending/message-worker.sql',
+    'backend/src/test/resources/erasure-pending/message-resource-source.sql',
+    'backend/src/test/resources/erasure-pending/message-identity-source.sql',
+    'backend/src/test/resources/erasure-pending/message-review-source.sql',
+    'backend/src/test/resources/erasure-pending/message-unified-worker.sql',
+    '.github/scripts/check-message-unified-reports.py', '.github/scripts/test_message_unified_reports.py',
+    '.github/scripts/run-message-unified-acceptance.sh', '.github/scripts/run-message-authority-acceptance.sh',
+    '.github/scripts/run-message-worker-acceptance.sh',
+    '.github/scripts/run-message-api-acceptance.sh',
+    'frontend/src/test/messageWire.contract.ts', 'frontend/src/test/vitest.message-wire.config.ts',
+    'backend/src/main/java/ru/safeai/gateway/chat/controller/MessageErasureController.java',
+    'backend/src/main/java/ru/safeai/gateway/chat/service/MessageErasureInventory.java',
+    'backend/src/main/java/ru/safeai/gateway/chat/service/MessageErasureRequests.java',
+    'backend/src/main/java/ru/safeai/gateway/chat/repository/ChatTurnMutexRepository.java',
+    'backend/src/test/java/ru/safeai/gateway/chat/service/MessageErasureAccessTest.java',
+    'backend/src/test/java/ru/safeai/gateway/chat/service/MessageErasureHttpIT.java',
+    'backend/src/test/java/ru/safeai/gateway/chat/service/MessageErasureInventoryIT.java',
+    'frontend/src/features/chat/controller/ChatConversationMessages.tsx',
+    'frontend/src/features/chat/controller/MessageErasure.tsx',
+    'frontend/src/features/chat/controller/MessageErasure.css',
+    'frontend/src/features/chat/controller/MessageErasure.test.tsx',
+    'frontend/src/features/chat/api/messageErasure.ts',
+    'frontend/src/features/chat/api/messageErasure.test.ts',
+    'frontend/src/features/chat/ui/ChatMessageViews.tsx',
+    'frontend/e2e/tests/message-erasure.spec.cjs',
+    'frontend/package.json',
+    'frontend/package-lock.json',
+    '.github/scripts/check-message-resource-reports.py', '.github/scripts/test_message_resource_source.py',
+    'backend/src/test/java/ru/safeai/gateway/common/db/DatabaseMigrationMainTest.java',
+    'backend/src/test/java/ru/safeai/gateway/common/db/RuntimeAclPolicyTest.java',
+    'backend/src/test/java/ru/safeai/gateway/migration/FlywaySequentialUpgradeIT.java',
+    'backend/src/test/java/ru/safeai/gateway/testsupport/PostgresTestMigrationBootstrap.java',
+    '.github/scripts/test_message_erasure_v113.py',
+    'infra/scripts/apply-local-runtime-acl.sh',
+    'infra/scripts/check-local-execution-authority-preflight.sh',
     'backend/src/test/java/ru/safeai/gateway/common/db/ChatExecutionV106MigrationIT.java',
     'backend/src/test/java/ru/safeai/gateway/chat/integration/ChatContentErasureV86IntegrationTest.java',
     'backend/src/test/java/ru/safeai/gateway/chat/integration/ChatErasureBatchBoundaryV86IntegrationTest.java',
@@ -97,13 +141,18 @@ def unique_object(items):
     return result
 
 
-def commands(scope: str, java_log: Path | None, psql_log: Path | None,
-             maven_log: Path | None) -> list[list[str]]:
+def commands(scope: str, java_log: Optional[Path], psql_log: Optional[Path],
+             maven_log: Optional[Path]) -> list[list[str]]:
     require(scope in ('backend', 'attestation', 'full'), 'Invalid gate scope')
     result = []
     if scope in ('backend', 'full'):
         result.extend([
             ['.github/scripts/check-v111-inventory-reports.py', 'backend/target/surefire-reports', '--full'],
+            ['.github/scripts/check-message-resource-reports.py', 'backend/target/surefire-reports'],
+            ['.github/scripts/check-message-unified-reports.py', 'backend/target/surefire-reports'],
+            ['.github/scripts/check-message-unified-reports.py', 'backend/target/surefire-reports', '--authority'],
+            ['.github/scripts/check-message-unified-reports.py', 'backend/target/surefire-reports', '--worker'],
+            ['.github/scripts/check-message-unified-reports.py', 'backend/target/surefire-reports', '--api'],
             ['.github/scripts/check-maven-reports.py', 'standard'],
             ['.github/scripts/check-backend-test-discovery.py'],
             ['.github/scripts/check-backend-coverage.py', '--check'],
@@ -126,10 +175,24 @@ PERMIT_MARKERS = (
     'SIGNING OUTCOME OFFLINE PASS: 10 checks; simulated journal; no released PERMIT',
     'SIGNING JOURNAL HARDENING OFFLINE PASS: 8 checks; mocked JDBC boundaries; no PERMIT',
     'SIGNING JOURNAL VERIFICATION OFFLINE PASS: 4 checks; real Ed25519; post-commit confirmation; no PERMIT',
+    'CONFIRMED ISSUER OFFLINE PASS: 27 checks; simulated sources and journal; no released PERMIT',
+    'DURABLE TRUST FLOOR OFFLINE PASS: 23 checks; signed witness; fresh JVM; no released PERMIT',
+    'CANONICAL BRIDGE OFFLINE PASS: 12 checks; simulated identity and DB; signed sources; no released PERMIT',
+    'CANONICAL WITNESS PUBLICATION PASS: 35 checks; separate witness JVM, signed CAS and durable floor; simulated source observations; no PERMIT',
+    'CANONICAL MFA ADMISSION PASS: 22 checks; signed RSA/Ed25519, simulated realm and event rows; no PERMIT',
+    'CANONICAL IDENTITY SOURCE PASS: 14 checks; signed V2 source, simulated event rows and signer; no PERMIT',
+    'CANONICAL ATTEMPT PASS: 9 scenarios including 8 concurrent callers; simulated MFA, KMS and journal; no released PERMIT',
+    'CANONICAL PROCESS PASS: V2; separate JVM; simulated Transit; no released PERMIT',
+    'MESSAGE PERMIT LAB OFFLINE PASS: real Ed25519; fail-closed local replay ledger; no released PERMIT',
+    'MESSAGE JOURNAL OFFLINE PASS: exact source commitment; precision; distinct data sources; no PERMIT',
     'OPENBAO ACL PASS: 17 denied operations; no key export, rotation, cross-purpose sign or token creation',
     'PERMIT BOUNDARY LIVE JAVA PASS: dedicated lab key; strict bundle; no PERMIT',
     'OPENBAO ISSUER CORE ACL PASS: 11 denied operations; separate key and token',
     'ISSUER CORE LIVE JAVA PASS: isolated key; canonical test envelope verified; no released PERMIT',
+    'CANONICAL TRANSIT LIVE PASS: V2; separate JVM; OpenBao; synthetic frame; no released PERMIT',
+    'MESSAGE PERMIT LAB LIVE PASS: isolated OpenBao key; signed envelope; local replay barrier; no released PERMIT',
+    'MESSAGE JOURNAL JDBC LIVE PASS: exact witness; real OpenBao; committed start; concurrent replay; revocation; acknowledgement loss; no PERMIT',
+    'MESSAGE JOURNAL CRASH RESTORE PASS: two JVM halts; PostgreSQL crash; exact dump restore; cross-purpose replay denied; no PERMIT',
     'DURABLE ISSUER ACL PASS: dedicated reserver; no raw journal mutation',
     'DURABLE ISSUER CASE PASS: success and fresh JVM replay; 1 reservation; 11 refs; one KMS call',
     'DURABLE ISSUER CASE PASS: concurrent collision; 1 reservation; 11 refs; one KMS call',
@@ -147,6 +210,8 @@ PERMIT_MARKERS = (
     'SIGNING OUTCOME CASE PASS: terminal acknowledgement loss; verified observation only',
     'SIGNING OUTCOME RECONCILIATION PASS: expired incomplete; concurrent writer/reconciler; one terminal; late verified denied',
     'SIGNING OUTCOME RESTORE PASS: exact reservation and outcome ledgers; no replay',
+    'CANONICAL MFA ADMISSION JDBC LIVE PASS: actual V6/V8; exact pair; fresh read; wrong hold, pin and secret denied; no PERMIT',
+    'CANONICAL IDENTITY JDBC LIVE PASS: actual V6/V8; signed identity; wrong secret and reader revocation denied; test IdP and keys; no PERMIT',
     'SIGNING JOURNAL HARDENING LIVE PASS: verifier role; composite FK; commit visibility; bounded discovery; ACL drift; lock timeout; PostgreSQL crash recovery; no PERMIT',
     'SIGNING JOURNAL V7 LIVE PASS: bounded confirmations; reserve ACL and key gate; exact restored functions and constraints; no PERMIT',
     'OPENBAO SIGNING OUTCOME LIVE PASS: 10 reservations; 110 refs; 8 starts; 3 verified; 1 denied; 6 unknown; 6 KMS calls; no released PERMIT',
@@ -155,7 +220,7 @@ PERMIT_MARKERS = (
 )
 
 
-def verify_permit_log(path: Path | None) -> None:
+def verify_permit_log(path: Optional[Path]) -> None:
     if path is None:
         raise ValueError('OpenBao boundary acceptance log is required')
     require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 65536,

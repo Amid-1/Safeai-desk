@@ -1,20 +1,65 @@
 #!/usr/bin/env python3
 """Isolated filesystem tests. Never read /run/secrets or real credentials."""
 import fcntl
+import getpass
 import importlib.util
+import io
 import os
 from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
+import warnings
 
 spec = importlib.util.spec_from_file_location(
     "rotation", Path(__file__).with_name("rotate-provider-secret.py"))
+if spec is None or spec.loader is None:
+    raise ImportError("Cannot load rotation script")
 rotation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rotation)
 
 OLD = b"sk-fixture-old-0123456789"
 NEW = b"sk-fixture-new-0123456789"
+
+
+class KeyInputTest(unittest.TestCase):
+    def test_stdin_is_bounded_and_never_prompts(self):
+        limit = rotation.MAX_BYTES + 2
+        with patch("sys.stdin") as source, patch("getpass.getpass") as prompt:
+            source.buffer = io.BytesIO(b"x" * (limit + 1))
+            raw = rotation.read_key(from_stdin=True)
+            self.assertEqual(len(raw), limit)
+            self.assertEqual(source.buffer.read(), b"x")
+            with self.assertRaises(ValueError):
+                rotation.validate_key(raw)
+            prompt.assert_not_called()
+
+    def test_prompt_requires_both_terminals(self):
+        with patch("sys.stdin") as source, patch("sys.stderr") as errors, \
+                patch("getpass.getpass", return_value=NEW.decode("ascii")) as prompt:
+            for input_tty, error_tty in ((True, False), (False, True), (False, False)):
+                source.isatty.return_value = input_tty
+                errors.isatty.return_value = error_tty
+                with self.assertRaises(ValueError):
+                    rotation.read_key(from_stdin=False)
+            prompt.assert_not_called()
+            source.isatty.return_value = errors.isatty.return_value = True
+            self.assertEqual(rotation.read_key(from_stdin=False), NEW)
+            prompt.assert_called_once()
+
+    def test_unsafe_prompt_blocks_rotation(self):
+        def unsafe_prompt(_prompt: str) -> str:
+            warnings.warn("Cannot hide input", getpass.GetPassWarning)
+            return NEW.decode("ascii")
+
+        with patch("sys.argv", ["rotate-provider-secret.py", "openai"]), patch("os.geteuid", return_value=0), \
+                patch("sys.stdin") as source, patch("sys.stderr") as errors, \
+                patch("getpass.getpass", side_effect=unsafe_prompt), patch.object(rotation, "rotate") as replace:
+            source.isatty.return_value = errors.isatty.return_value = True
+            self.assertEqual(rotation.main(), 1)
+            replace.assert_not_called()
+            self.assertNotIn(NEW.decode("ascii"), str(errors.write.call_args_list))
 
 
 class RotationTest(unittest.TestCase):

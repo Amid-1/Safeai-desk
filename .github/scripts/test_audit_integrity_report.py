@@ -9,15 +9,19 @@ import test_audit_checkpoint_archive as fixtures
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'infra/scripts/audit-integrity-report.py'
 SPEC = importlib.util.spec_from_file_location('report', SCRIPT)
+if SPEC is None or SPEC.loader is None:
+    raise ImportError(f"Cannot load regression test target: {SCRIPT}")
 report = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(report)
 
 
 class ReportTest(unittest.TestCase):
-    def setUp(self):
+    # unittest fixture lifecycle; not a constructor or a user-defined name.
+    # noinspection PyPep8Naming,PyAttributeOutsideInit
+    def setUp(self) -> None:
         self.fixture = fixtures.ArchiveTest()
-        self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
@@ -31,7 +35,22 @@ class ReportTest(unittest.TestCase):
             args.output.write_bytes(fixtures.manifest(rows, args.previous_sha256, report.archive.now()).data)
 
         with patch.object(report.checkpoint, 'capture', capture):
-            return report.compare(f.store, f.pin, f.trust, 'psql', self.fingerprint)
+            result = report.compare(f.store, f.pin, f.trust, 'psql', self.fingerprint)
+        return result
+
+    def test_nested_fixture_cleanup_registered_before_setup(self):
+        cleaned: list[bool] = []
+
+        def failing_setup(fixture: unittest.TestCase) -> None:
+            fixture.addCleanup(cleaned.append, True)
+            raise RuntimeError("fixture setup failed")
+        with patch.object(fixtures.ArchiveTest, "setUp", failing_setup):
+            nested = ReportTest("test_verified_pending_deleted_and_changed")
+            result = unittest.TestResult()
+            nested.run(result)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("fixture setup failed", result.errors[0][1])
+        self.assertEqual(cleaned, [True])
 
     def test_verified_pending_deleted_and_changed(self):
         f = self.fixture

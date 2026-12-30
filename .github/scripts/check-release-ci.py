@@ -10,6 +10,12 @@ REQUIRED = {
     "Usage PostgreSQL / performance SLA",
     "Архитектура, ESLint, тесты и сборка",
     "Dockerfiles, Compose и image scan",
+    # Transition HOLD: do not remove legacy CodeQL evidence until a reviewed migration is accepted.
+    "SAST / backend-java",
+    "SAST / attestation-java",
+    "SAST / frontend-and-workflows",
+    "Dependencies / all advisories (OSV)",
+    "Secrets / Gitleaks",
     "CodeQL / java-kotlin",
     "CodeQL / attestation-java",
     "Attestation Java and PostgreSQL security",
