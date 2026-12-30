@@ -59,9 +59,11 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Изолированная приёмка V117: Flyway, реальный Transit OpenBao, настоящие версии S3
@@ -93,12 +95,16 @@ class KnowledgeSignedWorkerIT {
     @Container
     static final PostgreSQLContainer DB = new PostgreSQLContainer("pgvector/pgvector:pg16")
             .withDatabaseName("safeai_test").withUsername("safeai").withPassword(UUID.randomUUID().toString());
+    // Жизненным циклом контейнера управляет расширение JUnit Testcontainers.
     @Container
+    @SuppressWarnings("resource")
     static final GenericContainer<?> BAO = new GenericContainer<>(DockerImageName.parse("openbao/openbao:2.7.3"))
             .withEnv("BAO_DEV_ROOT_TOKEN_ID", ROOT_TOKEN)
             .withCommand("server", "-dev", "-dev-listen-address=0.0.0.0:8200")
             .withExposedPorts(8200).waitingFor(Wait.forHttp("/v1/sys/health").forPort(8200).forStatusCode(200));
+    // Жизненным циклом контейнера управляет расширение JUnit Testcontainers.
     @Container
+    @SuppressWarnings("resource")
     static final GenericContainer<?> S3 = new GenericContainer<>(
             DockerImageName.parse("pgsty/silo:RELEASE.2026-10-18T00-00-00Z"))
             .withEnv("MINIO_ROOT_USER", S3_ACCESS).withEnv("MINIO_ROOT_PASSWORD", S3_SECRET)
@@ -118,6 +124,8 @@ class KnowledgeSignedWorkerIT {
     }
 
     private static JsonNode bao(String token, String path, Map<String, ?> body) throws Exception {
+        // X-Vault-Token — официальный заголовок аутентификации OpenBao.
+        //noinspection UastIncorrectHttpHeaderInspection
         var builder = HttpRequest.newBuilder(URI.create("http://" + BAO.getHost() + ":" + BAO.getMappedPort(8200)
                 + "/v1/" + path)).timeout(Duration.ofSeconds(10)).header("X-Vault-Token", token);
         if (body != null) {
@@ -131,13 +139,20 @@ class KnowledgeSignedWorkerIT {
         }
     }
 
+    /** Обязательное строковое поле: отсутствующие, пустые и нестроковые значения недопустимы. */
+    private static String requiredText(JsonNode node, String field) {
+        return node.stringValueOpt()
+                .filter(value -> !value.isBlank())
+                .orElseThrow(() -> new IllegalStateException("Invalid OpenBao response field: " + field));
+    }
+
     private static synchronized void startKeys() throws Exception {
         if (issuer != null) return;
         if (!BAO.isRunning()) BAO.start();
         bao(ROOT_TOKEN, "sys/mounts/transit", Map.of("type", "transit"));
         bao(ROOT_TOKEN, "transit/keys/knowledge", Map.of("type", "ed25519", "exportable", false));
-        String rawKey = bao(ROOT_TOKEN, "transit/keys/knowledge", null)
-                .path("data").path("keys").path("1").path("public_key").asText();
+        String rawKey = requiredText(bao(ROOT_TOKEN, "transit/keys/knowledge", null)
+                .path("data").path("keys").path("1").path("public_key"), "public_key");
         byte[] raw = Base64.getDecoder().decode(rawKey.replace("-----BEGIN PUBLIC KEY-----", "")
                 .replace("-----END PUBLIC KEY-----", "").replaceAll("\\s", ""));
         if (raw.length == 32) {
@@ -149,9 +164,9 @@ class KnowledgeSignedWorkerIT {
         issuer = Base64.getEncoder().encodeToString(raw);
         bao(ROOT_TOKEN, "sys/policies/acl/knowledge-drill", Map.of("policy",
                 "path \"transit/sign/knowledge\" { capabilities = [\"update\"] }"));
-        transitToken = bao(ROOT_TOKEN, "auth/token/create", Map.of(
+        transitToken = requiredText(bao(ROOT_TOKEN, "auth/token/create", Map.of(
                 "policies", List.of("knowledge-drill"), "no_default_policy", true, "ttl", "10m"))
-                .path("auth").path("client_token").asText();
+                .path("auth").path("client_token"), "client_token");
         new KnowledgeSignedPermit.Trust("isolated", "knowledge", 1, 1, issuer, approverPin());
     }
 
@@ -240,11 +255,14 @@ class KnowledgeSignedWorkerIT {
     private void sign(JdbcTemplate verifier, UUID operation, UUID request, boolean validApproval) throws Exception {
         UUID nonce = UUID.randomUUID();
         long issued = Instant.now().getEpochSecond(), expires = issued + 240;
-        String plan = verifier.queryForObject("SELECT knowledge_guard.plan(?,?,?,?,?)",
-                String.class, operation, request, nonce, issued, expires);
-        assertThat(plan).startsWith("SAFEAI-KNOWLEDGE-LAB-1|");
+        String plan = Objects.requireNonNull(
+                verifier.queryForObject("SELECT knowledge_guard.plan(?,?,?,?,?)",
+                        String.class, operation, request, nonce, issued, expires),
+                "Missing Knowledge signing plan");
+        String labPrefix = "SAFEAI-KNOWLEDGE-LAB-1|";
+        assertThat(plan).startsWith(labPrefix);
         String body = "SAFEAI-KNOWLEDGE-PERMIT-2|isolated|knowledge|1|" + issuer + "|"
-                + plan.substring(plan.indexOf('|') + 1) + "|1|" + approverPin();
+                + plan.substring(labPrefix.length()) + "|1|" + approverPin();
         byte[] bytes = body.getBytes(StandardCharsets.US_ASCII);
         var sig = Signature.getInstance("Ed25519");
         sig.initSign(APPROVER.getPrivate());
@@ -257,13 +275,26 @@ class KnowledgeSignedWorkerIT {
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         assertThat(verifier.queryForObject(record, String.class, operation, request, nonce, issued, expires,
                 body, approval, null)).isEqualTo(digest);
-        String signed = bao(transitToken, "transit/sign/knowledge",
+        String signed = requiredText(bao(transitToken, "transit/sign/knowledge",
                 Map.of("input", Base64.getEncoder().encodeToString(bytes), "key_version", 1))
-                .path("data").path("signature").asText();
+                .path("data").path("signature"), "signature");
         assertThat(signed).startsWith("vault:v1:");
         byte[] signature = Base64.getDecoder().decode(signed.substring("vault:v1:".length()));
         assertThat(verifier.queryForObject(record, String.class, operation, request, nonce, issued, expires,
                 body, approval, signature)).isEqualTo(digest);
+    }
+
+    @Test
+    void rejectsMalformedOpenBaoResponseFields() {
+        for (String body : List.of("{}", "{\"value\":null}", "{\"value\":42}",
+                "{\"value\":true}", "{\"value\":[]}", "{\"value\":{}}",
+                "{\"value\":\"\"}", "{\"value\":\"   \"}")) {
+            JsonNode field = JSON.readTree(body).path("value");
+            assertThatThrownBy(() -> requiredText(field, "value"))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+        assertThat(requiredText(JSON.readTree("{\"value\":\"vault:v1:example\"}").path("value"), "value"))
+                .isEqualTo("vault:v1:example");
     }
 
     @Test
