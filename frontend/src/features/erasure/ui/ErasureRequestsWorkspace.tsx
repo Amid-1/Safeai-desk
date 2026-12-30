@@ -1,5 +1,6 @@
 // frontend/src/features/erasure/ui/ErasureRequestsWorkspace.tsx
 import {useCallback, useEffect, useRef, useState} from 'react'
+import {AccountImpact} from './AccountImpact'
 import ConfirmDialog from '../../../shared/ui/ConfirmDialog'
 import {useLocation} from 'react-router-dom'
 import {parseContextTarget, type ContextTarget} from '../../../shared/ui/erasureContextTarget'
@@ -339,6 +340,7 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                         <p className="erasure-muted">Показаны первые 100 доступных документов.</p>
                     </>}
                     {pickerError && <div role="alert" className="erasure-error">{pickerError}</div>}
+                    {type === 'USER_ACCOUNT' && !user.roles.includes('SUPER_ADMIN') && <AccountImpact/>}
                     {!preview && (
                         <button type="button" disabled={!valid || pending}
                                 onClick={() => void run(async () => {
