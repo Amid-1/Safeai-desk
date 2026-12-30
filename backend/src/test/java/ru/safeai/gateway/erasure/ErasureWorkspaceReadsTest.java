@@ -281,4 +281,26 @@ class ErasureWorkspaceReadsTest {
                 .replaceAll("\\s*,\\s*", ",")
                 .trim();
     }
+
+    @Test
+    void executionScopeIsServerBound() {
+        var db = new CapturingJdbc();
+        var org = UUID.randomUUID();
+        when(actor.getOrganizationId()).thenReturn(org);
+        when(authority.liveRoles(actor)).thenReturn(List.of("ADMIN"));
+        var service = new ErasureWorkspaceReads(db, authority, reviews, true, false);
+        assertEquals("TENANT", service.executions(actor, "CHAT", "BLOCKED_BY_RETENTION", 1).scope());
+        assertTrue(db.sql.contains("AND x.organization_id = ?"));
+        assertArrayEquals(new Object[]{org, "CHAT", "BLOCKED_BY_RETENTION", 26, 25}, db.args);
+        assertThrows(BadRequestException.class, () -> service.executions(actor, "ALL", "UNKNOWN", 0));
+        assertThrows(BadRequestException.class, () -> service.executions(actor, "ALL", "ALL", -1));
+        when(authority.liveRoles(actor)).thenReturn(List.of("SUPER_ADMIN"));
+        assertThrows(ForbiddenOperationException.class, () -> service.executions(actor, "ALL", "ALL", 0));
+        when(authority.platformSuperAdmin(actor)).thenReturn(true);
+        assertEquals("PLATFORM", service.executions(actor, "ALL", "DONE", 0).scope());
+        assertFalse(db.sql.contains("AND x.organization_id = ?"));
+        assertTrue(db.sql.contains("completed_at IS NOT NULL"));
+        when(authority.liveRoles(actor)).thenReturn(List.of("USER"));
+        assertThrows(ForbiddenOperationException.class, () -> service.executions(actor, "ALL", "ALL", 0));
+    }
 }

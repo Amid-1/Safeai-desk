@@ -55,4 +55,13 @@ public class ErasureWorkspaceController {
             @RequestParam(name="query",defaultValue="") String query, @RequestParam(name="page",defaultValue="0") int page) {
         return reads.history(actor,query,page);
     }
+
+    @GetMapping("/api/admin/erasure/executions")
+    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    public ErasureWorkspaceReads.ExecutionPage executions(@AuthenticationPrincipal SafeAiUserPrincipal actor,
+            @RequestParam(name="resource",defaultValue="ALL") String resource,
+            @RequestParam(name="state",defaultValue="ALL") String state,
+            @RequestParam(name="page",defaultValue="0") int page) {
+        return reads.executions(actor, resource, state, page);
+    }
 }

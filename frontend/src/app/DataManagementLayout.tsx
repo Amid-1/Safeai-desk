@@ -40,6 +40,7 @@ export default function DataManagementLayout() {
                         <DataManagementIcon name="inbox"/>Заявки<DataManagementIcon name="lock"/>
                     </span>}
                 {capabilities?.reviewQueue && <NavLink to="/admin/erasure/requests"><DataManagementIcon name="review"/>Согласования{counts?.reviewCount != null && counts.reviewCount > 0 && <span className="erasure-menu-count" title="Ожидают решения, кроме собственных заявок">{counts.reviewCount}</span>}</NavLink>}
+                {(capabilities?.platform || capabilities?.tenantRegistry) && <NavLink to="/admin/erasure/executions"><DataManagementIcon name="history"/>Журнал исполнения</NavLink>}
                 {platform && <NavLink to="/admin/retention"><DataManagementIcon name="database"/>Политика хранения</NavLink>}
                 {(capabilities?.platform || capabilities?.reviewQueue) &&
                     <NavLink to="/admin/erasure/history"><DataManagementIcon name="history"/>История изменений</NavLink>}

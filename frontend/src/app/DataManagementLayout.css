@@ -72,3 +72,11 @@
 .lifecycle-actions article { border-top:1px solid #dfe6ef; padding-top:16px; }
 .lifecycle-actions a { color:#234fc4; font-weight:600; }
 .lifecycle-actions article p { color:#52637b; font-size:14px; line-height:1.55; margin:8px 0 0; }
+.execution-tools { display:flex; flex-wrap:wrap; align-items:end; gap:16px; margin:24px 0; }
+.execution-tools label { display:grid; gap:6px; font-size:14px; font-weight:600; }
+.execution-tools select { background:white; border:1px solid var(--safeai-line); border-radius:9px; padding:10px; }
+.execution-tools a { color:var(--safeai-blue); margin:0 0 10px auto; }
+.execution-log [data-state] { font-weight:600; color:var(--safeai-blue); }
+.execution-log :is([data-state="BLOCKED_BY_RETENTION"],[data-state="NEEDS_REVIEW"]) { color:var(--safeai-warning); }
+.execution-log :is([data-state="DELETED"],[data-state="ERASED"]) { color:var(--safeai-success); }
+.execution-log td small { display:block; overflow-wrap:anywhere; }

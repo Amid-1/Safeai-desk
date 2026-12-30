@@ -137,6 +137,62 @@ public class ErasureWorkspaceReads {
         return cap.platform();
     }
 
+    public record Execution(UUID operationId, String organization, String resource, String state,
+                            int attempts, Instant updatedAt, Instant completedAt) {}
+    public record ExecutionPage(String scope, List<Execution> items, boolean hasNext) {}
+
+    /** Current operation states only. Never expose content, user IDs, leases or error payloads. */
+    @Transactional
+    public ExecutionPage executions(SafeAiUserPrincipal actor, String resource, String state, int page) {
+        boolean platform = registryPlatform(actor);
+        if (page < 0 || page > 10000 || resource == null || state == null
+                || !Set.of("ALL", "CHAT", "DOCUMENT", "BASE").contains(resource)
+                || !Set.of("ALL", "ACTIVE", "BLOCKED_BY_RETENTION", "NEEDS_REVIEW", "DONE", "CANCELLED").contains(state)) {
+            throw new BadRequestException("Некорректный фильтр операций.");
+        }
+        String sql = """
+                SELECT x.id, o.name AS organization, x.resource, x.state, x.attempts, x.updated_at, x.completed_at
+                FROM (
+                  SELECT id, organization_id, 'CHAT' AS resource, state, attempts, updated_at, completed_at
+                  FROM public.chat_erasure_operations_v86
+                  UNION ALL
+                  SELECT id, organization_id, 'DOCUMENT', state, attempts, updated_at, completed_at
+                  FROM public.knowledge_document_deletions_v78
+                  UNION ALL
+                  SELECT id, organization_id, 'BASE', state, attempts, updated_at, completed_at
+                  FROM public.knowledge_base_deletions_v82
+                ) x JOIN public.organizations o ON o.id = x.organization_id WHERE true
+                """;
+        List<Object> args = new ArrayList<>();
+        if (!platform) {
+            sql += " AND x.organization_id = ?";
+            args.add(actor.getOrganizationId());
+        }
+        if (!"ALL".equals(resource)) {
+            sql += " AND x.resource = ?";
+            args.add(resource);
+        }
+        switch (state) {
+            case "ALL" -> { }
+            case "ACTIVE" -> sql += " AND x.state IN ('ERASING','DELETING')";
+            case "DONE" -> sql += " AND x.state IN ('ERASED','DELETED') AND x.completed_at IS NOT NULL";
+            default -> {
+                sql += " AND x.state = ?";
+                args.add(state);
+            }
+        }
+        args.add(PAGE_SIZE + 1);
+        args.add(page * PAGE_SIZE);
+        var rows = jdbc.query(sql + " ORDER BY x.updated_at DESC, x.resource, x.id LIMIT ? OFFSET ?", (rs, i) -> {
+            var completed = rs.getTimestamp("completed_at");
+            return new Execution(rs.getObject("id", UUID.class), rs.getString("organization"),
+                    rs.getString("resource"), rs.getString("state"), rs.getInt("attempts"),
+                    rs.getTimestamp("updated_at").toInstant(), completed == null ? null : completed.toInstant());
+        }, args.toArray());
+        return new ExecutionPage(platform ? "PLATFORM" : "TENANT",
+                List.copyOf(rows.subList(0, Math.min(PAGE_SIZE, rows.size()))), rows.size() > PAGE_SIZE);
+    }
+
     @Transactional
     public RegistrySummary registrySummary(SafeAiUserPrincipal actor) {
         boolean platform = registryPlatform(actor);
