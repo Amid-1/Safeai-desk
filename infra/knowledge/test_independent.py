@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -18,7 +19,7 @@ class Signing(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.cfg = dict(key="knowledge", deployment="eu", version=2, revision=1, journal=tmp.name)
+        self.cfg: dict[str, Any] = dict(key="knowledge", deployment="eu", version=2, revision=1, journal=tmp.name)
         for name in ("issuer", "approver"):
             key = self.root / name
             subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
@@ -122,7 +123,8 @@ class Signing(unittest.TestCase):
 
 
 class Replica(unittest.TestCase):
-    def scan(self, pages, upload=False):
+    @staticmethod
+    def scan(pages: list[Any], upload: bool = False) -> None:
         with patch.object(audit.recovery, "aws", side_effect=pages):
             audit.scan({"bucket":"copy"}, "target", upload, time.time()+30)
 
@@ -155,6 +157,7 @@ class TransitHTTPS(unittest.TestCase):
     def test_https_contract(self):
         import http.server
         import ssl
+        import socket
         import threading
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -172,6 +175,8 @@ class TransitHTTPS(unittest.TestCase):
                 def log_message(self, *args):
                     pass
 
+                # HTTPServer requires this exact standard-library method name.
+                # noinspection PyPep8Naming
                 def do_POST(self):
                     sent.append((self.path, self.headers["X-Vault-Token"],
                                  json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
@@ -181,7 +186,11 @@ class TransitHTTPS(unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(json.dumps({"data": {"signature": value}}).encode())
 
-            with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+            def request_handler(connection: socket.socket, client_address: tuple[str, int],
+                                http_server: http.server.HTTPServer) -> http.server.BaseHTTPRequestHandler:
+                return Handler(connection, client_address, http_server)
+
+            with http.server.HTTPServer(("127.0.0.1", 0), request_handler) as server:
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                 context.load_cert_chain(ca, key)
                 server.socket = context.wrap_socket(server.socket, server_side=True)

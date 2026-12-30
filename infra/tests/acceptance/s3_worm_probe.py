@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/infra/tests/acceptance/s3_worm_probe.py
 """Доказательство реального S3 Object Lock + Legal Hold на ОТДЕЛЬНОМ staging-bucket.
 
 Создаёт единственную короткоживущую COMPLIANCE-версию, которую нельзя удалить
@@ -13,15 +14,25 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Any, Literal, overload
 
 
-def aws(*args: str, allowed_failure=False) -> dict | tuple[bool,str]:
+@overload
+def aws(*args: str, allowed_failure: Literal[False] = False) -> dict[str, Any]: ...
+
+@overload
+def aws(*args: str, allowed_failure: Literal[True]) -> tuple[bool, str]: ...
+
+def aws(*args: str, allowed_failure: bool = False) -> dict[str, Any] | tuple[bool, str]:
     proc = subprocess.run(['aws', *args, '--output', 'json'], text=True, capture_output=True)
     if allowed_failure:
         return proc.returncode == 0, (proc.stderr or '')[:300]
     if proc.returncode:
         raise RuntimeError(f'AWS CLI failed for {args[0]} {args[1] if len(args)>1 else ""}: {proc.stderr[:400]}')
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    value = json.loads(proc.stdout) if proc.stdout.strip() else {}
+    if not isinstance(value, dict):
+        raise RuntimeError("AWS CLI returned a non-object JSON result")
+    return value
 
 
 def main() -> None:
@@ -50,10 +61,10 @@ def main() -> None:
         def put(key: str, *extra: str) -> str:
             response=aws('s3api','put-object','--bucket',bucket,'--key',prefix+key,'--body',body,*extra)
             version=response.get('VersionId')
-            if not version or version=='null':
+            if not isinstance(version, str) or not version or version=='null':
                 raise RuntimeError('S3 не возвратил VersionId: тест не может доказывать WORM')
             return version
-        def delete(key: str, version: str):
+        def delete(key: str, version: str) -> tuple[bool, str]:
             return aws('s3api','delete-object','--bucket',bucket,'--key',prefix+key,'--version-id',version,allowed_failure=True)
         control=put('control.txt')
         ok,err=delete('control.txt',control)

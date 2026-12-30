@@ -2,8 +2,14 @@
 -- Minimal projections for the isolated restore drill.
 ALTER TABLE knowledge_erasure_commit_outbox_v89 ADD kind text DEFAULT 'DOCUMENT',
  ADD state text DEFAULT 'DELIVERED', ADD delivered_at timestamptz DEFAULT now();
-UPDATE knowledge_document_deletions_v78 SET state='DELETED';
-DELETE FROM knowledge_document_versions;
+-- Only the isolated drill's completed document operations are materialized here.
+UPDATE knowledge_document_deletions_v78 SET state='DELETED' WHERE state='DELETING';
+DELETE FROM knowledge_document_versions v
+USING knowledge_document_deletions_v78 d
+WHERE v.organization_id=d.organization_id
+  AND v.knowledge_base_id=d.knowledge_base_id
+  AND v.document_id=d.document_id
+  AND d.state='DELETED';
 CREATE TABLE knowledge_bases(id uuid);
 CREATE TABLE knowledge_documents(id uuid,knowledge_base_id uuid);
 CREATE TABLE knowledge_document_chunks(document_id uuid,knowledge_base_id uuid);

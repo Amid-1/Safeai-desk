@@ -1,3 +1,4 @@
+# SafeAI-Desk/infra/identity-lab/message_transit_test.py
 """Offline R3b Transit controls. Synthetic OpenBao responses and private temporary pins."""
 import base64
 import io

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/tools/ide/setup_ide.py
 """Check the local Attestation IDE prerequisites without executing project code."""
 import argparse
 import os
@@ -59,9 +60,11 @@ def resolve_java_tool(tool: str, java_home: str | None) -> str:
     if java_home:
         candidate = str(Path(java_home) / "bin" / executable)
     else:
-        candidate = shutil.which(executable)
+        # shutil.which receives a str, not a PathLike (including Python 3.10/Windows).
+        # noinspection PyCompatibility
+        candidate = shutil.which(str(executable))
 
-    if candidate is None or not Path(candidate).is_file():
+    if not isinstance(candidate, str) or not Path(candidate).is_file():
         raise ValueError(
             f"{tool} missing: configure a complete JDK 21 (JAVA_HOME or PATH)"
         )
@@ -117,7 +120,7 @@ def create_venv(root: Path) -> Path:
         raise ValueError(".venv has tracked files or Git check failed")
     # Exclusive directory creation also rejects an existing path at this point.
     destination.mkdir()
-    venv.EnvBuilder(with_pip=False).create(destination)
+    venv.EnvBuilder(with_pip=False).create(str(destination))
     return destination / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 

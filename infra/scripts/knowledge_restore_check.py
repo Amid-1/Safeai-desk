@@ -7,6 +7,9 @@ import json
 import subprocess
 from pathlib import Path
 from uuid import UUID
+from collections.abc import Iterable, Mapping
+
+ReceiptBinding = list[str | int | None]
 
 SQL = """
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -54,16 +57,16 @@ def unique(items):
     return result
 
 
-def identifier(value):
+def identifier(value: object) -> str:
     if not isinstance(value, str) or not UUID(value).int or str(UUID(value)) != value:
         raise ValueError("invalid identifier")
     return value
 
 
-def load_receipts(raw, pin):
+def load_receipts(raw: bytes, pin: str) -> dict[str, ReceiptBinding]:
     if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), pin):
         raise ValueError("export digest mismatch")
-    receipts = {}
+    receipts: dict[str, ReceiptBinding] = {}
     for line in raw.decode("utf-8").splitlines():
         obj = json.loads(line, object_pairs_hook=unique)
         if type(obj["schemaVersion"]) is not int or obj["schemaVersion"] != 1:
@@ -73,7 +76,7 @@ def load_receipts(raw, pin):
         op = identifier(obj["operationId"])
         if op in receipts:
             raise ValueError("duplicate operation")
-        binding = [kind, op, identifier(obj["organizationId"]), identifier(obj["knowledgeBaseId"])]
+        binding: ReceiptBinding = [kind, op, identifier(obj["organizationId"]), identifier(obj["knowledgeBaseId"])]
         fields = {"schemaVersion", "eventType", "operationId", "organizationId", "knowledgeBaseId"}
         if kind == "DOCUMENT":
             fields.add("documentId")
@@ -92,8 +95,8 @@ def load_receipts(raw, pin):
     return receipts
 
 
-def compare(receipts, rows):
-    outstanding = receipts.copy()
+def compare(receipts: Mapping[str, ReceiptBinding], rows: Iterable[str]) -> None:
+    outstanding = dict(receipts)
     for line in rows:
         row = json.loads(line)
         if not isinstance(row, list) or len(row) != 8 or row[-1] is not True:

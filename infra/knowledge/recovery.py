@@ -11,9 +11,15 @@ import time
 from pathlib import Path
 
 from permit import verify
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from knowledge_restore_check import SQL, compare, identifier, load_receipts, unique
+# Resolve the same repository module in direct CLI invocation and IDE analysis.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from infra.scripts.knowledge_restore_check import (
+    SQL as SQL, compare as compare, identifier as identifier,
+    load_receipts as load_receipts, unique as unique,
+)
 
+# IDE: RAG is a query fragment, not a standalone SQL statement.
+# Resolve complete queries using the V116 recovery model (tools/ide/knowledge-v116.md).
 # Strict quarantine. Do not silently treat retained chat answers as erased.
 RAG = """
        AND NOT EXISTS (
@@ -99,7 +105,18 @@ def check_objects(location, keys):
                     raise ValueError("object or upload remains")
 
 
-def validate(plan, receipts):
+def checked_keys(values: object) -> list[str]:
+    if not isinstance(values, list) or not values:
+        raise ValueError("missing independent key inventory")
+    keys: list[str] = []
+    for key in values:
+        if not isinstance(key, str) or not key.strip() or len(key.encode()) > 1024:
+            raise ValueError("invalid key inventory")
+        keys.append(key)
+    return keys
+
+
+def validate(plan, receipts) -> set[str]:
     if plan["domain"] != "SAFEAI-RESTORE-1" or not 0 < plan["expires"] - time.time() <= 900:
         raise ValueError("stale recovery authorization")
     identifier(plan["challenge"])
@@ -116,12 +133,10 @@ def validate(plan, receipts):
     docs = {op for op, row in receipts.items() if row[0] == "DOCUMENT"}
     if not isinstance(plan["keys"], dict) or set(plan["keys"]) != docs:
         raise ValueError("incomplete document coverage")
-    keys = set()
+    keys: set[str] = set()
     for values in plan["keys"].values():
-        if not isinstance(values, list) or not values:
-            raise ValueError("missing independent key inventory")
-        for key in values:
-            if not isinstance(key, str) or not key.strip() or len(key.encode()) > 1024 or key in keys:
+        for key in checked_keys(values):
+            if key in keys:
                 raise ValueError("invalid key inventory")
             keys.add(key)
     return keys
@@ -148,7 +163,7 @@ def compare_database(service, plan, receipts):
         remaining.remove(operation)
         if operation in plan["keys"]:
             material = "".join(hashlib.sha256(key.encode()).hexdigest()
-                               for key in sorted(plan["keys"][operation]))
+                               for key in sorted(checked_keys(plan["keys"][operation])))
             if hashlib.sha256(material.encode()).hexdigest() != digest:
                 raise ValueError("signed inventory differs")
     if remaining:

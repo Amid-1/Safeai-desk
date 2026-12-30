@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/infra/identity-lab/lab.py
 """Isolated local infrastructure and smoke probes. Never issues SafeAI evidence or permits."""
 import argparse
 import base64
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import stat
 import subprocess
 import sys
@@ -18,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 STATE = Path.home() / '.safeai-identity-lab'
@@ -42,9 +45,17 @@ def run(args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
+def docker_text(args: list[str]) -> str:
+    """Docker inspection output must be text; do not coerce bytes into commands."""
+    output = subprocess.check_output(args, text=True)
+    if not isinstance(output, str):
+        raise ValueError('Docker inspection did not return text')
+    return output
+
+
 def local_docker():
-    context = subprocess.check_output(['docker', 'context', 'show'], text=True).strip()
-    endpoint = subprocess.check_output(['docker', 'context', 'inspect', context, '--format', '{{.Endpoints.docker.Host}}'], text=True).strip()
+    context = docker_text(['docker', 'context', 'show']).strip()
+    endpoint = docker_text(['docker', 'context', 'inspect', context, '--format', '{{.Endpoints.docker.Host}}']).strip()
     require(endpoint.startswith('unix://') and (not os.environ.get('DOCKER_HOST') or os.environ['DOCKER_HOST'].startswith('unix://')), 'Only local Unix-socket Docker contexts are allowed')
 
 
@@ -57,7 +68,7 @@ def prepare():
     result = {}
     for var, image in IMAGES.items():
         run(['docker', 'pull', image])
-        raw = subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{json .RepoDigests}}', image], text=True)
+        raw = docker_text(['docker', 'image', 'inspect', '--format', '{{json .RepoDigests}}', image])
         repo = image.rsplit(':', 1)[0]
         matches = [x for x in json.loads(raw) if x.startswith(repo + '@') or x.startswith('docker.io/' + repo + '@')]
         require(len(matches) == 1 and re.fullmatch(r'[^@]+@sha256:[0-9a-f]{64}', matches[0]), 'Cannot pin downloaded image')
@@ -79,7 +90,16 @@ def compose(args):
     require(set(entries) == {*IMAGES, 'LAB_ADMIN_PASSWORD'}, 'Unexpected lab env entry')
     for var, image in IMAGES.items():
         repo = image.rsplit(':', 1)[0]
-        require(re.fullmatch(r'(?:docker\.io/)?' + re.escape(repo) + r'@sha256:[0-9a-f]{64}', entries[var]), 'Unexpected image pin')
+
+        escaped_repo = re.escape(repo)
+        if not isinstance(escaped_repo, str):
+            raise ValueError('Unexpected repository pattern type')
+
+        pattern = rf'(?:docker\.io/)?{escaped_repo}@sha256:[0-9a-f]{{64}}'
+        require(
+            re.fullmatch(pattern, entries[var]),
+            'Unexpected image pin',
+        )
     require(re.fullmatch(r'[A-Za-z0-9_-]{40,64}', entries['LAB_ADMIN_PASSWORD']), 'Invalid lab admin password')
     env = {k: v for k, v in os.environ.items() if k not in {*IMAGES, 'LAB_ADMIN_PASSWORD'} and not k.startswith('COMPOSE_')}
     run(['docker', 'compose', '--project-name', 'safeai-identity-lab', '--env-file', str(ENV), '-f', str(HERE / 'compose.yml'), *args], env=env)
@@ -105,7 +125,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 
-def request(url, data=None, token=None, form=False, method=None, expected=200):
+def request(url: str, data: dict[str, Any] | None = None, token: str | None = None,
+            form: bool = False, method: str | None = None,
+            expected: int | tuple[int, ...] = 200) -> dict[str, Any]:
     headers = {'Accept': 'application/json'}
     if token:
         headers['X-Vault-Token'] = token
@@ -113,17 +135,20 @@ def request(url, data=None, token=None, form=False, method=None, expected=200):
     if data is not None:
         headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
         body = (urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
-    statuses = (expected,) if isinstance(expected, int) else expected
+    statuses: tuple[int, ...] = (expected,) if isinstance(expected, int) else expected
     try:
         with OPENER.open(urllib.request.Request(url, body, headers, method=method), timeout=8) as response:
             require(response.status in statuses, 'Unexpected HTTP status: ' + str(response.status))
             raw = response.read(MAX_BODY + 1)
             require(len(raw) <= MAX_BODY, 'Response too large')
-            return json_read(raw) if raw else {}
-    except urllib.error.HTTPError as error:
-        if error.code in statuses:
+            value = json_read(raw) if raw else {}
+            if not isinstance(value, dict):
+                raise ValueError('Unexpected JSON response shape')
+            return value
+    except urllib.error.HTTPError as http_error:
+        if http_error.code in statuses:
             return {}
-        raise ValueError('Unexpected HTTP status: ' + str(error.code)) from None
+        raise ValueError('Unexpected HTTP status: ' + str(http_error.code)) from None
 
 
 def b64(data):
@@ -134,8 +159,9 @@ def b64url(data):
     return base64.urlsafe_b64encode(data).decode('ascii').rstrip('=')
 
 
-def decode_url(s):
-    require(isinstance(s, str) and re.fullmatch(r'[A-Za-z0-9_-]+', s), 'Malformed base64url')
+def decode_url(s: object) -> bytes:
+    if not isinstance(s, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', s):
+        raise ValueError('Malformed base64url')
     raw = base64.urlsafe_b64decode(s + '=' * (-len(s) % 4))
     require(b64url(raw) == s, 'Noncanonical base64url')
     return raw
@@ -178,13 +204,16 @@ def oidc():
     discovery = request(ISSUER + '/.well-known/openid-configuration')
     require(discovery.get('issuer') == ISSUER and discovery.get('authorization_endpoint') == OIDC + '/auth' and discovery.get('token_endpoint') == OIDC + '/token' and discovery.get('jwks_uri') == OIDC + '/certs', 'Discovery endpoint mismatch')
     state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
-    code = []
+    code: list[str | None] = []
+
     class Callback(http.server.BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(3)
             super().setup()
         def log_message(self, *args):
             pass
+        # HTTPServer dispatches to this exact standard-library method name.
+        # noinspection PyPep8Naming
         def do_GET(self):
             parsed = urllib.parse.urlsplit(self.path)
             query = urllib.parse.parse_qs(parsed.query, max_num_fields=12)
@@ -201,7 +230,12 @@ def oidc():
             self.send_header('Referrer-Policy', 'no-referrer')
             self.end_headers()
             self.wfile.write(b'Callback received. Return to terminal.' if valid else b'Authentication denied.')
-    with http.server.HTTPServer(('127.0.0.1', 18882), Callback) as server:
+    # An explicitly typed factory avoids the IDE's class-as-callable mismatch.
+    def callback_handler(connection: socket.socket, client_address: tuple[str, int],
+                         http_server: http.server.HTTPServer) -> http.server.BaseHTTPRequestHandler:
+        return Callback(connection, client_address, http_server)
+
+    with http.server.HTTPServer(('127.0.0.1', 18882), callback_handler) as server:
         server.timeout = 1
         started = int(time.time())
         deadline = time.monotonic() + 120
@@ -210,8 +244,10 @@ def oidc():
         require(webbrowser.open(url), 'Could not open local browser')
         while not code and time.monotonic() < deadline:
             server.handle_request()
-        require(code and code[0] and time.monotonic() < deadline, 'Authentication denied or timed out')
-    response = request(OIDC + '/token', dict(grant_type='authorization_code', client_id=CLIENT, code=code[0], redirect_uri=REDIRECT, code_verifier=verifier), form=True)
+        authorization_code = code[0] if code else None
+        if not authorization_code or time.monotonic() >= deadline:
+            raise ValueError('Authentication denied or timed out')
+    response = request(OIDC + '/token', dict(grant_type='authorization_code', client_id=CLIENT, code=authorization_code, redirect_uri=REDIRECT, code_verifier=verifier), form=True)
     subject = validate_id_token(response['id_token'], request(OIDC + '/certs'), nonce, started, int(time.time()))
     print('OIDC PROBE PASS: verified RS256, issuer, audience, nonce, ACR=2, fresh auth_time, PKCE exchange')
     print('Lab subject (not a SafeAI binding): ' + subject)

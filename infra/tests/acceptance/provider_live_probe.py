@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SafeAI-Desk/infra/tests/acceptance/provider_live_probe.py
 """Минимальные live-контрактные проверки OpenAI/Anthropic без пользовательских данных.
 
 Проверяет реальные upstream API, но НЕ доказывает маршрутизацию SafeAI Desk.
@@ -52,6 +53,6 @@ def main() -> None:
 if __name__=='__main__':
     try:
         main()
-    except Exception as exc:
-        print(f'LIVE PROVIDER PROBE FAILED: {exc}',file=sys.stderr)
+    except Exception as failure:
+        print(f'LIVE PROVIDER PROBE FAILED: {failure}',file=sys.stderr)
         raise SystemExit(1)

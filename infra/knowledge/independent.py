@@ -11,12 +11,15 @@ import re
 import ssl
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from uuid import UUID, uuid4
 
 import permit
-from recovery import unique
+# Resolve the same repository module in direct CLI invocation and IDE analysis.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from infra.scripts.knowledge_restore_check import unique
 
 
 def require(ok, reason):
@@ -101,7 +104,8 @@ def bind(sql, values):
 
 
 def query(cfg, sql, values, readonly=False):
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "PGSERVICEFILE", "PGPASSFILE") if k in os.environ}
+    env: dict[str, str] = {k: os.environ[k] for k in ("PATH", "HOME", "PGSERVICEFILE", "PGPASSFILE")
+                           if k in os.environ}
     env.update(PGSERVICE=cfg["service"], PGCONNECT_TIMEOUT="5", PGSSLMODE="verify-full",
                PGGSSENCMODE="disable", PGCLIENTENCODING="UTF8")
     if readonly:
@@ -112,6 +116,8 @@ def query(cfg, sql, values, readonly=False):
     return subprocess.run(cmd, input=sql.encode(), capture_output=True, timeout=100 if readonly else 12, check=True).stdout
 
 
+# IDE: use the actual V116 Knowledge DDL model and the named parameter pattern
+# documented in tools/ide/knowledge-v116.md. bind() validates these placeholders.
 def record(cfg, values, message, approval, signature=None):
     sql = """BEGIN;
 SET LOCAL search_path=pg_catalog;

@@ -5,10 +5,12 @@ import json
 import re
 import time
 from pathlib import Path
+from collections.abc import Iterable
 
 import recovery
 from independent import approval_bytes
 from independent import read, require, sha, verify, query
+from infra.scripts.knowledge_restore_check import compare, load_receipts, unique
 
 STATUS = """
 SELECT json_build_array(
@@ -68,7 +70,7 @@ SELECT NOT EXISTS (
 DATA = recovery.CHECK[recovery.CHECK.index("WITH ops AS"):].split(";")[0]
 
 
-def digest_lines(lines):
+def digest_lines(lines: Iterable[str]) -> str:
     return sha("".join(line+"\n" for line in sorted(lines)).encode())
 
 
@@ -102,16 +104,23 @@ def check_history(lines, trust):
         verify(policy["issuer"], message, bytes.fromhex(signature))
 
 
-def snapshot(plan, receipts, trust):
-    seen = set()
+SnapshotState = tuple[tuple[str, int], str, str]
+
+
+def snapshot(plan, receipts, trust) -> SnapshotState:
+    primary: SnapshotState | None = None
+    seen: set[tuple[str, int]] = set()
     required = lsn(plan["minimum_lsn"])
     for index, service in enumerate(plan["databases"]):
-        def status():
+        def status() -> tuple[tuple[str, int], int, int]:
             result, = rows(service, STATUS)
             cluster, db, addr, port, standby, pos, tls, live, version, settled, attempts, signed = json.loads(result)
             require(cluster == plan["cluster"] and db == plan["database"] and addr and port
                     and standby is (index != 0) and tls is True and live is True and version == "116"
                     and settled is True and attempts == signed and lsn(pos) >= required, "database state")
+            if (not isinstance(addr, str) or not addr or type(port) is not int
+                    or not 0 < port < 65536 or type(signed) is not int or signed < 0):
+                raise ValueError("database endpoint or signing count")
             return (addr, port), lsn(pos), signed
         endpoint, position, count = status()
         require(endpoint not in seen, "duplicate database endpoint")
@@ -126,11 +135,13 @@ def snapshot(plan, receipts, trust):
                      p["approver"], p["enabled"]] for p in trust]
         require([json.loads(line) for line in database_trust] == expected, "trust drift")
         data = rows(service, recovery.CHECK)
-        recovery.compare(receipts, data)
+        compare(receipts, data)
         state = (endpoint, digest_lines(data), digest_lines(database_trust))
         if index == 0:
             primary = state
         else:
+            if primary is None:
+                raise ValueError("missing primary evidence")
             require(state[1:] == primary[1:], "replica evidence drift")
         ledger = rows(service, LEDGER)
         require(len(ledger) == count and sha("".join(line+"\n" for line in ledger).encode())
@@ -141,6 +152,8 @@ def snapshot(plan, receipts, trust):
         require(identity == endpoint and latest == count, "changed database")
 
 
+    if primary is None:
+        raise ValueError("missing primary evidence")
     return primary
 
 
@@ -195,7 +208,10 @@ def audit(plan, receipts, topology, trust):
     return state
 
 
-def release_sql(plan, state):
+# The generated transaction contains composed SQL fragments, not standalone
+# statements at each f-string boundary. Validate the composed SQL in the lab;
+# configure the V116 recovery DDL and parameter pattern per tools/ide/knowledge-v116.md.
+def release_sql(plan, state: SnapshotState):
     # Значения передаются через строгий список символов query(). Имена объектов фиксированы.
     (addr, port), data_hash, trust_hash = state
     params = dict(challenge=plan["challenge"], cluster=plan["cluster"], database=plan["database"],
@@ -252,11 +268,11 @@ def main():
     args = parser.parse_args()
     config = read(args.config, 65536)
     require(sha(config) == args.config_sha256, "untrusted configuration")
-    cfg = json.loads(config, object_pairs_hook=recovery.unique)
+    cfg = json.loads(config, object_pairs_hook=unique)
     raw = read(args.manifest, 32 << 20)
     verify(cfg["recovery_spki"], raw, read(args.signature, 64))
-    plan = json.loads(raw, object_pairs_hook=recovery.unique)
-    receipts = recovery.load_receipts(read(args.events, 128 << 20), plan["sha256"])
+    plan = json.loads(raw, object_pairs_hook=unique)
+    receipts = load_receipts(read(args.events, 128 << 20), plan["sha256"])
     require(cfg["trust"] and all(cfg["recovery_spki"] not in (p["issuer"], p["approver"])
                                   for p in cfg["trust"]), "separate recovery authority")
     if args.release_proof:

@@ -41,15 +41,19 @@ def main(argv: list[str]) -> int:
         if not IMAGE_RULES[key].fullmatch(image):
             raise SystemExit(f"Invalid immutable image reference for {key}")
 
-    original = env_path.read_text(encoding="utf-8")
-    lines = original.splitlines(keepends=True)
+    # Read without universal-newline translation: preserve LF and CRLF byte-for-byte.
+    original = env_path.read_bytes().decode("utf-8")
+    lines: list[str] = original.splitlines(keepends=True)
     for key, image in supplied.items():
-        indexes = [i for i, line in enumerate(lines) if line.startswith(key + "=")]
-        if len(indexes) != 1:
+        matches: list[tuple[int, str]] = [
+            (i, line) for i, line in enumerate(lines) if line.startswith(key + "=")
+        ]
+        if len(matches) != 1:
             raise SystemExit(f"Expected exactly one {key} in {env_path}")
-        index = indexes[0]
-        ending = "\r\n" if lines[index].endswith("\r\n") else (
-            "\n" if lines[index].endswith("\n") else ""
+        # Unpack the unique match; avoid the IDE's list-slice union inference.
+        ((index, previous_line),) = matches
+        ending = "\r\n" if previous_line.endswith("\r\n") else (
+            "\n" if previous_line.endswith("\n") else ""
         )
         lines[index] = f"{key}={image}{ending}"
 
