@@ -455,13 +455,13 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                                         <li key={item.requestId}>
                                             <div className="erasure-case-head">
                                                 <strong>{item.resourceType === 'CHAT'
-                                                    ? [...chats, ...uniqueArchived].find(chat => chat.id === item.resourceId)?.title || `Чат № ${item.resourceId.slice(0, 8)}`
+                                                    ? [...chats, ...uniqueArchived].find(chat => chat.id === item.resourceId)?.title || 'Содержимое чата'
                                                     : TYPES[item.resourceType]?.title ?? item.resourceType}</strong>
                                                 <span
                                                     className={`erasure-state erasure-state--${item.state.toLowerCase()}`}>
                                             {STATE_LABELS[item.state]}</span>
                                             </div>
-                                            <small>{item.resourceType === 'CHAT' ? 'Чат' : TYPES[item.resourceType]?.title} · № {item.requestId.slice(0, 8)} ·
+                                            <small>Заявка № {item.requestId.slice(0, 8)} ·
                                                 Создана: {new Date(item.createdAt).toLocaleString('ru-RU', {dateStyle: 'medium', timeStyle: 'short'})}</small>
                                             <details className="erasure-case-identifiers">
                                                 <summary>Подробнее</summary>

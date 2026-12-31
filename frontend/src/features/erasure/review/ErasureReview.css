@@ -228,7 +228,7 @@
 .er2-registry-search { padding-top: 0; }
 .er2-registry-search .er2-filter { flex: 1 1 260px; min-width: 0; }
 .er2-registry-search input { flex: 1; min-width: 0; width: 100%; }
-.er2-registry-filters { justify-content: space-between; border-bottom: 1px solid #e9eef6; }
+.er2-registry-filters { justify-content: flex-start; align-items: flex-end; border-bottom: 1px solid #e9eef6; }
 .er2-registry-filters .er2-filter { flex-wrap: wrap; min-width: 0; }
 .er2-registry-filters select { max-width: 100%; }
 .er2-registry-quick { display: flex; flex-wrap: wrap; gap: 5px; }

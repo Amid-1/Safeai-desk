@@ -1,4 +1,5 @@
 // frontend/src/pages/ErasureReviewDetailsPage.tsx
+import ConfirmDialog from '../shared/ui/ConfirmDialog'
 import { WorkspaceReturn } from '../shared/ui/WorkspaceReturn'
 // frontend/src/pages/ErasureReviewDetailsPage.tsx
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -57,6 +58,7 @@ function ReviewDetails({ reviewer = false }: Props) {
     const [history, setHistory] = useState<ReviewEvent[]>([])
     const [access, setAccess] = useState<ReviewAccess>({ reviewer: false, legal: false })
     const [loading, setLoading] = useState(true)
+    const [confirm, ask] = useState<'decision' | 'hold' | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [notice, setNotice] = useState<string | null>(null)
@@ -144,6 +146,20 @@ function ReviewDetails({ reviewer = false }: Props) {
 
     return <section className="er2-page page er2-case-page">
         <WorkspaceReturn fallback={back} />
+        {caseData && confirm && (confirm === 'decision' ? mayReview : mayHold) && <ConfirmDialog
+            title={confirm === 'decision' ? 'Зафиксировать решение?' :
+                caseData.holdActive ? 'Снять удержание?' : 'Установить удержание?'}
+            confirmText="Подтвердить действие" loading={busy} danger={confirm === 'hold' || decision === 'REJECTED'}
+            message={`Заявка № ${caseData.requestId.slice(0, 8)}. ` + (confirm === 'decision'
+                ? `${DECISIONS.find(item => item.code === decision)?.label}. ${REASONS[reason]}. Удаление не начнётся.`
+                : caseData.holdActive ? 'Снять удержание может только другой уполномоченный сотрудник. Правила хранения продолжат действовать.'
+                    : `${HOLD_REASONS[holdReason]}. Предварительное согласование будет отменено.`)}
+            onCancel={() => ask(null)}
+            onConfirm={async () => {
+                await action(item => confirm === 'decision' ? reviewDecision(item, decision, reason)
+                    : item.holdActive ? releaseLegalHold(item) : applyLegalHold(item, holdReason))
+                ask(null)
+            }}/>}
         <header className="er2-heading er2-heading--row">
             <div>
                 <h1>Рассмотрение заявки</h1>
@@ -220,9 +236,7 @@ function ReviewDetails({ reviewer = false }: Props) {
                         </label>
                         <div className="er2-decision-footer"><span>Решение фиксируется в журнале.</span>
                             <button className="er2-primary" type="button" disabled={busy}
-                                onClick={() => { if (window.confirm('Зафиксировать решение? Удаление не начнётся.')) {
-                                    void action(item => reviewDecision(item, decision, reason))
-                                } }}>Сохранить решение</button></div>
+                                onClick={() => ask('decision')}>Сохранить решение</button></div>
                     </div>}
                     {mayHold && <div className="er2-card">
                         <div className="er2-eyebrow">ОГРАНИЧЕНИЯ</div><h2>Юридическое удержание</h2>
@@ -235,12 +249,7 @@ function ReviewDetails({ reviewer = false }: Props) {
                                     <option key={code} value={code}>{name}</option>)}
                             </select></label>}
                         <button className="er2-action" type="button" disabled={busy}
-                            onClick={() => { if (window.confirm(caseData.holdActive
-                                ? 'Запросить снятие удержания? Это разрешено только другому уполномоченному сотруднику.'
-                                : 'Установить юридическое удержание?')) {
-                                void action(item => caseData.holdActive ? releaseLegalHold(item)
-                                    : applyLegalHold(item, holdReason))
-                            } }}>{caseData.holdActive ? 'Снять удержание' : 'Установить удержание'}</button>
+                            onClick={() => ask('hold')}>{caseData.holdActive ? 'Снять удержание' : 'Установить удержание'}</button>
                     </div>}
                     {mayClarify && <div className="er2-card">
                         <h2>Нужно уточнение</h2>

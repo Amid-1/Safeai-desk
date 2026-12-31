@@ -1,4 +1,6 @@
 // frontend/src/features/knowledge/ui/KnowledgeErasureDialog.tsx
+import ErasureRequestLink from '../../../shared/ui/ErasureRequestLink'
+import type {ContextTarget} from '../../../shared/ui/erasureContextTarget'
 import {useId} from 'react'
 import Modal from '../../../shared/ui/Modal'
 import {matchesKnowledgeDeletionName} from '../lib/knowledgeDeletionConfirmation'
@@ -15,7 +17,7 @@ type Shared = {
 }
 type DialogProps = Shared & (
     | { mode: 'checking' }
-    | { mode: 'unavailable'; reason: string; checkFailed?: boolean }
+    | { mode: 'unavailable'; reason: string; checkFailed?: boolean; target?: ContextTarget }
     | {
     mode: 'confirm'; typedName: string; onTypedNameChange: (name: string) => void
     onConfirm: () => void; error?: string
@@ -63,6 +65,7 @@ export function KnowledgeErasureDialog(props: DialogProps) {
                 ? 'Обновите проверку или обратитесь к администратору. Пока статус неизвестен, новый запрос не отправляется.'
                 : 'Обратитесь к суперадминистратору: Управление данными → Политика хранения. '
                     + 'До разрешения можно отключить объект, чтобы исключить его из поиска.'}</p>
+            {props.target && !props.checkFailed && <ErasureRequestLink target={props.target}/>}
             <p>{isBase
                 ? `База «${entityName}» и её документы не изменены этим действием.`
                 : `Документ «${entityName}» и его версии не изменены этим действием.`}</p>

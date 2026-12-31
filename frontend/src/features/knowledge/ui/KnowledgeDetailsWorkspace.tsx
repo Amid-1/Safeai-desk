@@ -46,7 +46,7 @@ export function KnowledgeDetailsWorkspace() {
                 <KnowledgeBaseDeleteAction base={data.base}
                     onAccepted={() => navigate('/knowledge')}/>
             </div>}
-            {(data.access?.administrator || data.access?.accessLevel === 'OWNER') && <ErasureRequestLink target={{ type: 'KNOWLEDGE_BASE', id: data.base.id }} />}
+            {(!data.access?.administrator && data.access?.accessLevel === 'OWNER') && <ErasureRequestLink target={{ type: 'KNOWLEDGE_BASE', id: data.base.id }} />}
             <KnowledgeDetailsContent
                 base={data.base}
                 health={data.health}

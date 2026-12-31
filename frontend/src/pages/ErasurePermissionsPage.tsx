@@ -1,4 +1,5 @@
 // frontend/src/pages/ErasurePermissionsPage.tsx
+import AppointmentPanel from '../features/erasure/ui/AppointmentPanel'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { permissions } from '../features/erasure/api/lifecycle'
@@ -6,12 +7,13 @@ import { LifecyclePager, LifecyclePanel } from '../features/erasure/ui/Lifecycle
 
 export default function ErasurePermissionsPage() {
     // Employee search may include an email. Keep it out of browser history and return links.
+    const [revision, update] = useState(0)
     const [draft, setDraft] = useState('')
     const [query, search] = useState('')
     const [authority, select] = useState('ALL')
     const [page, go] = useState(0)
     const params = new URLSearchParams({ authority, query, page: String(page) })
-    return <LifecyclePanel title="Полномочия сотрудников" load={permissions} query={params.toString()}
+    return <LifecyclePanel key={revision} title="Полномочия сотрудников" load={permissions} query={params.toString()}
         description="Здесь можно проверить назначения. Право принимать решения и право управлять юридическими удержаниями выдаются отдельно."
         tools={<form className="lc-tools" onSubmit={e => { e.preventDefault(); search(draft.trim()); go(0) }}>
             <label>Поиск<input type="search" maxLength={160} value={draft} onChange={e => setDraft(e.target.value)}/></label>
@@ -28,13 +30,15 @@ export default function ErasurePermissionsPage() {
         {(data, cap) => <>
             <section className="lc-note">
                 <h2>Ваши полномочия</h2>
-                {!data.approvalsEnabled ? <p>Рассмотрение отключено. Назначения сохранены.</p>
+                {!data.approvalsEnabled ? <p>Рассмотрение отключено для всей системы. Назначенные права сейчас не действуют.</p>
                     : data.reviewer || data.legal ? <>
                         <p>{data.reviewer && 'Вы можете принимать решения. '}{data.legal && 'Вы можете устанавливать и снимать юридические удержания. '}
                             Только в своей организации и по чужим заявкам.</p>
                         {cap.reviewQueue && <Link to="/admin/erasure/requests">Открыть согласования</Link>}
                     </> : <p>Вам доступен просмотр. Решения и юридические удержания недоступны.</p>}
             </section>
+            {cap.platform && <AppointmentPanel changed={() => update(n => n + 1)}/>}
+            {revision > 0 && <p role="status">Назначение обновлено. Изменение записано в журнал.</p>}
             <section className="er2-card">
                 <h2>{cap.platform ? 'Активные организации' : 'Администраторы вашей организации'}</h2>
                 <p>{cap.platform

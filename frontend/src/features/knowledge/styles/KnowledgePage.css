@@ -332,6 +332,8 @@
 }
 
 .knowledge-card__document-stats dt {
+    overflow-wrap: anywhere;
+    hyphens: auto;
     color: #64748b;
     font-size: 12px;
     line-height: 1.25;

@@ -37,6 +37,7 @@ export function KnowledgeDocumentDeleteAction({document, canDelete, busy, unavai
             {activeOperation ? 'Статус удаления…' : 'Удалить…'}
         </button>
         {showReason && <KnowledgeErasureDialog mode="unavailable" kind="document"
+            target={{ type: 'KNOWLEDGE_DOCUMENT', id: document.id, baseId: document.knowledgeBaseId }}
             entityName={document.name} reason={unavailableReason || 'Удаление документа сейчас недоступно.'}
             checkFailed={!unavailableReason.includes('отключено')}
             onClose={() => setShowReason(false)}/>}

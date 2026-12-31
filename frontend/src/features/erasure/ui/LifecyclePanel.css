@@ -68,3 +68,10 @@
     }
     .lc .er2-table td small { font-size:13px; }
 }
+
+.appointment { overflow-wrap:anywhere; margin-block:16px; }
+.appointment summary { cursor:pointer; font-weight:700; color:var(--safeai-blue); }
+.appointment .lc-tools label:has(input) { flex:1 1 21rem; }
+.appointment li { padding-block:6px; }
+.lc-tools .execution-search label { width:min(24rem, 100%); }
+.lc-tools .execution-search input { width:100%; box-sizing:border-box; }

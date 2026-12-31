@@ -93,3 +93,8 @@
 .knowledge-erasure-history-section { margin-top: 24px; }
 .knowledge-erasure-history-section article { min-width: 0; }
 .knowledge-erasure-history-section code { overflow-wrap: anywhere; }
+
+.knowledge-delete-options { grid-column:1 / -1; max-width:100%; min-width:0; }
+.knowledge-delete-options summary { cursor:pointer; font-weight:600; padding:10px; }
+.knowledge-delete-options[open] { background:var(--safeai-surface); padding:12px; border:1px solid var(--safeai-field-border); border-radius:10px; }
+.knowledge-delete-options p { font-size:0.875rem; line-height:1.5; color:var(--safeai-muted); margin:6px 0 12px; }

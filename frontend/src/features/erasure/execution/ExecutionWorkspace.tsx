@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { expectUuid } from '../../../shared/api/runtime'
 import { LifecyclePager, LifecyclePanel } from '../ui/LifecyclePanel'
 import { executions, filters, receipts, resources, states } from '../api/executionLog'
+import { localEvents } from '../api/lifecycle'
 import ReceiptTable from './ReceiptTable'
 import './ExecutionWorkspace.css'
 
@@ -46,6 +47,7 @@ function FindReceipt({ submit }: { submit: (id: string) => void }) {
 export default function ExecutionWorkspace({ view }: { view: 'receipts' | 'executions' }) {
     const [params, setParams] = useSearchParams()
     const isReceipt = view === 'receipts'
+    if (!isReceipt && params.has('local')) return <LocalEvents params={params}/>
     const selected = readFilters(params, isReceipt)
     const reset = <button className="er2-action" onClick={() => setParams({})}>Сбросить фильтры</button>
     if (!selected) return <div role="alert"><p>Проверьте параметры ссылки или сбросьте фильтры.</p>{reset}</div>
@@ -88,8 +90,9 @@ export default function ExecutionWorkspace({ view }: { view: 'receipts' | 'execu
     </LifecyclePanel>
 
     return <LifecyclePanel title="Журнал исполнения" query={query.toString()} load={executions}
-        description="Последнее состояние каждой операции удаления. Регистрация и согласование заявок показаны отдельно."
+        description="Здесь показаны операции с чатами, документами и базами знаний. Решения и удержания смотрите в истории заявки."
         tools={<div className="lc-tools">
+            <LocalLinks/>
             {pickResource}
             <label>Состояние<select value={state} onChange={e => change('state', e.target.value)}>
                 {Object.entries(filters).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
@@ -123,4 +126,36 @@ function LogTable({ items, platform }: { items: Awaited<ReturnType<typeof execut
                     Проверить подтверждение</Link>
             </> : '—'}</td>
         </tr>)}</tbody></table></div>
+}
+
+function LocalLinks() {
+    return <nav className="lc-links execution-sections" aria-label="Разделы журнала">
+        <Link to="/admin/erasure/executions">Операции удаления</Link>
+        <Link to="/admin/erasure/executions?local=MESSAGE">Маскирование сообщений</Link>
+        <Link to="/admin/erasure/executions?local=USER_ACCOUNT">Отключение доступа</Link>
+    </nav>
+}
+
+function LocalEvents({ params }: { params: URLSearchParams }) {
+    const [, navigate] = useSearchParams()
+    const kind = params.get('local')
+    const raw = params.get('page') ?? '0'
+    if ((kind !== 'MESSAGE' && kind !== 'USER_ACCOUNT') || !/^\d{1,5}$/.test(raw) || Number(raw) > 10000 ||
+        [...params.keys()].some(key => !['local', 'page'].includes(key) || params.getAll(key).length !== 1)) {
+        return <><p role="alert">Проверьте параметры ссылки.</p><LocalLinks/></>
+    }
+    const label = kind === 'MESSAGE' ? 'Содержимое сообщения замаскировано' : 'Локальный доступ отключён'
+    return <LifecyclePanel title="Журнал исполнения" load={localEvents} tools={<LocalLinks/>}
+        query={new URLSearchParams({kind, page: raw}).toString()}
+        description={label + '. Эти события не подтверждают полное удаление данных. Для просмотра требуется подключение локального журнала.'}>
+        {(data, cap) => <section className="er2-card">
+            <h2>{kind === 'MESSAGE' ? 'Маскирование сообщений' : 'Отключение доступа'}</h2>
+            {!data.items.length && <p role="status">Нет событий в доступной области.</p>}
+            {data.items.map(item => <p key={item.operation}><time dateTime={item.at}>
+                {new Date(item.at).toLocaleString('ru-RU')}</time> · {cap.platform && item.company + ' · '}
+                {label} · № {item.operation}</p>)}
+            <LifecyclePager page={Number(raw)} hasNext={data.hasNext}
+                go={n => navigate({ local: kind, page: String(n) })}/>
+        </section>}
+    </LifecyclePanel>
 }

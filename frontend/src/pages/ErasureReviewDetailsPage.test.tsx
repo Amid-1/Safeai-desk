@@ -143,25 +143,25 @@ describe('R2 review decisions', () => {
         vi.mocked(api.loadReview).mockImplementation(async id => id === entry.requestId ? entry : other)
         let resolveDecision!: (value: api.ReviewView) => void
         vi.mocked(api.reviewDecision).mockImplementation(() => new Promise(resolve => { resolveDecision = resolve }))
-        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-        try {
-            render(<MemoryRouter initialEntries={[`/admin/erasure/requests/${entry.requestId}`]}>
-                <Link to={`/admin/erasure/requests/${other.requestId}`}>Другая заявка</Link>
-                <Routes><Route path="/admin/erasure/requests/:requestId"
-                    element={<ErasureReviewDetailsPage reviewer />} /></Routes>
-            </MemoryRouter>)
-            fireEvent.click(await screen.findByRole('button', { name: 'Сохранить решение' }))
-            expect(api.reviewDecision).toHaveBeenCalledTimes(1)
-            fireEvent.click(screen.getByRole('link', { name: 'Другая заявка' }))
-            await screen.findByRole('button', { name: 'Сохранить решение' })
-            const calls = vi.mocked(api.loadReview).mock.calls.length
-            await act(async () => resolveDecision({ ...entry, reviewState: 'NEEDS_INFORMATION', version: 2 }))
-            expect(api.loadReview).toHaveBeenCalledTimes(calls)
-            expect(screen.queryByText('Действие зарегистрировано. Физическое удаление не начиналось.')).not.toBeInTheDocument()
-            expect(screen.getByRole('button', { name: 'Сохранить решение' })).toBeEnabled()
-            expect(screen.getByText(`Заявка: ${other.requestId}`)).toBeInTheDocument()
-            expect(screen.queryByText(`Заявка: ${entry.requestId}`)).not.toBeInTheDocument()
-        } finally { confirm.mockRestore() }
+        render(<MemoryRouter initialEntries={[`/admin/erasure/requests/${entry.requestId}`]}>
+            <Link to={`/admin/erasure/requests/${other.requestId}`}>Другая заявка</Link>
+            <Routes><Route path="/admin/erasure/requests/:requestId"
+                element={<ErasureReviewDetailsPage reviewer />} /></Routes>
+        </MemoryRouter>)
+        fireEvent.click(await screen.findByRole('button', { name: 'Сохранить решение' }))
+        expect(api.reviewDecision).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: 'Подтвердить действие' }))
+        expect(api.reviewDecision).toHaveBeenCalledTimes(1)
+        fireEvent.click(screen.getByRole('link', { name: 'Другая заявка' }))
+        await screen.findByRole('button', { name: 'Сохранить решение' })
+        const calls = vi.mocked(api.loadReview).mock.calls.length
+        await act(async () => resolveDecision({ ...entry, reviewState: 'NEEDS_INFORMATION', version: 2 }))
+        expect(api.loadReview).toHaveBeenCalledTimes(calls)
+        expect(screen.queryByText('Действие зарегистрировано. Физическое удаление не начиналось.')).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Сохранить решение' })).toBeEnabled()
+        expect(screen.getByText(`Заявка: ${other.requestId}`)).toBeInTheDocument()
+        expect(screen.queryByText(`Заявка: ${entry.requestId}`)).not.toBeInTheDocument()
+
     })
 
 })

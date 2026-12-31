@@ -1,5 +1,7 @@
 // frontend/src/features/knowledge/ui/KnowledgeBaseDeleteAction.tsx
-import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react'
+import ErasureRequestLink from '../../../shared/ui/ErasureRequestLink'
+import {ErasureEntryContext} from '../../../shared/ui/erasureEntryContext'
+import {useContext, useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react'
 import type {KnowledgeBase} from '../../../entities/knowledge/api/knowledgeApi'
 import {
     acceptBaseDeletion,
@@ -41,6 +43,7 @@ export function KnowledgeBaseDeleteAction({base, onAccepted}: {
     base: KnowledgeBase
     onAccepted: () => void
 }) {
+    const requests = useContext(ErasureEntryContext)
     const [open, setOpen] = useState(false)
     const [check, setCheck] = useState<Check>('checking')
     const [checkedBaseId, setCheckedBaseId] = useState('')
@@ -562,8 +565,7 @@ export function KnowledgeBaseDeleteAction({base, onAccepted}: {
                 ? 'confirm'
                 : 'unavailable'
 
-    return <>
-        <button
+    const direct = <button
             type="button"
             className="secondary-button"
             onClick={() => setOpen(true)}
@@ -575,6 +577,15 @@ export function KnowledgeBaseDeleteAction({base, onAccepted}: {
                 ? 'Статус удаления…'
                 : 'Удалить базу…'}
         </button>
+
+    return <>
+        {requests && base.lifecycleState !== 'DELETING' ? <details className="knowledge-delete-options">
+            <summary>Удаление базы…</summary>
+            <ErasureRequestLink target={{type: 'KNOWLEDGE_BASE', id: base.id}}/>
+            <p>Заявка регистрируется без удаления данных.</p>
+            {direct}
+            <p>Прямое удаление требует отдельной проверки и подтверждения.</p>
+        </details> : direct}
 
         {open && <>
             {modalState === 'checking' && (
@@ -589,6 +600,7 @@ export function KnowledgeBaseDeleteAction({base, onAccepted}: {
             {modalState === 'unavailable' && (
                 <KnowledgeErasureDialog
                     mode="unavailable"
+                    target={{type: 'KNOWLEDGE_BASE', id: base.id}}
                     kind="base"
                     entityName={base.name}
                     onClose={close}

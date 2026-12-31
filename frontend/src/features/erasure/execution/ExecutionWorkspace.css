@@ -76,3 +76,4 @@
     color: var(--safeai-danger);
     font-size: 14px;
 }
+.execution-sections { flex-basis:100%; margin-bottom:16px; }

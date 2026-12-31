@@ -89,3 +89,15 @@ export async function permissions(scope: Scope, query: string, signal: AbortSign
     })
     return { approvalsEnabled, reviewer, legal, items, hasNext: more(data.hasNext, items.length) }
 }
+
+export async function localEvents(scope: Scope, query: string, signal: AbortSignal) {
+    const { data, rows } = await read('local-events?' + query, scope, signal)
+    const result = new URLSearchParams(query).get('kind') === 'MESSAGE'
+        ? 'LOCAL_CONTENT_MASKED' : 'LOCAL_ACCESS_DISABLED'
+    const items = rows.map(row => {
+        if (row.result !== result) invalid()
+        return { operation: expectUuid(row.operation, 'operation'), company: expectString(row.company, 'company'),
+            at: expectInstant(row.at, 'at') }
+    })
+    return { items, hasNext: more(data.hasNext, items.length) }
+}
