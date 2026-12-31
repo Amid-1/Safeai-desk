@@ -63,7 +63,7 @@ def main():
     manifest = read(args.manifest, 32 << 20)
     verify(cfg["recovery_spki"], manifest, read(args.signature, 64))
     plan = parse(manifest)
-    require(plan["schema"] == 117 and plan["expires"] > time.time(), "manifest")
+    require(plan["schema"] in (117, 118, 119) and plan["expires"] > time.time(), "manifest")
     kms = signer.settings(Path(cfg["probe_config"]), cfg["probe_sha256"])
     keys = [cfg["mfa_spki"], cfg["recovery_spki"], kms["issuer"]]
     require(len(set(keys)) == 3 and cfg["trust"] and all(
@@ -87,7 +87,7 @@ def main():
     write_once(Path(str(args.challenge)+".started"), sha(probe).encode())
     verify(kms["issuer"], probe, signer.transit(kms, probe))
     require(time.time() < min(plan["expires"], challenge["created"]+300), "expired")
-    print("V117 external checks PASS — HOLD", sha(manifest))
+    print("Knowledge external checks PASS — HOLD", sha(manifest))
 
 
 if __name__ == "__main__":

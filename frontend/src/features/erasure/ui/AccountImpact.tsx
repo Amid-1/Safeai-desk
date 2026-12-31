@@ -1,4 +1,5 @@
 // SafeAI-Desk/frontend/src/features/erasure/ui/AccountImpact.tsx
+import AccountLifecycle from "./AccountLifecycle"
 import {useEffect, useState} from 'react'
 import {apiRequest} from '../../../shared/api/http'
 import {expectRecord} from '../../../shared/api/runtime'
@@ -8,7 +9,7 @@ export function AccountImpact() {
     useEffect(() => {
         const controller = new AbortController()
         const {signal} = controller
-        void apiRequest('/api/erasure/account-impact', {method: 'GET', signal}).then(raw => {
+        void apiRequest('/api/erasure/requests/account-impact', {method: 'GET', signal}).then(raw => {
             if (signal.aborted) return
             const d = expectRecord(raw, 'account.impact')
             if (typeof d.lastAdmin !== 'boolean' || d.executionAvailable !== false ||
@@ -23,5 +24,5 @@ export function AccountImpact() {
         })
         return () => controller.abort()
     }, [])
-    return <p role="status" className="erasure-muted">{message}</p>
+    return <><p role="status" className="erasure-muted">{message}</p>{import.meta.env.VITE_R6_LAB === "true" && <AccountLifecycle/>}</>
 }

@@ -438,8 +438,7 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
             </div>
             {withdrawal && <ConfirmDialog
                 title="Отозвать заявку?"
-                message={<>Заявка № {withdrawal.requestId.slice(0, 8)} останется в истории со статусом «Отозвана».
-                    Отменить отзыв нельзя. Данные останутся без изменений.</>}
+                message={`Заявка № ${withdrawal.requestId.slice(0, 8)} останется в истории со статусом «Отозвана». Отменить отзыв нельзя. Данные останутся без изменений.`}
                 confirmText="Отозвать заявку"
                 loading={pending}
                 onCancel={() => setWithdrawal(null)}

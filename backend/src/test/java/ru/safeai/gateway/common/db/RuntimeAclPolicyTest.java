@@ -39,6 +39,8 @@ class RuntimeAclPolicyTest {
     private static final String V110 = "/db/migration/V110__execution_authority_hardening.sql";
     private static final String V112 = "/db/migration/V112__message_erasure_journal.sql";
     private static final String V113 = "/db/migration/V113__message_erasure_signed_admission.sql";
+    private static final String V119 = "/db/migration/V119__account_integration.sql";
+    private static final String V118 = "/db/migration/V118__account_lifecycle.sql";
     private static final String V117 = "/db/migration/V117__knowledge_signed_execution.sql";
     private static final String V116 = "/db/migration/V116__knowledge_signing_journal.sql";
     private static final String V115 = "/db/migration/V115__knowledge_permit.sql";
@@ -56,7 +58,7 @@ class RuntimeAclPolicyTest {
     void acceptsCompleteReviewedMigrationInventory() throws IOException {
         var reviewed = RuntimeAclPolicy.verifyReviewedResources();
 
-        assertEquals(117, reviewed.size());
+        assertEquals(119, reviewed.size());
         assertEquals(RuntimeAclPolicy.REVIEWED_THROUGH, reviewed.size());
         assertEquals("V94__operation_correlation.sql", reviewed.get(94));
         assertEquals("V95__chat_quota_physical_attempt_gate.sql", reviewed.get(95));
@@ -82,12 +84,14 @@ class RuntimeAclPolicyTest {
         assertEquals("V115__knowledge_permit.sql", reviewed.get(115));
         assertEquals("V116__knowledge_signing_journal.sql", reviewed.get(116));
         assertEquals("V117__knowledge_signed_execution.sql", reviewed.get(117));
+        assertEquals("V118__account_lifecycle.sql", reviewed.get(118));
+        assertEquals("V119__account_integration.sql", reviewed.get(119));
     }
 
     @Test
     void blocksMissingAclOrManifestBeforeMigration() {
         for (String absent : new String[]{
-                RuntimeAclPolicy.ACL_RESOURCE, MANIFEST, V92, V94, V95, V96, V97, V98, V99, V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V116, V117
+                RuntimeAclPolicy.ACL_RESOURCE, MANIFEST, V92, V94, V95, V96, V97, V98, V99, V100, V101, V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V116, V117, V118, V119
         }) {
             fails(
                     path -> path.equals(absent) ? null : read(path),
@@ -100,7 +104,7 @@ class RuntimeAclPolicyTest {
     void blocksModifiedMigrationOrConfigAndNewOrMissingConfig() {
         for (String changed : new String[]{
                 V92, V94, V95, V96, V97, V98, V99, V87_CONF, V94_CONF, V95_CONF, V96_CONF,
-                V97 + ".conf", V98 + ".conf", V99 + ".conf", V100, V100 + ".conf", V101, V101 + ".conf", V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V115 + ".conf", V116, V116 + ".conf", V117, V117 + ".conf"
+                V97 + ".conf", V98 + ".conf", V99 + ".conf", V100, V100 + ".conf", V101, V101 + ".conf", V102, V103, V104, V105, V106, V107, V108, V109, V110, V111, V112, V113, V114, V115, V115 + ".conf", V116, V116 + ".conf", V117, V117 + ".conf", V118, V118 + ".conf", V119, V119 + ".conf"
         }) {
             fails(
                     path -> path.equals(changed)
@@ -111,7 +115,7 @@ class RuntimeAclPolicyTest {
         }
 
         for (String config : new String[]{V87_CONF, V94_CONF, V95_CONF, V96_CONF,
-                V97 + ".conf", V98 + ".conf", V99 + ".conf", V100 + ".conf", V101 + ".conf", V115 + ".conf", V116 + ".conf", V117 + ".conf"}) {
+                V97 + ".conf", V98 + ".conf", V99 + ".conf", V100 + ".conf", V101 + ".conf", V115 + ".conf", V116 + ".conf", V117 + ".conf", V118 + ".conf", V119 + ".conf"}) {
             fails(
                     path -> path.equals(config) ? null : read(path),
                     "unreviewed migration configuration"

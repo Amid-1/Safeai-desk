@@ -128,6 +128,12 @@ public final class PostgresTestMigrationBootstrap {
                         ALTER SCHEMA public OWNER TO safeai_migrator;
                         CREATE ROLE safeai_knowledge_verifier NOLOGIN NOINHERIT;
                         CREATE SCHEMA knowledge_guard AUTHORIZATION safeai_migrator;
+                        CREATE ROLE safeai_account_api NOLOGIN NOINHERIT;
+                        CREATE ROLE safeai_account_verifier NOLOGIN NOINHERIT;
+                        CREATE ROLE safeai_account_worker NOLOGIN NOINHERIT;
+                        CREATE ROLE safeai_account_dispatch NOLOGIN NOINHERIT;
+                        CREATE SCHEMA account_guard AUTHORIZATION safeai_migrator;
+                        CREATE SCHEMA account_flow AUTHORIZATION safeai_migrator;
                         CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
                         REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
                         ALTER DEFAULT PRIVILEGES FOR ROLE safeai_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
@@ -208,12 +214,12 @@ public final class PostgresTestMigrationBootstrap {
                         SELECT current_database()='safeai_test' AND current_user='safeai_migrator'
                             AND session_user=current_user
                             AND (SELECT nspowner=current_user::regrole FROM pg_namespace WHERE nspname='public')
-                            AND (SELECT count(*)=117 AND count(DISTINCT version)=117
+                            AND (SELECT count(*)=119 AND count(DISTINCT version)=119
                                 AND bool_and(success AND installed_by='safeai_migrator')
                                 FROM public.flyway_schema_history WHERE version IS NOT NULL)
                         """)) {
                     if (!rs.next() || !rs.getBoolean(1)) {
-                        throw new IllegalStateException("Invoker ACL requires complete disposable V117 history");
+                        throw new IllegalStateException("Invoker ACL requires complete disposable V119 history");
                     }
                 }
                 st.execute(acl.substring(start, finish + end.length()));
@@ -259,7 +265,7 @@ public final class PostgresTestMigrationBootstrap {
     public static void verifyMigratedSchema(JdbcTemplate jdbc, boolean recordedV0) {
         Boolean history = jdbc.queryForObject("""
                 SELECT count(*) FILTER (WHERE version='0' AND success)=?
-                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,117) v) AND success)=117
+                    AND count(DISTINCT version) FILTER (WHERE version IN (SELECT v::text FROM generate_series(1,119) v) AND success)=119
                     AND bool_and(success AND (version='0' OR installed_by='safeai_migrator'))
                 FROM public.flyway_schema_history WHERE version IS NOT NULL
                 """, Boolean.class, recordedV0 ? 1 : 0);
@@ -292,6 +298,8 @@ public final class PostgresTestMigrationBootstrap {
                     || !Files.isRegularFile(migrations.resolve("V110__execution_authority_hardening.sql"))
                     || !Files.isRegularFile(migrations.resolve("V112__message_erasure_journal.sql"))
                     || !Files.isRegularFile(migrations.resolve("V113__message_erasure_signed_admission.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V119__account_integration.sql"))
+                    || !Files.isRegularFile(migrations.resolve("V118__account_lifecycle.sql"))
                     || !Files.isRegularFile(migrations.resolve("V117__knowledge_signed_execution.sql"))
                     || !Files.isRegularFile(migrations.resolve("V116__knowledge_signing_journal.sql"))
                     || !Files.isRegularFile(migrations.resolve("V115__knowledge_permit.sql"))

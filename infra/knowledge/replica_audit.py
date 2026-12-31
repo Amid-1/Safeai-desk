@@ -95,7 +95,29 @@ INTEGRITY_V117 = INTEGRITY + """
             AND r.requested_by_user_id::text=split_part(a.message,'|',10)
             AND r.expected_version::text=split_part(a.message,'|',11)))
 """
+# V118: разрешаем сверку Knowledge только при пустом, полностью выключенном R6.
+ACCOUNT_TABLES = tuple("account_guard."+name for name in (
+    "activation","identity_map","plan","consent","receipt","logout_job","logout_ack"))
+ACCOUNT_EMPTY = " AND ".join("NOT EXISTS (SELECT FROM "+table+")" for table in ACCOUNT_TABLES)
+ACCOUNT_EMPTY += """
+ AND account_guard.catalog_ok()
+ AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN
+ ('safeai_account_api','safeai_account_worker','safeai_account_dispatch','safeai_account_verifier')
+ AND (rolcanlogin OR rolsuper OR rolinherit OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication))
+ AND NOT has_schema_privilege('safeai_app','account_guard','USAGE')
+ AND EXISTS (SELECT FROM public.flyway_schema_history WHERE version='118' AND success
+ AND installed_by='safeai_migrator' AND script='V118__account_lifecycle.sql' AND checksum=-1410523924)
+"""
+
+
 def catalog_contract(plan):
+    if plan["schema"] == 119:
+        history = """ AND EXISTS(SELECT FROM public.flyway_schema_history WHERE version='119'
+            AND installed_by='safeai_migrator' AND success AND checksum=-1059990020 AND script='V119__account_integration.sql')
+            AND NOT has_schema_privilege('safeai_app','account_flow','USAGE')"""
+        return CATALOG_V117, CATALOG_PIN_V117, GUARD_PIN_V117, INTEGRITY_V117 + " AND " + ACCOUNT_EMPTY + history
+    if plan["schema"] == 118:
+        return CATALOG_V117, CATALOG_PIN_V117, GUARD_PIN_V117, INTEGRITY_V117 + " AND " + ACCOUNT_EMPTY
     if plan["schema"] == 117:
         return CATALOG_V117, CATALOG_PIN_V117, GUARD_PIN_V117, INTEGRITY_V117
     require(plan["schema"] == 116, "unknown schema")
@@ -172,7 +194,7 @@ def snapshot(plan, receipts, trust) -> SnapshotState:
         data = rows(service, recovery.CHECK)
         compare(receipts, data)
         state = (endpoint, digest_lines(data), digest_lines(database_trust))
-        if plan["schema"] == 117:
+        if plan["schema"] in (117, 118, 119):
             execution = digest_lines(rows(service, EXECUTION_V117))
             require(execution == plan["execution_sha256"], "independent execution checkpoint")
         if index == 0:
@@ -229,7 +251,7 @@ def scan(location, key, uploads, expires):
 
 def audit(plan, receipts, topology, trust):
     require((plan["domain"], plan["schema"]) in (("SAFEAI-KNOWLEDGE-RESTORE-2", 116),
-            ("SAFEAI-KNOWLEDGE-RESTORE-3", 117))
+            ("SAFEAI-KNOWLEDGE-RESTORE-3", 117), ("SAFEAI-KNOWLEDGE-RESTORE-4", 118), ("SAFEAI-KNOWLEDGE-RESTORE-5", 119))
             and type(plan["expires"]) is int and len(plan["databases"]) >= 2, "restore contract")
     keys = recovery.validate(dict(plan, domain="SAFEAI-RESTORE-1"), receipts)
     require(set(topology) == {"cluster", "database", "databases", "replicas"}
@@ -254,8 +276,10 @@ def release_sql(plan, state: SnapshotState):
     # Значения передаются через строгий список символов query(). Имена объектов фиксированы.
     (addr, port), data_hash, trust_hash = state
     catalog, catalog_pin, guard_pin, integrity = catalog_contract(plan)
-    signed = plan["schema"] == 117
+    signed = plan["schema"] in (117, 118, 119)
     execution_tables = "knowledge_guard.mode_v117,knowledge_guard.execution_v117," if signed else ""
+    if plan["schema"] in (118,119):
+        execution_tables += ",".join(ACCOUNT_TABLES) + ","
     params = dict(challenge=plan["challenge"], cluster=plan["cluster"], database=plan["database"],
                   address=addr.encode().hex(), port=port, expires=plan["expires"], data=data_hash,
                   trust=trust_hash, ledger=plan["ledger_sha256"], catalog=catalog_pin, guard=guard_pin, schema=plan["schema"])

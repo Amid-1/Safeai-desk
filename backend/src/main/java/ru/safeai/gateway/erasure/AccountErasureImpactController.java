@@ -25,7 +25,7 @@ public class AccountErasureImpactController {
     public record Impact(boolean lastAdmin, long ownedBases, long chats, boolean executionAvailable) {}
 
     /** Предварительная оценка зависимостей без изменения прав и данных. */
-    @GetMapping("/api/erasure/account-impact")
+    @GetMapping("/api/erasure/requests/account-impact")
     @PreAuthorize("hasAnyRole('USER','ADMIN') and !hasRole('SUPER_ADMIN')")
     @Transactional
     public Impact impact(@AuthenticationPrincipal(errorOnInvalidType = true) SafeAiUserPrincipal actor) {
