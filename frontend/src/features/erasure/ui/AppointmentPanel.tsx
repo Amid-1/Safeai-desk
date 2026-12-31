@@ -11,20 +11,25 @@ export default function AppointmentPanel({ changed }: { changed: () => void }) {
     const [confirm, ask] = useState(false)
     const [busy, wait] = useState(false)
     const pending = useRef(false)
+    const [saved, setSaved] = useState(false)
     const [notice, notify] = useState('')
     const label = kind === 'REVIEW' ? 'Согласование' : 'Юридические удержания'
     const action = data?.active ? 'Отозвать полномочие' : 'Выдать полномочие'
-    function reset() { show(null); ask(false); notify('') }
+    function reset() { setSaved(false); show(null); ask(false); notify('') }
     async function run(write: boolean) {
         if (pending.current || (write && !data)) return
         pending.current = true
+        setSaved(false)
         wait(true)
         notify('')
         try {
             const result = await appointment(organization, recipient, kind,
                 write ? (data?.active ? 'REVOKE' : 'GRANT') : 'READ', data?.version ?? 0)
             show(result)
-            if (write) changed()
+            if (write) {
+                setSaved(true)
+                changed()
+            }
         } catch {
             show(null)
             notify(write ? 'Изменение не подтверждено. Повторно проверьте назначение перед следующим действием.'
@@ -38,18 +43,19 @@ export default function AppointmentPanel({ changed }: { changed: () => void }) {
     return <details className="er2-card appointment">
         <summary>Управление назначениями и история изменений</summary>
         <p>Укажите UUID организации и её администратора. Свои полномочия менять нельзя.
-            Назначение не включает рассмотрение заявок или удаление данных.</p>
+            Выберите право для проверки, выдачи или отзыва. Изменение прав не запускает удаление.</p>
         <form className="lc-tools" onSubmit={event => { event.preventDefault(); void run(false) }}>
             <label>UUID организации<input required disabled={busy} value={organization} maxLength={36}
                 onChange={e => { reset(); setOrganization(e.target.value) }}/></label>
             <label>UUID сотрудника<input required disabled={busy} value={recipient} maxLength={36}
                 onChange={e => { reset(); setRecipient(e.target.value) }}/></label>
-            <label>Вид полномочия<select value={kind} disabled={busy}
+            <label>Право сотрудника<select value={kind} disabled={busy}
                 onChange={e => { reset(); setKind(e.target.value === 'LEGAL' ? 'LEGAL' : 'REVIEW') }}>
                 <option value="REVIEW">Согласование</option><option value="LEGAL">Юридические удержания</option>
             </select></label>
             <button type="submit" disabled={busy} className="er2-action">Проверить назначение</button>
         </form>
+        {saved && <p role="status">Назначение обновлено. Изменение записано в журнал.</p>}
         {notice && <p role="alert">{notice}</p>}
         {data && <>
             <h3>{data.employee} · {data.company}</h3>

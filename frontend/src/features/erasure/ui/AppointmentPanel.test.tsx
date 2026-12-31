@@ -26,7 +26,7 @@ it('checks recipient, requires confirmation and invalidates preview on changes',
     await waitFor(() => expect(changed).toHaveBeenCalledOnce())
     expect(apiRequest).toHaveBeenLastCalledWith('/api/admin/erasure/permissions/appointment',
         {method:'POST', json:{organization:id,recipient:person,kind:'REVIEW',operation:'GRANT',version:3}})
-    fireEvent.change(screen.getByLabelText('Вид полномочия'), {target:{value:'LEGAL'}})
+    fireEvent.change(screen.getByLabelText('Право сотрудника'), {target:{value:'LEGAL'}})
     expect(screen.queryByText('Отозвать полномочие')).toBeNull()
 })
 
