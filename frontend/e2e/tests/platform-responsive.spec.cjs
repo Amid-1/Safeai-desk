@@ -837,6 +837,26 @@ test('shared organization dialog geometry is independent of visiting users', asy
     expect(await measure()).toEqual(initial)
 })
 
+for (const activation of ['click', 'Enter']) {
+    test(`profile logout from lifecycle via ${activation}`, async ({page}) => {
+        await page.setViewportSize({width: 1440, height: 900})
+        await lifecycleFixture(page, 'ADMIN')
+        const methods = []
+        await page.route('**/api/auth/logout', route => {
+            methods.push(route.request().method())
+            return route.fulfill({status: 204})
+        })
+        await page.goto('/admin/erasure/lifecycle?type=MODEL')
+        await page.getByRole('button', {name: 'Меню профиля'}).click()
+        const logout = page.getByRole('button', {name: 'Выйти', exact: true})
+        if (activation === 'click') await logout.click()
+        else await logout.press('Enter')
+        await expect(page).toHaveURL(/\/login$/)
+        await expect(page.getByRole('button', {name: 'Меню профиля'})).toHaveCount(0)
+        expect(methods).toEqual(['POST'])
+    })
+}
+
 async function lifecycleFixture(page, role) {
     await fixture(page, role)
     const writes = []

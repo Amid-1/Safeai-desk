@@ -1,11 +1,12 @@
 // frontend/src/pages/ErasureRestrictionsPage.tsx
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
+import { useLifecycleSearchParams } from '../shared/ui/useLifecycleSearchParams'
 import { resources } from '../features/erasure/api/executionLog'
 import { restrictions } from '../features/erasure/api/lifecycle'
 import { LifecyclePager, LifecyclePanel } from '../features/erasure/ui/LifecyclePanel'
 
 export default function ErasureRestrictionsPage() {
-    const [params, setParams] = useSearchParams()
+    const [params, setParams] = useLifecycleSearchParams()
     const requested = params.get('resource') ?? ''
     const resource = Object.hasOwn(resources, requested) ? requested : 'ALL'
     const raw = Number(params.get('page'))

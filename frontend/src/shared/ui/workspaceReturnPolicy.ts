@@ -1,5 +1,6 @@
 // frontend/src/shared/ui/workspaceReturnPolicy.ts
 const sources: Record<string, string> = {
+    '/admin/erasure/lifecycle': 'К управлению удалением',
     '/chat': 'К чатам', '/knowledge': 'К базам знаний',
     '/admin/retention': 'К политике хранения', '/admin/erasure': 'К управлению данными',
     '/admin/erasure/registry': 'К списку заявок', '/admin/erasure/intake': 'К заявкам организации',

@@ -1,6 +1,7 @@
 // frontend/src/features/erasure/ui/RegistryWorkspace.tsx
 import {useEffect, useState} from 'react'
-import {useOutletContext, useSearchParams} from 'react-router-dom'
+import {useOutletContext} from 'react-router-dom'
+import { useLifecycleSearchParams } from '../../../shared/ui/useLifecycleSearchParams'
 import DataManagementIcon, {type DataIconName} from '../../../shared/ui/DataManagementIcon'
 import RequestIdCopy from './RequestIdCopy'
 import {WorkspaceLink} from '../../../shared/ui/WorkspaceReturn'
@@ -81,7 +82,7 @@ function FailureMessage({failure, retry}: { failure: Failure; retry: () => void 
 }
 
 export default function RegistryWorkspace({review = false}: { review?: boolean }) {
-    const [params, setParams] = useSearchParams()
+    const [params, setParams] = useLifecycleSearchParams()
     const workspace = useOutletContext<{
         capabilities: Capabilities | null;
         loading: boolean;

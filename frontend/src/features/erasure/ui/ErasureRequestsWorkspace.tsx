@@ -44,22 +44,26 @@ const STATE_LABELS: Record<CaseView['state'], string> = {
 
 type Props = { user: { id: string; organizationId: string; roles: string[] } }
 
-export function ErasureRequestsWorkspace({user}: Props) {
+export function ErasureRequestsWorkspace({user, fixedType}: Props & {fixedType?: ResourceType}) {
     const location = useLocation()
     const target = parseContextTarget(location.state?.erasureTarget)
     if (location.state && Object.hasOwn(location.state, 'erasureTarget') && !target) {
         return <p role="alert">Не удалось определить объект заявки. Откройте его заново в исходном разделе.</p>
     }
-    return <ErasureRequestForm
-        key={location.key + ':' + user.id + ':' + user.organizationId + ':' + [...user.roles].sort().join(',')}
+    if (fixedType && (target || user.roles.includes('SUPER_ADMIN')
+        || (fixedType === 'ORGANIZATION' && !user.roles.includes('ADMIN')))) {
+        return <p role="alert">Выбор недоступен. Вернитесь к управлению удалением.</p>
+    }
+    return <ErasureRequestForm fixedType={fixedType}
+        key={(fixedType ?? '') + ':' + location.key + ':' + user.id + ':' + user.organizationId + ':' + [...user.roles].sort().join(',')}
         user={user} initialTarget={target}/>
 }
 
-function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: ContextTarget | null }) {
+function ErasureRequestForm({user, initialTarget, fixedType}: Props & { fixedType?: ResourceType; initialTarget: ContextTarget | null }) {
     const [draftId, setDraftId] = useState<string | null>(null)
     const [items, setItems] = useState<CaseView[]>([])
     const [listFilter, setListFilter] = useState<'ALL' | CaseView['state']>('ALL')
-    const [type, setType] = useState<ResourceType>(initialTarget?.type ?? 'USER_ACCOUNT')
+    const [type, setType] = useState<ResourceType>(fixedType ?? initialTarget?.type ?? 'USER_ACCOUNT')
     const [resourceId, setResourceId] = useState(initialTarget?.id ?? '')
     const [knowledgeBaseId, setKnowledgeBaseId] = useState(initialTarget?.baseId ?? '')
     const [chats, setChats] = useState<Chat[]>([])
@@ -210,7 +214,8 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
         return () => ac.abort()
     }, [type, knowledgeBaseId])
 
-    const shownItems = items.filter(item => listFilter === 'ALL' || item.state === listFilter)
+    const historyItems = fixedType ? items.filter(row => row.resourceType === fixedType) : items
+    const shownItems = historyItems.filter(item => listFilter === 'ALL' || item.state === listFilter)
     const selected = TYPES[type]
     const targetId = type === 'USER_ACCOUNT' ? user.id
         : type === 'ORGANIZATION' ? user.organizationId : resourceId.trim()
@@ -262,7 +267,7 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
     return (
         <section className="erasure-workspace page">
             <header className="erasure-hero">
-                <h1>Мои заявки на удаление</h1>
+                <h1>{fixedType ? TYPES[fixedType].title : 'Мои заявки на удаление'}</h1>
             </header>
             <div className="erasure-warning" role="note">
                 {reviewEnabled === false && intakeAvailable === true
@@ -301,7 +306,7 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                     </div> : <>
                     {contextualSelection && <p className="erasure-muted">Мы перенесли ваш выбор из карточки. Проверьте его перед подачей.</p>}
                     <label htmlFor="erasure-resource-type">Что вы хотите удалить</label>
-                    <select id="erasure-resource-type" value={type} disabled={pending}
+                    <select id="erasure-resource-type" value={type} disabled={pending || !!fixedType}
                             onChange={event => {
                                 setType(event.target.value as ResourceType)
                                 setPreview(null);
@@ -310,7 +315,7 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                                 setNotice(null)
                             }}>
                         {Object.entries(TYPES).filter(([key]) =>
-                            key !== 'ORGANIZATION' || isAdmin).map(([key, item]) => (
+                            fixedType ? key === fixedType : key !== 'ORGANIZATION' || isAdmin).map(([key, item]) => (
                             <option key={key} value={key}>{item.title}</option>
                         ))}
                     </select>
@@ -437,11 +442,11 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                             Обновить
                         </button>
                     </div>
-                    {!loading && !listError && items.length > 0 && <label className="erasure-history-filter">
+                    {!loading && !listError && historyItems.length > 0 && <label className="erasure-history-filter">
                         Показывать
                         <select value={listFilter} onChange={event => setListFilter(event.target.value as
                             'ALL' | CaseView['state'])}>
-                            <option value="ALL">Все заявки ({items.length})</option>
+                            <option value="ALL">Все заявки ({historyItems.length})</option>
                             <option value="DRAFT">Черновики</option>
                             <option value="SUBMITTED">Зарегистрированные</option>
                             <option value="WITHDRAWN">Отозванные</option>
@@ -449,7 +454,7 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                     </label>}
                     {loading ? <LoadingState message="Загружаем заявки..."/>
                         : listError ? <div role="alert" className="erasure-error">{listError}</div>
-                            : items.length === 0 ? <EmptyState message="Заявок пока нет."/>
+                            : historyItems.length === 0 ? <EmptyState message="Заявок пока нет."/>
                                 : shownItems.length === 0 ? <EmptyState message="По выбранному фильтру заявок нет."/>
                                     : <ul className="erasure-list">{shownItems.map(item => (
                                         <li key={item.requestId}>

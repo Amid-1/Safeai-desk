@@ -117,3 +117,31 @@ it.each([
     expect(await screen.findByRole('alert')).toBeVisible()
     expect(screen.queryByText('Иван')).toBeNull()
 })
+
+function openWorkflow(query: string, roles: string[], enabled = true) {
+    const platform = roles.includes('SUPER_ADMIN')
+    const capabilities = {platform, tenantRegistry:!platform,personalRequests:!platform,requestsEnabled:enabled}
+    const currentUser = {enabled:true, roles, id:hold.restrictionId, organizationId:hold.restrictionId}
+    request.mockResolvedValue({scope:platform?'PLATFORM':'TENANT',items})
+    render(<MemoryRouter initialEntries={['/lifecycle?'+query]}><Routes>
+        <Route element={<Outlet context={{capabilities,currentUser}}/>}>
+            <Route path="/lifecycle" element={<ErasureLifecyclePage/>}/>
+        </Route>
+    </Routes></MemoryRouter>)
+}
+
+it.each([
+    ['type=ORGANIZATION&view=request',['SUPER_ADMIN'],true],
+    ['type=ORGANIZATION&view=request',['ADMIN'],false],
+    ['type=EMPLOYEE&view=request',['ADMIN'],true],
+    ['type=MODEL&view=request',['ADMIN'],true],
+    ['type=USER_ACCOUNT&view=request',['SUPER_ADMIN'],true],
+    ['type=ORGANIZATION&type=USER_ACCOUNT&view=request',['ADMIN'],true],
+    ['type=EMPLOYEE&view=directory',['USER'],true],
+    ['type=UNKNOWN&view=request',['ADMIN'],true],
+] as const)('rejects unauthorized or ambiguous workflow %s',async (query,roles,enabled)=>{
+    openWorkflow(query,[...roles],enabled)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Действие недоступно')
+    expect(screen.queryByLabelText('Что вы хотите удалить')).toBeNull()
+    expect(request).toHaveBeenCalledTimes(1)
+})

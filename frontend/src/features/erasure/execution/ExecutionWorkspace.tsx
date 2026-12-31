@@ -1,6 +1,7 @@
 // frontend/src/features/erasure/execution/ExecutionWorkspace.tsx
 import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
+import { useLifecycleSearchParams } from '../../../shared/ui/useLifecycleSearchParams'
 import { expectUuid } from '../../../shared/api/runtime'
 import { LifecyclePager, LifecyclePanel } from '../ui/LifecyclePanel'
 import { executions, filters, receipts, resources, states } from '../api/executionLog'
@@ -45,7 +46,7 @@ function FindReceipt({ submit }: { submit: (id: string) => void }) {
 }
 
 export default function ExecutionWorkspace({ view }: { view: 'receipts' | 'executions' }) {
-    const [params, setParams] = useSearchParams()
+    const [params, setParams] = useLifecycleSearchParams()
     const isReceipt = view === 'receipts'
     if (!isReceipt && params.has('local')) return <LocalEvents params={params}/>
     const selected = readFilters(params, isReceipt)
@@ -137,7 +138,7 @@ function LocalLinks() {
 }
 
 function LocalEvents({ params }: { params: URLSearchParams }) {
-    const [, navigate] = useSearchParams()
+    const [, navigate] = useLifecycleSearchParams()
     const kind = params.get('local')
     const raw = params.get('page') ?? '0'
     if ((kind !== 'MESSAGE' && kind !== 'USER_ACCOUNT') || !/^\d{1,5}$/.test(raw) || Number(raw) > 10000 ||

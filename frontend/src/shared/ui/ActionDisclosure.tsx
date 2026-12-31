@@ -16,9 +16,9 @@ export default function ActionDisclosure({label, text, className, active, childr
     const button = useRef<HTMLButtonElement>(null)
     const id = useId()
     const close = () => setOpen(false)
-    // Native action activation, never the render function, owns focus restoration.
+    // Close after the child click runs. Router links may already have prevented native navigation.
     function choose(event: MouseEvent<HTMLDivElement>) {
-        if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) return
+        if (event.button !== 0 || !(event.target instanceof Element)) return
         const action = event.target.closest('button, a[href]')
         if (!action || !event.currentTarget.contains(action) || action.matches(':disabled, [aria-disabled="true"]')) return
         if (action.matches('a[href]') && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return
@@ -50,7 +50,7 @@ export default function ActionDisclosure({label, text, className, active, childr
             type="button" aria-label={label} aria-expanded={open} aria-controls={id}
             onClick={() => setOpen(value => !value)}>{text}</button>
         <div id={id} role="group" aria-label={label} className="action-disclosure-panel" hidden={!open}
-            onClickCapture={choose}>
+            onClick={choose}>
             {open && children}
         </div>
     </div>

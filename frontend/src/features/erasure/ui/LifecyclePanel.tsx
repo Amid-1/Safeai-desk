@@ -12,6 +12,7 @@ type Props<T> = {
     title: string
     description: ReactNode
     query: string
+    compact?: boolean
     tools?: ReactNode
     load: (scope: Scope, query: string, signal: AbortSignal) => Promise<T>
     children: (data: T, cap: Capabilities) => ReactNode
@@ -32,7 +33,7 @@ function Results<T>({ cap, load, query, children }: Pick<Props<T>, 'load' | 'que
     return children(result.data, cap)
 }
 
-export function LifecyclePanel<T>({ title, description, tools, load, query, children }: Props<T>) {
+export function LifecyclePanel<T>({ title, description, compact, tools, load, query, children }: Props<T>) {
     const access = useOutletContext<Access | null>()
     const cap = access?.capabilities
     const [revision, refresh] = useState(0)
@@ -42,6 +43,7 @@ export function LifecyclePanel<T>({ title, description, tools, load, query, chil
     }
     const key = JSON.stringify([cap.platform, cap.reviewQueue, cap.approvalsEnabled, query, revision])
     return <section className="er2-page page lc">
+        {!compact && <>
         <header className="er2-heading er2-heading--row">
             <h1>{title}</h1>
             <button type="button" className="er2-action" onClick={() => refresh(value => value + 1)}>
@@ -49,6 +51,7 @@ export function LifecyclePanel<T>({ title, description, tools, load, query, chil
             </button>
         </header>
         <p className="lc-intro">{description}</p>
+        </>}
         {tools}
         <Results key={key} cap={cap} query={query} load={load}>{children}</Results>
     </section>

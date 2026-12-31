@@ -1,0 +1,25 @@
+/* frontend/src/pages/ErasureNavigation.css */
+.lc-crumbs { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 0 16px; font-size:14px; }
+.lc-crumbs a::after { content:"›"; margin-left:8px; color:var(--safeai-muted); }
+.lc-crumbs span { font-weight:600; }
+.lc .lc-back { display:inline-flex; align-items:center; min-height:40px; margin-bottom:12px; }
+.lc .lc-links .lc-primary { padding:10px 16px; background:#2454ce; color:white; border-radius:9px; }
+.lc .lc-links .lc-primary:hover { background:#173f9f; text-decoration:none; }
+.lc-work { min-width:0; container-type:inline-size; }
+.lc-work .erasure-workspace.page { width:100%; min-width:0; padding:0; height:auto; overflow:visible; }
+.lc-work .erasure-workspace .erasure-columns { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.lc-work .erasure-panel { min-width:0; }
+.lc-work .erasure-panel select { text-overflow:ellipsis; }
+@container (max-width: 840px) {
+    .lc-work .erasure-workspace .erasure-columns { grid-template-columns:minmax(0,1fr); }
+    .lc-work .erasure-panel { padding:14px; }
+    .lc-work .request-steps { flex-wrap:wrap; gap:8px; }
+}
+@media (max-width: 580px) {
+    .lc .lc-links .lc-primary { width:100%; text-align:center; }
+    .lc .lc-crumbs, .lc .lc-crumbs a { font-size:13px; }
+}
+.lc-work .lc-tools label { max-width:100%; }
+.lc-message { border-top:1px solid #d5deed; padding:16px 0; }
+.lc-message p { white-space:pre-wrap; max-height:12rem; overflow:auto; }
+.lc-message .message-request-link { color:#1749ba; background:white; border:1px solid #cbd9f4; border-radius:8px; padding:9px 14px; cursor:pointer; }

@@ -1,5 +1,7 @@
 // frontend/src/app/DataManagementLayout.tsx
 import { useContext, useEffect, useRef } from 'react'
+import { WorkspaceReturn } from '../shared/ui/WorkspaceReturn'
+import { safeReturn } from '../shared/ui/workspaceReturnPolicy'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../features/auth/state/useAuth'
 import { useWorkspaceCapabilities } from '../features/erasure/api/useWorkspaceCapabilities'
@@ -60,7 +62,11 @@ export default function DataManagementLayout() {
                 {failed && <div className="data-management-access-error" role="status">Не удалось проверить доступ.<button type="button" onClick={retry}>Повторить</button></div>}
                 {loading && <small role="status">Проверяем доступ…</small>}
             </nav>
-            <div className="data-management-main" key={context}><Outlet context={{ capabilities, failed, loading }} /></div>
+            <div className="data-management-main" key={context}>
+                {location.pathname !== '/admin/erasure/lifecycle' &&
+                    safeReturn(location.state)?.to.split('?')[0] === '/admin/erasure/lifecycle' && <WorkspaceReturn/>}
+                <Outlet context={{ capabilities, failed, loading, currentUser }} />
+            </div>
         </div>
     </div>
 }
