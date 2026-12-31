@@ -624,6 +624,10 @@ describe(
         it.each([
             [USER, '/admin/dashboard'],
             [USER, '/admin/erasure/requests/123'],
+            [USER, '/admin/erasure/permissions'],
+            [USER, '/admin/erasure/lifecycle'],
+            [USER, '/admin/erasure/restrictions'],
+            [USER, '/admin/erasure/receipts'],
             [ADMIN, '/admin/organizations'],
             [ADMIN, '/admin/retention'],
             [ADMIN, '/admin/erasure/registry'],

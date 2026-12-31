@@ -1,4 +1,4 @@
-// SafeAI-Desk/frontend/src/features/erasure/ui/AccountImpact.test.tsx
+// frontend/src/features/erasure/ui/AccountImpact.test.tsx
 import {render, screen} from '@testing-library/react'
 import {it, vi} from 'vitest'
 import {apiRequest} from '../../../shared/api/http'

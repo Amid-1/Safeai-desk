@@ -1,0 +1,70 @@
+/* frontend/src/features/erasure/ui/LifecyclePanel.css */
+.lc { color:var(--safeai-ink); line-height:1.55; overflow-wrap:anywhere; }
+.lc .er2-heading { gap:12px; }
+.lc-intro { color:var(--safeai-muted); margin:0 0 22px; max-width:76ch; }
+.lc-tools,.lc-links,.lc-pager { display:flex; flex-wrap:wrap; gap:12px 20px; align-items:center; }
+.lc-tools { margin:0 0 20px; align-items:end; gap:12px; }
+.lc-tools label { display:grid; gap:6px; min-width:0; color:var(--safeai-muted); font:inherit; font-size:14px; }
+.lc-tools :is(input,select) { min-width:0; min-height:42px; padding:8px 12px; font:inherit; background:white;
+    border:1px solid var(--safeai-field-border); border-radius:var(--safeai-radius-control); color:var(--safeai-ink); }
+.lc-tools a { align-self:end; padding:9px 0; }
+.lc-pager { justify-content:center; margin-top:16px; }
+.lc h2 { font-size:19px; line-height:1.35; margin:0 0 10px; }
+.lc h3 { font-size:16px; margin:22px 0 10px; }
+.lc p { font-size:15px; }
+.lc a { color:var(--safeai-blue); font-size:14px; font-weight:600; text-decoration:none; }
+.lc a:hover { text-decoration:underline; text-underline-offset:3px; }
+.lc .er2-table td small { font-size:12px; color:var(--safeai-muted); }
+.lc .er2-table td { min-width:105px; }
+.lc .er2-table th { white-space:normal; }
+.lc-note { background:#edf3ff; color:#344c73; padding:16px 18px; border-radius:12px; margin:16px 0; }
+.lc-note p { margin:4px 0 8px; }
+.lc-grid { display:grid; grid-template-columns:minmax(210px, .42fr) minmax(0, 1fr); align-items:start; gap:16px; }
+.lc-kinds { display:grid; padding:6px; background:white; border:1px solid var(--safeai-line); border-radius:12px; }
+.lc-kinds button { padding:13px 10px; display:flex; align-items:center; gap:10px; color:var(--safeai-ink);
+    border:0; text-align:left; font-size:14px; font-weight:500; line-height:1.4; background:white; border-radius:8px; }
+.lc-kinds svg { flex:none; }
+.lc-kinds svg:last-child { margin-left:auto; width:15px; }
+.lc-kinds button:hover { background:var(--safeai-surface-subtle); }
+.lc-kinds button[aria-pressed=true] { color:#1e4bb8; background:#e9f0ff; font-weight:700; }
+.lc-totals { display:grid; margin:0 0 16px; }
+.lc-totals a { border-top:1px solid var(--safeai-line); padding:10px 0; display:flex; gap:10px;
+    align-items:center; justify-content:space-between; }
+.lc-totals strong { font-variant-numeric:tabular-nums; color:var(--safeai-ink); }
+.lc-detail p { margin:0 0 12px; }
+.lc-detail .lc-note { margin:20px 0 0; font-size:14px; }
+.lc-detail .lc-note + .lc-links:not(:empty) { margin-top:16px; }
+@media (max-width:1100px) {
+    .lc-grid { grid-template-columns:minmax(0,1fr); }
+    .lc-kinds { grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); }
+    .lc-kinds svg:last-child { display:none; }
+}
+@media (max-width:600px) {
+    .lc-kinds { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .lc-kinds button { padding:10px 5px; font-size:13px; gap:6px; overflow-wrap:anywhere; }
+    .lc-kinds svg { width:16px; }
+    .lc-tools label { flex:1 1 100%; }
+    .lc-tools > form { width:100%; }
+    .lc-tools :is(input,select) { width:100%; }
+    .lc .er2-card { padding:14px; }
+}
+
+/* Keep table headings available to assistive technology in the narrow layout. */
+.lc .er2-table :is(td,th) { overflow-wrap:normal; }
+.lc .er2-table td small { overflow-wrap:anywhere; }
+.lc .er2-table td[data-label="Состояние"] { min-width:154px; }
+@media (max-width:740px) {
+    .lc .er2-table thead {
+        position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+    }
+    .lc .er2-table, .lc .er2-table tbody, .lc .er2-table tr { display:block; width:100%; }
+    .lc .er2-table tr + tr { margin-top:12px; padding-top:12px; border-top:1px solid var(--safeai-line); }
+    .lc .er2-table tr td[data-label] {
+        display:block; min-width:0; border:0; padding:7px 0; overflow-wrap:anywhere;
+    }
+    .lc .er2-table td[data-label]::before {
+        content:attr(data-label); display:block; color:var(--safeai-muted); font-weight:500;
+        font-size:12px; margin-bottom:2px;
+    }
+    .lc .er2-table td small { font-size:13px; }
+}

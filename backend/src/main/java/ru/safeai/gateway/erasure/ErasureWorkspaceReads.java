@@ -137,6 +137,88 @@ public class ErasureWorkspaceReads {
         return cap.platform();
     }
 
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+    public record Receipt(UUID operationId, String organization, String resource, Instant completedAt,
+                          Instant recordedAt, String evidence, String delivery, Instant deliveredAt) {}
+
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+    public record ReceiptPage(String scope, List<Receipt> items, boolean hasNext) {}
+
+    /**
+     * The terminal operation alone is insufficient. Verify the erased session or
+     * the matching committed V89 receipt without exposing resource or owner IDs.
+     * Delivery means the publisher recorded delivery, never external erasure.
+     */
+    @Transactional(timeout = 15)
+    public ReceiptPage receipts(SafeAiUserPrincipal actor, String resource, String operationId, int page) {
+        boolean platform = registryPlatform(actor);
+        if (!platform && actor.getOrganizationId() == null) {
+            throw new ForbiddenOperationException("Не удалось определить организацию.");
+        }
+        if (page < 0 || page > 10000 || resource == null || operationId == null
+                || !Set.of("ALL", "CHAT", "DOCUMENT", "BASE").contains(resource)) {
+            throw new BadRequestException("Некорректный фильтр подтверждений.");
+        }
+        String sql = """
+                SELECT x.id, o.name AS organization, x.resource, x.completed_at, x.recorded_at,
+                       x.evidence, x.delivery, x.delivered_at
+                FROM (
+                  SELECT c.id, c.organization_id, 'CHAT' AS resource, c.completed_at,
+                         s.erased_at AS recorded_at, 'CHAT_SESSION' AS evidence,
+                         NULL::varchar AS delivery, NULL::timestamptz AS delivered_at
+                  FROM public.chat_erasure_operations_v86 c
+                  JOIN public.chat_sessions s ON s.id = c.chat_id AND s.organization_id = c.organization_id
+                        AND s.user_id = c.owner_user_id
+                  WHERE c.state = 'ERASED' AND c.completed_at IS NOT NULL
+                        AND s.erasure_state = 'ERASED' AND s.erased_at IS NOT NULL
+                  UNION ALL
+                  SELECT k.id, k.organization_id, k.kind, k.completed_at,
+                         r.created_at, 'KNOWLEDGE_COMMIT', r.state, r.delivered_at
+                  FROM (
+                    SELECT id, organization_id, 'DOCUMENT' AS kind, knowledge_base_id, document_id,
+                           requested_by_user_id, expected_version, completed_at
+                    FROM public.knowledge_document_deletions_v78
+                    WHERE state = 'DELETED' AND completed_at IS NOT NULL
+                    UNION ALL
+                    SELECT id, organization_id, 'BASE', knowledge_base_id, NULL::uuid,
+                           requested_by_user_id, expected_version, completed_at
+                    FROM public.knowledge_base_deletions_v82
+                    WHERE state = 'DELETED' AND completed_at IS NOT NULL
+                  ) k JOIN public.knowledge_erasure_commit_outbox_v89 r
+                    ON r.kind = k.kind AND r.operation_id = k.id AND r.organization_id = k.organization_id
+                    AND r.knowledge_base_id = k.knowledge_base_id AND r.document_id IS NOT DISTINCT FROM k.document_id
+                    AND r.requested_by_user_id = k.requested_by_user_id AND r.expected_version = k.expected_version
+                ) x JOIN public.organizations o ON o.id = x.organization_id WHERE true
+                """;
+        List<Object> args = new ArrayList<>();
+        if (!platform) {
+            sql += " AND x.organization_id = ?";
+            args.add(actor.getOrganizationId());
+        }
+        if (!"ALL".equals(resource)) {
+            sql += " AND x.resource = ?";
+            args.add(resource);
+        }
+        if (!operationId.isEmpty()) {
+            if (!operationId.matches("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")) {
+                throw new BadRequestException("Укажите полный номер операции.");
+            }
+            sql += " AND x.id = ?";
+            args.add(UUID.fromString(operationId));
+        }
+        args.add(PAGE_SIZE + 1);
+        args.add(page * PAGE_SIZE);
+        var rows = jdbc.query(sql + " ORDER BY x.completed_at DESC, x.resource, x.id LIMIT ? OFFSET ?", (rs, i) -> {
+            var delivered = rs.getTimestamp("delivered_at");
+            return new Receipt(rs.getObject("id", UUID.class), rs.getString("organization"),
+                    rs.getString("resource"), rs.getTimestamp("completed_at").toInstant(),
+                    rs.getTimestamp("recorded_at").toInstant(), rs.getString("evidence"),
+                    rs.getString("delivery"), delivered == null ? null : delivered.toInstant());
+        }, args.toArray());
+        return new ReceiptPage(platform ? "PLATFORM" : "TENANT",
+                List.copyOf(rows.subList(0, Math.min(PAGE_SIZE, rows.size()))), rows.size() > PAGE_SIZE);
+    }
+
     public record Execution(UUID operationId, String organization, String resource, String state,
                             int attempts, Instant updatedAt, Instant completedAt) {}
     public record ExecutionPage(String scope, List<Execution> items, boolean hasNext) {}
@@ -309,6 +391,12 @@ public class ErasureWorkspaceReads {
             String query,
             int page
     ) {
+        return registry(actor, reviewOnly, state, query, page, "ALL");
+    }
+
+    @Transactional
+    public Page registry(SafeAiUserPrincipal actor, boolean reviewOnly, String state,
+                         String query, int page, String resource) {
         var cap = resolveCapabilitiesInTransaction(actor);
 
         if (reviewOnly
@@ -320,7 +408,9 @@ public class ErasureWorkspaceReads {
             );
         }
 
-        if (state == null || !STATES.contains(state)) {
+        if (state == null || !STATES.contains(state) || resource == null
+                || !("ALL".equals(resource) || java.util.Arrays.stream(ErasureCaseTypes.ResourceType.values())
+                        .anyMatch(type -> type.name().equals(resource)))) {
             throw new BadRequestException(
                     "Некорректные параметры поиска."
             );
@@ -409,6 +499,11 @@ public class ErasureWorkspaceReads {
 
         if (reviewOnly) {
             conditions.add("v.request_id IS NOT NULL");
+        }
+
+        if (!"ALL".equals(resource)) {
+            conditions.add("r.resource_type = ?");
+            args.add(resource);
         }
 
         if ("HELD".equals(state)) {

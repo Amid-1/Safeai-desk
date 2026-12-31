@@ -16,6 +16,10 @@ export default function DataManagementLayout() {
     const context = [currentUser?.id, currentUser?.organizationId,
         currentUser?.roles.slice().sort().join(',')].join(':')
     const { capabilities, failed, loading, retry } = useWorkspaceCapabilities(context + ':' + location.pathname)
+    const registry = capabilities?.platform || capabilities?.tenantRegistry
+    const reviewing = location.pathname.startsWith('/admin/erasure/requests')
+    const scope = capabilities?.platform && !reviewing ? 'Все организации'
+        : reviewing && platform ? 'Организация платформы' : 'Ваша организация'
     const layout = useRef<HTMLDivElement>(null)
     useEffect(() => {
         const bar = document.querySelector('.topbar')
@@ -26,8 +30,8 @@ export default function DataManagementLayout() {
     }, [])
     return <div className="data-management-layout" ref={layout}>
         <header className="data-management-header">
-            <div className="data-management-title">Управление данными</div>
-            <p className="data-management-scope">{platform ? 'Все организации' : 'Ваша организация'}</p>
+            <div className="data-management-title"><DataManagementIcon name="shield"/>Управление данными</div>
+            <p className="data-management-scope">{capabilities ? scope : 'Проверка полномочий'}</p>
         </header>
         <div className="data-management-body">
             <nav className="data-management-nav" aria-label="Управление данными">
@@ -40,10 +44,18 @@ export default function DataManagementLayout() {
                         <DataManagementIcon name="inbox"/>Заявки<DataManagementIcon name="lock"/>
                     </span>}
                 {capabilities?.reviewQueue && <NavLink to="/admin/erasure/requests"><DataManagementIcon name="review"/>Согласования{counts?.reviewCount != null && counts.reviewCount > 0 && <span className="erasure-menu-count" title="Ожидают решения, кроме собственных заявок">{counts.reviewCount}</span>}</NavLink>}
-                {(capabilities?.platform || capabilities?.tenantRegistry) && <NavLink to="/admin/erasure/executions"><DataManagementIcon name="history"/>Журнал исполнения</NavLink>}
-                {platform && <NavLink to="/admin/retention"><DataManagementIcon name="database"/>Политика хранения</NavLink>}
+                {registry && <>
+                    <span className="dm-group">Исполнение</span>
+                    <NavLink to="/admin/erasure/lifecycle"><DataManagementIcon name="trash"/>Управление удалением</NavLink>
+                    <NavLink to="/admin/erasure/executions"><DataManagementIcon name="history"/>Журнал исполнения</NavLink>
+                    <NavLink to="/admin/erasure/receipts"><DataManagementIcon name="receipt"/>Подтверждения удаления</NavLink>
+                    <span className="dm-group">Контроль</span>
+                    {capabilities?.platform && <NavLink to="/admin/retention"><DataManagementIcon name="database"/>Политика хранения</NavLink>}
+                    <NavLink to="/admin/erasure/restrictions"><DataManagementIcon name="lock"/>Ограничения удаления</NavLink>
+                    <NavLink to="/admin/erasure/permissions"><DataManagementIcon name="users"/>Полномочия сотрудников</NavLink>
+                </>}
                 {(capabilities?.platform || capabilities?.reviewQueue) &&
-                    <NavLink to="/admin/erasure/history"><DataManagementIcon name="history"/>История изменений</NavLink>}
+                    <NavLink to="/admin/erasure/history"><DataManagementIcon name="files"/>История изменений</NavLink>}
                 {!capabilities && platform && <span className="data-management-unavailable" aria-disabled="true"><DataManagementIcon name="history"/>История изменений</span>}
                 {failed && <div className="data-management-access-error" role="status">Не удалось проверить доступ.<button type="button" onClick={retry}>Повторить</button></div>}
                 {loading && <small role="status">Проверяем доступ…</small>}

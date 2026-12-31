@@ -1,4 +1,4 @@
-// SafeAI-Desk/frontend/src/features/erasure/ui/AccountLifecycle.test.tsx
+// frontend/src/features/erasure/ui/AccountLifecycle.test.tsx
 import {fireEvent,render,screen} from '@testing-library/react'
 import {beforeEach, expect,it,vi} from 'vitest'
 import {apiRequest} from '../../../shared/api/http'

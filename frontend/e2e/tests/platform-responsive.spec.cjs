@@ -836,3 +836,107 @@ test('shared organization dialog geometry is independent of visiting users', asy
     await nav.getByRole('link', {name: 'Организации'}).click()
     expect(await measure()).toEqual(initial)
 })
+
+async function lifecycleFixture(page, role) {
+    await fixture(page, role)
+    const writes = []
+    const platform = role === 'SUPER_ADMIN'
+    const scope = platform ? 'PLATFORM' : 'TENANT'
+    const operation = {operationId: document.id, organization: company.name, resource: 'DOCUMENT'}
+    const counts = {active: 0, blocked: 0, needsReview: 0, completed: 0, cancelled: 0}
+    const noLog = {active: null, blocked: null, needsReview: null, completed: null, cancelled: null}
+    await page.route('**/api/**', async route => {
+        const {pathname, searchParams} = new URL(route.request().url())
+        if (route.request().method() !== 'GET') {
+            if (pathname !== '/api/auth/csrf') writes.push(pathname)
+            return route.fallback()
+        }
+        const reply = json => route.fulfill({json})
+        switch (pathname) {
+            case '/api/erasure/requests/notifications':
+                return reply({canRequest: !platform, registryCount: 2, reviewCount: null, personal: [], review: []})
+            case '/api/erasure/requests/capabilities':
+                return reply({platform, tenantRegistry: !platform, personalRequests: !platform,
+                    reviewQueue: false, requestsEnabled: true, approvalsEnabled: true})
+            case '/api/admin/erasure/lifecycle':
+                return reply({scope, items: [
+                    {resourceType: 'CHAT', requests: 2, ...counts, active: 1},
+                    {resourceType: 'KNOWLEDGE_DOCUMENT', requests: 1, ...counts, blocked: 1, completed: 1},
+                    {resourceType: 'KNOWLEDGE_BASE', requests: 0, ...counts},
+                    {resourceType: 'USER_ACCOUNT', requests: 0, ...noLog},
+                    {resourceType: 'ORGANIZATION', requests: 0, ...noLog},
+                ]})
+            case '/api/admin/erasure/restrictions':
+                return reply({scope, hasNext: false, items: [{resource: operation.resource,
+                    organization: company.name, restrictionId: kb, updatedAt: date, kind: 'BLOCKED_OPERATION'}]})
+            case '/api/admin/erasure/executions':
+                return reply({scope, hasNext: false, items: [searchParams.get('state') === 'DONE'
+                    ? {...operation, attempts: 1, updatedAt: date, completedAt: date, state: 'DELETED'}
+                    : {...operation, operationId: kb, attempts: 0, updatedAt: date, completedAt: null, state: 'BLOCKED_BY_RETENTION'}]})
+            case '/api/admin/erasure/receipts':
+                return reply({scope, hasNext: false, items: [{...operation, evidence: 'KNOWLEDGE_COMMIT',
+                    completedAt: date, recordedAt: date, delivery: 'DELIVERED', deliveredAt: date}]})
+            case '/api/admin/erasure/permissions':
+                return reply({scope, approvalsEnabled: true, reviewer: false, legal: false, hasNext: false,
+                    items: [{organization: company.name, employee: platform ? null : person.fullName,
+                        admins: platform ? 3 : 1, reviewers: platform ? 1 : 0, legal: platform ? 1 : 0, unassigned: 1}]})
+            default:
+                return route.fallback()
+        }
+    })
+    return writes
+}
+
+for (const role of ['ADMIN', 'SUPER_ADMIN']) {
+    for (const [width, height] of [[390, 844], [1440, 900]]) {
+        test(`R3b.8.2 lifecycle navigation and read-only evidence ${role} ${width}`, async ({page}, testInfo) => {
+            test.slow() // Five routed views and screenshots in one authenticated session.
+            const writes = await lifecycleFixture(page, role)
+            const capture = async name => {
+                await noPageOverflow(page)
+                const body = await page.screenshot({fullPage: name !== 'receipt'})
+                await testInfo.attach(`${name}-${role}-${width}`, {body, contentType: 'image/png'})
+            }
+            await page.setViewportSize({width, height})
+            await page.goto('/admin/erasure/lifecycle')
+            const nav = page.getByRole('navigation', {name: 'Управление данными'})
+            await expect(nav.getByRole('link', {name: 'Управление удалением'})).toHaveAttribute('aria-current', 'page')
+            await expect(nav.getByRole('link', {name: 'Политика хранения'})).toHaveCount(role === 'SUPER_ADMIN' ? 1 : 0)
+            await expect(nav.getByRole('link', {name: 'Согласования'})).toHaveCount(0)
+            const kinds = page.getByRole('group', {name: 'Тип данных'})
+            await expect(kinds.getByRole('button')).toHaveCount(7)
+            await kinds.getByRole('button', {name: 'Документы'}).click()
+            await expect(page.getByRole('heading', {name: 'Документы', exact: true})).toBeVisible()
+            await expect(page.getByRole('link', {name: /Заявки в реестре/})).toHaveAttribute('href',
+                `/admin/erasure/${role === 'SUPER_ADMIN' ? 'registry' : 'intake'}?resource=KNOWLEDGE_DOCUMENT`)
+            await capture('lifecycle')
+            await page.getByRole('link', {name: 'Ограничения', exact: true}).click()
+            const resource = page.getByRole('combobox', {name: 'Объект'})
+            await expect(resource).toHaveValue('DOCUMENT')
+            await expect(page.getByText('Операция остановлена')).toBeVisible()
+            await capture('restrictions')
+            await tableEdges(page.getByRole('table'))
+            await page.getByRole('link', {name: 'Операции в журнале'}).click()
+            const state = page.getByRole('combobox', {name: 'Состояние'})
+            await expect(state).toHaveValue('BLOCKED_BY_RETENTION')
+            await expect(resource).toHaveValue('DOCUMENT')
+            await expect(page.getByRole('table')).toContainText('Блокировка по правилам хранения')
+            await capture('executions')
+            await state.selectOption('DONE')
+            await page.getByRole('link', {name: 'Проверить подтверждение'}).click()
+            await expect(page.getByText('Операция № ' + document.id)).toBeVisible()
+            await page.getByRole('button', {name: 'Открыть выписку по операции ' + document.id}).click()
+            const dialog = page.getByRole('dialog', {name: 'Выписка о локальном удалении'})
+            await expect(dialog).toContainText('без электронной подписи')
+            await reachable(dialog.getByRole('button', {name: 'Распечатать выписку'}))
+            await capture('receipt')
+            await closeModal(page, dialog)
+            await nav.getByRole('link', {name: 'Полномочия сотрудников'}).click()
+            await expect(page.getByRole('table')).toContainText(role === 'SUPER_ADMIN' ? company.name : person.fullName)
+            await expect(page.getByText(/Вам доступен просмотр/)).toBeVisible()
+            await capture('permissions')
+            await tableEdges(page.getByRole('table'))
+            expect(writes).toEqual([])
+        })
+    }
+}

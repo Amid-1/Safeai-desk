@@ -17,7 +17,7 @@ describe('Server reviewer queue',()=>{
         expect(await screen.findByRole('link',{name:'Открыть карточку'})).toBeInTheDocument()
         fireEvent.change(screen.getByRole('combobox',{name:'Состояние заявки'}),{target:{value:'REJECTED'}})
         expect(await screen.findByText('Заявок не найдено.')).toBeInTheDocument()
-        expect(loadRegistry).toHaveBeenLastCalledWith(true,'REJECTED','',0,expect.any(AbortSignal))
+        expect(loadRegistry).toHaveBeenLastCalledWith(true,'REJECTED','',0,expect.any(AbortSignal), 'ALL')
         expect(loadRegistrySummary).not.toHaveBeenCalled()
     })
     it('does not display results on forbidden response',async()=>{

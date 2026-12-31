@@ -213,4 +213,39 @@ class ErasureWorkspaceConsistencyTest {
         assertThrows(ForbiddenOperationException.class, () -> service.registryDetail(actor, request));
         assertEquals("", db.sql);
     }
+
+    @Test
+    void lifecycleCountsBindEachTenantSourceAndDenyOrdinaryUsers() throws SQLException {
+        var db = new CapturingJdbc();
+        var user = new ErasureLifecycleSummary(db, service(db, "USER", true, false));
+        assertThrows(ForbiddenOperationException.class, () -> user.read(actor));
+        var paused = new ErasureLifecycleSummary(db, service(db, "ADMIN", false, false));
+        assertThrows(ForbiddenOperationException.class, () -> paused.read(actor));
+        assertEquals("", db.sql);
+        var admin = new ErasureLifecycleSummary(db, service(db, "ADMIN", true, false));
+        db.returnRow = true;
+        when(db.row.getString("kind")).thenReturn("USER_ACCOUNT");
+        when(db.row.getLong("requests")).thenReturn(2L);
+        var result = new ErasureLifecycleController(admin).lifecycle(actor);
+        assertEquals("TENANT", result.scope());
+        assertEquals(2L, result.items().getFirst().requests());
+        assertNull(result.items().getFirst().completed());
+        assertArrayEquals(new Object[]{organization, organization, organization, organization}, db.args);
+        assertEquals(4, db.sql.split("organization_id = ", -1).length - 1);
+        assertFalse(db.sql.contains("message_erasure_requests"));
+    }
+
+    @Test
+    void platformSummaryExcludesDraftsAndRegistryFilterIsAllowlisted() {
+        var db = new CapturingJdbc();
+        var reads = service(db, "SUPER_ADMIN", true, false);
+        assertEquals("PLATFORM", new ErasureLifecycleSummary(db, reads).read(actor).scope());
+        assertTrue(db.sql.contains("state IN ('SUBMITTED','WITHDRAWN')"));
+        assertArrayEquals(new Object[0], db.args);
+        assertThrows(ru.safeai.gateway.common.exception.BadRequestException.class,
+                () -> reads.registry(actor, false, "ALL", "", 0, "MESSAGE"));
+        reads.registry(actor, false, "ALL", "", 0, "USER_ACCOUNT");
+        assertTrue(db.sql.contains("r.resource_type = ?"));
+        assertArrayEquals(new Object[]{"USER_ACCOUNT", 26, 0L}, db.args);
+    }
 }

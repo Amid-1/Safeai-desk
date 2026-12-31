@@ -1,0 +1,78 @@
+/* frontend/src/features/erasure/execution/ExecutionWorkspace.css */
+.execution-log [role="note"], .execution-receipt-limit {
+    padding: 12px 16px;
+    background: var(--safeai-surface-subtle);
+    border-radius: var(--safeai-radius-control);
+    color: var(--safeai-muted);
+}
+.execution-log .er2-table td small {
+    color: var(--safeai-muted);
+    font-size: 12px;
+    line-height: 1.4;
+}
+.execution-log .er2-table td:first-child {
+    min-width: 170px;
+}
+.execution-log .er2-table td {
+    min-width: 92px;
+    line-height: 1.45;
+}
+.execution-log .execution-check {
+    display: block;
+    margin-top: 6px;
+    font-size: 13px;
+}
+.execution-receipt-dialog article {
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+}
+.execution-receipt-dialog p:first-child {
+    margin-top: 0;
+    font-weight: 700;
+}
+@media print {
+    body:has(.execution-receipt-dialog) > :not(#modal-root),
+    #modal-root:has(.execution-receipt-dialog) > :not(:has(.execution-receipt-dialog)),
+    .execution-receipt-dialog :is(.modal-window-actions, .modal-footer) {
+        display: none !important;
+    }
+    body:has(.execution-receipt-dialog),
+    #modal-root .modal-backdrop:has(.execution-receipt-dialog),
+    #modal-root .execution-receipt-dialog,
+    #modal-root .execution-receipt-dialog .modal-body {
+        display: block !important;
+        position: static !important;
+        overflow: visible !important;
+        width: auto !important;
+        max-width: none !important;
+        height: auto !important;
+        max-height: none !important;
+        transform: none !important;
+        box-shadow: none !important;
+        background: white !important;
+        border: none !important;
+    }
+}
+.execution-search {
+    display: flex;
+    align-items: end;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+.execution-search input {
+    min-height: var(--safeai-control-height);
+    padding: 8px 12px;
+    width: min(100%, 22rem);
+    background: var(--safeai-surface);
+    border: 1px solid var(--safeai-field-border);
+    border-radius: var(--safeai-radius-control);
+    color: var(--safeai-ink);
+    font: inherit;
+    font-weight: 400;
+}
+.execution-search [role="alert"] {
+    flex-basis: 100%;
+    color: var(--safeai-danger);
+    font-size: 14px;
+}

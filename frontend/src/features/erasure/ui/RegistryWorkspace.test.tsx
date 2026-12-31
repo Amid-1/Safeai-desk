@@ -95,10 +95,10 @@ describe('Registry workspace R2.5.4', () => {
         expect(screen.queryByRole('button', {name: 'Назад'})).not.toBeInTheDocument()
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
         expect(screen.queryByRole('link', {name: 'Открыть карточку'})).not.toBeInTheDocument()
-        expect(list).toHaveBeenLastCalledWith(false, 'NEEDS_INFORMATION', '', 0, expect.any(AbortSignal))
+        expect(list).toHaveBeenLastCalledWith(false, 'NEEDS_INFORMATION', '', 0, expect.any(AbortSignal), 'ALL')
         expect(summary).toHaveBeenCalledTimes(1)
         fireEvent.click(screen.getByRole('button', {name: 'Сбросить фильтры'}))
-        await waitFor(() => expect(list).toHaveBeenLastCalledWith(false, 'ALL', '', 0, expect.any(AbortSignal)))
+        await waitFor(() => expect(list).toHaveBeenLastCalledWith(false, 'ALL', '', 0, expect.any(AbortSignal), 'ALL'))
     })
     it('keeps tenant filters and metrics separate from platform review data', async () => {
         summary.mockResolvedValue(tenantStats)
@@ -114,6 +114,15 @@ describe('Registry workspace R2.5.4', () => {
         expect(screen.queryByRole('columnheader', {name: 'Рассмотрение'})).not.toBeInTheDocument()
         expect(screen.queryByRole('columnheader', {name: 'Удержание'})).not.toBeInTheDocument()
         expect(screen.getByRole('button', {name: 'Черновики 0'})).toBeInTheDocument()
+    })
+    it('preserves the selected resource across filters and clears it on reset', async () => {
+        mount(platform, '/registry?resource=USER_ACCOUNT')
+        await screen.findByText('Заявок не найдено.')
+        selectState('HELD')
+        expect(list).toHaveBeenLastCalledWith(false, 'HELD', '', 0, expect.any(AbortSignal), 'USER_ACCOUNT')
+        fireEvent.click(await screen.findByText(/Сбросить/))
+        expect(screen.getByLabelText('Тип данных')).toHaveValue('ALL')
+        await screen.findByText('Заявок не найдено.')
     })
     it('does not fetch until server capabilities authorize the workspace', () => {
         mount(null)
@@ -164,7 +173,7 @@ describe('Registry workspace R2.5.4', () => {
         await screen.findByText('Заявок не найдено.')
         expect(screen.getByRole('button', {name: 'Назад'})).toBeEnabled()
         expect(screen.getByRole('button', {name: 'Вперёд'})).toBeDisabled()
-        expect(list).toHaveBeenLastCalledWith(false, 'ALL', '', 1, expect.any(AbortSignal))
+        expect(list).toHaveBeenLastCalledWith(false, 'ALL', '', 1, expect.any(AbortSignal), 'ALL')
     })
     it('keeps a way back from an empty later page', async () => {
         list.mockResolvedValue({...empty, page: 2})

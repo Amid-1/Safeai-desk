@@ -145,3 +145,10 @@
 @media(max-width: 530px) {
     .erasure-workspace:has(#new-case-title) .erasure-case-head { display: flex; }
 }
+
+.erasure-workspace .request-help { margin-top: 5px; font-size: .92rem; }
+.erasure-workspace .request-help summary { cursor: pointer; width: fit-content; font-weight: 600; }
+.erasure-workspace .request-help p { margin: 6px 0 0; max-width: 86ch; }
+.erasure-workspace .request-scope { margin: 0 0 10px; line-height: 1.5; font-weight: 500; }
+.erasure-workspace:has(#new-case-title) .erasure-muted,
+.erasure-workspace:has(#new-case-title) .erasure-error { margin-bottom: 14px; line-height: 1.5; }

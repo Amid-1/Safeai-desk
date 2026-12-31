@@ -303,4 +303,47 @@ class ErasureWorkspaceReadsTest {
         when(authority.liveRoles(actor)).thenReturn(List.of("USER"));
         assertThrows(ForbiddenOperationException.class, () -> service.executions(actor, "ALL", "ALL", 0));
     }
+
+    @Test
+    void receiptRequiresLocalEvidenceWithMatchingIdentityAndTenantScope() {
+        var db = new CapturingJdbc();
+        var org = UUID.randomUUID();
+        var operation = UUID.randomUUID();
+        when(actor.getOrganizationId()).thenReturn(org);
+        when(authority.liveRoles(actor)).thenReturn(List.of("ADMIN"));
+        var service = new ErasureWorkspaceReads(db, authority, reviews, true, false);
+        var page = service.receipts(actor, "DOCUMENT", operation.toString(), 2);
+        assertEquals("TENANT", page.scope());
+        assertTrue(page.items().isEmpty());
+        assertFalse(page.hasNext());
+        var sql = normalizeSql(db.sql);
+        assertTrue(sql.contains("s.organization_id=c.organization_id AND s.user_id=c.owner_user_id"));
+        assertTrue(sql.contains("c.state='ERASED' AND c.completed_at IS NOT NULL"));
+        assertTrue(sql.contains("s.erasure_state='ERASED' AND s.erased_at IS NOT NULL"));
+        assertTrue(sql.contains("r.kind=k.kind AND r.operation_id=k.id AND r.organization_id=k.organization_id"));
+        assertTrue(sql.contains("r.knowledge_base_id=k.knowledge_base_id"));
+        assertTrue(sql.contains("r.document_id IS NOT DISTINCT FROM k.document_id"));
+        assertTrue(sql.contains("r.requested_by_user_id=k.requested_by_user_id AND r.expected_version=k.expected_version"));
+        assertTrue(sql.contains("AND x.organization_id=? AND x.resource=? AND x.id=?"));
+        assertArrayEquals(new Object[]{org, "DOCUMENT", operation, 26, 50}, db.args);
+    }
+
+    @Test
+    void receiptsRequireLiveAccessAndStrictFilters() {
+        var db = new CapturingJdbc();
+        var service = new ErasureWorkspaceReads(db, authority, reviews, false, false);
+        for (String role : List.of("USER", "ADMIN", "SUPER_ADMIN")) {
+            when(authority.liveRoles(actor)).thenReturn(List.of(role));
+            assertThrows(ForbiddenOperationException.class, () -> service.receipts(actor, "ALL", "", 0));
+        }
+        when(authority.platformSuperAdmin(actor)).thenReturn(true);
+        assertThrows(BadRequestException.class, () -> service.receipts(actor, "USER", "", 0));
+        assertThrows(BadRequestException.class, () -> service.receipts(actor, "ALL", "1-1-1-1-1", 0));
+        assertThrows(BadRequestException.class, () -> service.receipts(actor, "ALL", "", -1));
+        assertThrows(BadRequestException.class, () -> service.receipts(actor, "ALL", "", 10001));
+        assertTrue(db.sql.isEmpty());
+        assertEquals("PLATFORM", service.receipts(actor, "ALL", "", 0).scope());
+        assertFalse(db.sql.contains("AND x.organization_id = ?"));
+        assertArrayEquals(new Object[]{26, 0}, db.args);
+    }
 }

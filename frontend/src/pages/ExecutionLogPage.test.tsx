@@ -33,7 +33,7 @@ it('shows platform blockers and filters server results', async () => {
     fireEvent.change(screen.getByLabelText('Состояние'),{target:{value:'BLOCKED_BY_RETENTION'}})
     expect(apiRequest).toHaveBeenLastCalledWith(expect.stringContaining('state=BLOCKED_BY_RETENTION'),expect.anything())
     expect(await screen.findByText('Demo Company')).toBeVisible()
-    expect(screen.getByRole('link')).toHaveAttribute('href','/admin/retention')
+    expect(screen.getByRole('link', {name:'Политика хранения'})).toHaveAttribute('href','/admin/retention')
 })
 it('rejects a completion without a completion time', async () => {
     vi.mocked(apiRequest).mockResolvedValue({scope:'TENANT', items:[{...row,state:'ERASED'}],hasNext:false})

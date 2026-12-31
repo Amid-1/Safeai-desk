@@ -99,6 +99,8 @@ export default function RegistryWorkspace({review = false}: { review?: boolean }
             : code !== 'DRAFT' && (!review || code !== 'SUBMITTED'))
     })).filter(group => group.entries.length > 0)
     const filters = groups.flatMap(group => group.entries)
+    const requestedResource = params.get('resource') ?? ''
+    const resource = Object.hasOwn(RESOURCE_NAMES, requestedResource) ? requestedResource : 'ALL'
     const requestedState = params.get('state') ?? 'ALL'
     const state = filters.some(([code]) => code === requestedState) ? requestedState : 'ALL'
     const query = (params.get('query') ?? '').slice(0, 160)
@@ -109,16 +111,17 @@ export default function RegistryWorkspace({review = false}: { review?: boolean }
     const [revision, setRevision] = useState(0)
     const [result, setResult] = useState<Load<RegistryPage> | null>(null)
     const [summary, setSummary] = useState<Load<RegistrySummary> | null>(null)
-    const key = JSON.stringify([scope, state, query, page, revision])
+    const key = JSON.stringify([scope, state, resource, query, page, revision])
     const summaryKey = JSON.stringify([scope, revision])
     useEffect(() => {
         const ac = new AbortController()
         setResult(null)
         if (allowed) {
-            void loadRegistry(review, state, query, page, ac.signal).then(data => {
+            void loadRegistry(review, state, query, page, ac.signal, resource).then(data => {
                 if (!ac.signal.aborted) {
                     // Do not expose unexpected data if the response belongs to a different scope.
-                    if (data.items.some(item => item.reviewVisible !== !tenant || (platform && item.requester !== null))) {
+                    if (data.items.some(item => (resource !== 'ALL' && item.resourceType !== resource)
+                        || item.reviewVisible !== !tenant || (platform && item.requester !== null))) {
                         setResult({
                             key,
                             failure: {message: 'Область ответа не соответствует доступу. Данные не показаны.'}
@@ -132,7 +135,7 @@ export default function RegistryWorkspace({review = false}: { review?: boolean }
             })
         }
         return () => ac.abort()
-    }, [allowed, key, review, state, query, page, tenant, platform])
+    }, [allowed, key, review, state, resource, query, page, tenant, platform])
     useEffect(() => {
         const ac = new AbortController()
         setSummary(null)
@@ -151,12 +154,13 @@ export default function RegistryWorkspace({review = false}: { review?: boolean }
     const loading = current === null
     const retry = () => setRevision(v => v + 1)
 
-    function update(nextState: string, nextQuery: string, nextPage: number) {
-        if (nextState === state && nextQuery === query && nextPage === page) {
+    function update(nextState: string, nextQuery: string, nextPage: number, nextResource = resource) {
+        if (nextState === state && nextQuery === query && nextPage === page && nextResource === resource) {
             retry();
             return
         }
-        setParams({state: nextState, query: nextQuery, page: String(nextPage)})
+        setParams({state: nextState, query: nextQuery, page: String(nextPage),
+            ...(nextResource === 'ALL' ? {} : {resource: nextResource})})
     }
 
     const metrics = platform
@@ -178,6 +182,7 @@ export default function RegistryWorkspace({review = false}: { review?: boolean }
         <header className="er2-heading er2-heading--row"><h1>{review ? 'Очередь согласований' : 'Заявки'}</h1>
             <button className="er2-action" type="button" disabled={loading} onClick={retry}>Обновить</button>
         </header>
+        {review && <p className="er2-muted">Здесь только заявки вашей организации. Согласование и юридическое удержание требуют разных полномочий. Свою заявку согласовать нельзя.</p>}
         {!review && <section aria-label="Сводка реестра">
             <div
                 className="er2-registry-metrics"
@@ -215,8 +220,7 @@ export default function RegistryWorkspace({review = false}: { review?: boolean }
                 })}
             </div>
             {totals?.failure && <FailureMessage failure={totals.failure} retry={retry}/>}
-            <p className="er2-registry-caption">Сводка по всей доступной области, независимо от
-                поиска. {platform && 'Удержания могут пересекаться с другими состояниями.'}</p>
+            <p className="er2-registry-caption">Сводка по всей доступной области, без учёта поиска и фильтров. {platform && 'Удержания могут пересекаться с другими состояниями.'}</p>
         </section>}
         <div className="er2-card er2-queue-card">
             <form className="er2-registry-search" onSubmit={e => {
@@ -229,12 +233,19 @@ export default function RegistryWorkspace({review = false}: { review?: boolean }
                 <button className="er2-action" type="submit">Найти</button>
             </form>
             <div className="er2-registry-filters">
-                <div role="group" aria-label="Быстрые фильтры" className="er2-registry-quick">
+                {!tenant && <div role="group" aria-label="Быстрые фильтры" className="er2-registry-quick">
                     {filters.filter(([code]) => ['ALL', 'ATTENTION', 'HELD'].includes(code)).map(([code, label]) =>
                         <button type="button" key={code} aria-pressed={state === code}
                                 className={`er2-tab${state === code ? ' er2-tab--active' : ''}`}
                                 onClick={() => update(code, query, 0)}>{label}</button>)}
-                </div>
+                </div>}
+                <label className="er2-filter">Тип данных
+                    <select value={resource} onChange={e => update(state, query, 0, e.target.value)}>
+                        <option value="ALL">Все типы</option>
+                        {Object.entries(RESOURCE_NAMES).map(([code, label]) =>
+                            <option key={code} value={code}>{label}</option>)}
+                    </select>
+                </label>
                 <label className="er2-filter">Состояние заявки <select value={state}
                                                                        onChange={e => update(e.target.value, query, 0)}>
                     {groups.map(group => <optgroup key={group.label}
@@ -246,9 +257,9 @@ export default function RegistryWorkspace({review = false}: { review?: boolean }
             {loading ? <LoadingState message="Загружаем заявки…"/> : current.failure ?
                 <FailureMessage failure={current.failure} retry={retry}/> : items && <>
                 {items.length === 0 ? <EmptyState title={emptyTitle} message="Заявок не найдено."
-                                                  action={state !== 'ALL' || query ?
+                                                  action={state !== 'ALL' || query || resource !== 'ALL' ?
                                                       <button className="er2-action" type="button"
-                                                              onClick={() => update('ALL', '', 0)}>Сбросить
+                                                              onClick={() => update('ALL', '', 0, 'ALL')}>Сбросить
                                                           фильтры</button> : undefined}/>
                     : <div className="er2-table-wrap">
                         <table className={`er2-table er2-registry-table er2-registry-table--${scope.toLowerCase()}`}>

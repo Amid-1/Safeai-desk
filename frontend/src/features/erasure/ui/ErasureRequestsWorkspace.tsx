@@ -9,7 +9,7 @@ import {getArchivedChats, getChats, type Chat} from '../../chat/api/chatApi'
 import {getKnowledgeBases} from '../../../entities/knowledge/api/knowledgeApi'
 import type {KnowledgeBase} from '../../../entities/knowledge/api/knowledgeApi'
 import {getKnowledgeDocuments, type KnowledgeDocument} from '../../../entities/knowledge/api/knowledgeDocumentApi'
-import {getApiErrorMessage} from '../../../shared/api/http'
+import {ApiError, getApiErrorMessage} from '../../../shared/api/http'
 import {EmptyState, LoadingState} from '../../../shared/ui/StateBlock'
 import {
     createDraft, loadMine, previewCase, submitDraft, withdrawCase,
@@ -27,6 +27,13 @@ const TYPES: Record<ResourceType, { title: string; operation: Target['operation'
     KNOWLEDGE_DOCUMENT: {title: 'Документ', operation: 'DELETE_OBJECT', scope: 'FULL_DOCUMENT'},
     KNOWLEDGE_BASE: {title: 'База знаний', operation: 'DELETE_OBJECT', scope: 'FULL_BASE'},
     ORGANIZATION: {title: 'Моя организация', operation: 'OFFBOARD_TENANT', scope: 'TENANT_CLOSURE'},
+}
+const SCOPE_TEXT: Record<ResourceType, string> = {
+    USER_ACCOUNT: 'Заявка касается ваших персональных данных и доступа к учётной записи.',
+    CHAT: 'Заявка касается всей переписки в выбранном чате, включая ответы SafeAI.',
+    KNOWLEDGE_DOCUMENT: 'Заявка касается выбранного документа целиком. Остальные документы базы в неё не входят.',
+    KNOWLEDGE_BASE: 'Заявка касается всей базы знаний и всех её документов.',
+    ORGANIZATION: 'Вы запрашиваете закрытие организации целиком. Это касается всех её сотрудников.',
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const STATE_LABELS: Record<CaseView['state'], string> = {
@@ -68,13 +75,32 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
     const [bases, setBases] = useState<KnowledgeBase[]>([])
     const [documents, setDocuments] = useState<KnowledgeDocument[]>([])
     const [pickerError, setPickerError] = useState<string | null>(null)
-    const [preview, setPreview] = useState<Preview | null>(null)
+    const [previewState, setPreview] = useState<Preview | 'expired' | 'conflict' | null>(null)
+    const preview = typeof previewState === 'string' ? null : previewState
     const [pending, setPending] = useState(false)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [notice, setNotice] = useState<string | null>(null)
     const [withdrawal, setWithdrawal] = useState<CaseView | null>(null)
     const isAdmin = user.roles.includes('ADMIN')
+    const canApply = !pending && !loading && intakeAvailable === true
+
+    useEffect(() => {
+        if (!preview || pending) return
+        const expires = Date.parse(preview.expiresAt)
+        let timer: number
+        function schedule() {
+            const remaining = expires - Date.now()
+            if (!(remaining > 0)) {
+                setPreview('expired')
+                return
+            }
+            // Avoid overflowing the browser timer when the client clock is behind.
+            timer = window.setTimeout(schedule, Math.min(remaining, 86_400_000))
+        }
+        schedule()
+        return () => window.clearTimeout(timer)
+    }, [preview, pending])
 
     const reload = useCallback(async (signal?: AbortSignal) => {
         const sequence = ++loadSequence.current
@@ -202,6 +228,7 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
         && row.scope === target.scope && row.operation === target.operation)
 
     async function submit(item: CaseView) {
+        if (!canApply) return
         const response = await submitDraft(item)
         if (response.requestId !== item.requestId || response.state !== 'SUBMITTED') {
             await reload()
@@ -245,10 +272,15 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                         Удаление данных по этим заявкам пока недоступно.
                         {intakeAvailable === false && ' Подача новых заявок сейчас недоступна.'}
                         {reviewEnabled === false && ' Рассмотрение пока недоступно.'}
-                        {reviewEnabled === 'checking' && ' Проверяем доступ к рассмотрению…'}
+                        {reviewEnabled === 'checking' && ' Проверяем, можно ли подать заявку…'}
                         {reviewEnabled === null && !loading && !listError &&
-                            ' Доступ к рассмотрению не подтверждён. Обновите список.'}
+                            ' Не удалось проверить доступ к подаче заявок. Доступ к рассмотрению не подтверждён. Обновите список.'}
                     </>}
+                <details className="request-help">
+                    <summary>Кто рассматривает заявки?</summary>
+                    <p>Когда рассмотрение включено, решение принимает сотрудник вашей организации с отдельным
+                        правом согласования. Нельзя согласовать собственную заявку. Согласование не запускает удаление.</p>
+                </details>
             </div>
             <div className="erasure-columns">
                 <section className="erasure-panel" aria-labelledby="new-case-title">
@@ -259,15 +291,15 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                     </ol>
                     {draft ? <div className="draft-review">
                         <strong>{knownChat?.title || selected.title}</strong>
+                        <p>{SCOPE_TEXT[type]}</p>
                         <p>{selected.title} · № {draft.requestId.slice(0, 8)}</p>
-                        <p>Заявка ещё не отправлена. Подайте её сейчас или позже из раздела «История заявок» → «Черновики».</p>
-                        <button type="button" disabled={pending || loading || intakeAvailable !== true}
+                        <p>Черновик сохранён. Чтобы отправить заявку позже, откройте «История заявок» → «Черновики» и нажмите «Подать заявку».</p>
+                        <button type="button" disabled={!canApply}
                             onClick={() => void run(() => submit(draft))}>Подать заявку</button>
                         <button type="button" className="erasure-secondary" disabled={pending}
                             onClick={() => { setDraftId(null); setResourceId('') }}>Оставить в черновиках</button>
                     </div> : <>
-                    <p className="erasure-muted">{contextualSelection ? 'Проверьте выбор. Система сверит ваши права и текущую версию данных.'
-                        : 'Выберите данные. Система проверит ваши права и текущую версию данных.'}</p>
+                    {contextualSelection && <p className="erasure-muted">Мы перенесли ваш выбор из карточки. Проверьте его перед подачей.</p>}
                     <label htmlFor="erasure-resource-type">Что вы хотите удалить</label>
                     <select id="erasure-resource-type" value={type} disabled={pending}
                             onChange={event => {
@@ -341,30 +373,49 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                     </>}
                     {pickerError && <div role="alert" className="erasure-error">{pickerError}</div>}
                     {type === 'USER_ACCOUNT' && !user.roles.includes('SUPER_ADMIN') && <AccountImpact/>}
-                    {!preview && (
-                        <button type="button" disabled={!valid || pending}
+                    <p className="request-scope">{SCOPE_TEXT[type]}</p>
+                    {!preview && <>
+                        {previewState === 'expired' && <p role="status" className="erasure-muted">
+                            Срок проверки истёк. Выбор сохранён. Нажмите «Проверить данные» ещё раз.
+                        </p>}
+                        {previewState === 'conflict' && <p role="alert" className="erasure-error">
+                            Эта проверка уже недействительна. Обновите историю заявок. Если черновика нет, проверьте данные снова.
+                        </p>}
+                        {!previewState && <p className="erasure-muted">Система проверит ваши права и запомнит текущую версию данных.
+                            На этом шаге заявка не отправляется.</p>}
+                        <button type="button" disabled={!valid || !canApply}
                                 onClick={() => void run(async () => {
-                                    setPreview(await previewCase(target))
+                                    const result = await previewCase(target)
+                                    setPreview(Date.parse(result.expiresAt) > Date.now() ? result : 'expired')
                                 })}>
                             Проверить данные
                         </button>
-                    )}
+                    </>}
                     {preview && (
                         <div className="erasure-confirm">
-                            <p><strong>Данные проверены.</strong> Создать черновик можно до {
-                                new Date(preview.expiresAt).toLocaleString('ru-RU')}.</p>
-                            <p>После этого проверку нужно повторить. Черновик появится в истории заявок. Отправить его можно отдельно.</p>
-                            <button type="button" disabled={pending}
+                            <p><strong>Данные проверены.</strong> Срок проверки истекает {
+                                new Date(preview.expiresAt).toLocaleString('ru-RU', {dateStyle: 'medium', timeStyle: 'medium'})}.
+                                Затем данные нужно проверить снова.</p>
+                            <p>Черновик — это сохранённая заявка без отправки. Она появится в истории заявок.
+                                Для отправки нажмите «Подать заявку» на следующем шаге или в истории.</p>
+                            <button type="button" disabled={!canApply}
                                     onClick={() => void run(async () => {
-                                        if (Date.parse(preview.expiresAt) <= Date.now()) {
-                                            setPreview(null)
-                                            throw new Error('Срок проверки истёк. Нажмите «Проверить данные» ещё раз.')
+                                        if (!(Date.parse(preview.expiresAt) > Date.now())) {
+                                            setPreview('expired')
+                                            return
                                         }
-                                        const created = await createDraft(target, preview,
-                                            type === 'USER_ACCOUNT' ? 'SELF_REQUEST'
-                                                : type === 'ORGANIZATION' ? 'ORGANIZATION_REQUEST'
-                                                    : 'OWNER_REQUEST')
-                                        setPreview(null);
+                                        let created: CaseView
+                                        try {
+                                            created = await createDraft(target, preview,
+                                                type === 'USER_ACCOUNT' ? 'SELF_REQUEST'
+                                                    : type === 'ORGANIZATION' ? 'ORGANIZATION_REQUEST'
+                                                        : 'OWNER_REQUEST')
+                                        } catch (err) {
+                                            if (!(err instanceof ApiError) || err.status !== 409) throw err
+                                            setPreview('conflict')
+                                            return
+                                        }
+                                        setPreview(null)
                                         setDraftId(created.requestId)
                                         setListFilter('ALL')
                                         await reload()
@@ -423,7 +474,7 @@ function ErasureRequestForm({user, initialTarget}: Props & { initialTarget: Cont
                                                                    to={`/my/erasure-requests/${item.requestId}`}>История
                                                         рассмотрения</WorkspaceLink>}
                                                 {item.state === 'DRAFT' && item.requestId !== draft?.requestId && (
-                                                    <button type="button" disabled={pending}
+                                                    <button type="button" disabled={!canApply}
                                                             onClick={() => void run(() => submit(item))}>Подать заявку</button>
                                                 )}
                                                 {item.state !== 'WITHDRAWN' && (

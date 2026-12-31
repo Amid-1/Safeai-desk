@@ -59,6 +59,10 @@ const DataManagementLayout = lazy(() => import('./DataManagementLayout'))
 const ErasureRegistryPage = lazy(() => import('../pages/ErasureRegistryPage'))
 const ErasureRegistryDetailsPage = lazy(() => import('../pages/ErasureRegistryDetailsPage'))
 const ExecutionLogPage = lazy(() => import("../pages/ExecutionLogPage"))
+const ExecutionReceiptsPage = lazy(() => import('../pages/ExecutionReceiptsPage'))
+const ErasureRestrictionsPage = lazy(() => import('../pages/ErasureRestrictionsPage'))
+const ErasurePermissionsPage = lazy(() => import('../pages/ErasurePermissionsPage'))
+const ErasureLifecyclePage = lazy(() => import('../pages/ErasureLifecyclePage'))
 const ErasureHistoryPage = lazy(() => import('../pages/ErasureHistoryPage'))
 const AdminRetentionPage = lazy(() => import('../pages/AdminRetentionPage'))
 const PrivacySettingsPage = lazy(() => import('../pages/PrivacySettingsPage'))
@@ -646,6 +650,10 @@ const appRoutes = createRoutesFromElements(
                    element={<ProtectedRoute roles={['SUPER_ADMIN']}><ErasureRegistryPage/></ProtectedRoute>}/>
             <Route path="/admin/erasure/registry/:requestId" element={<ErasureRegistryDetailsPage/>}/>
             <Route path="/admin/erasure/executions" element={<ExecutionLogPage/>}/>
+            <Route path="/admin/erasure/receipts" element={<ExecutionReceiptsPage/>}/>
+            <Route path="/admin/erasure/restrictions" element={<ErasureRestrictionsPage/>}/>
+            <Route path="/admin/erasure/permissions" element={<ErasurePermissionsPage/>}/>
+            <Route path="/admin/erasure/lifecycle" element={<ErasureLifecyclePage/>}/>
             <Route path="/admin/erasure/history" element={<ErasureHistoryPage/>}/>
             <Route path="/admin/erasure/requests" element={<ErasureReviewQueuePage/>}/>
             <Route path="/admin/erasure/requests/:requestId" element={<ErasureReviewDetailsPage reviewer/>}/>

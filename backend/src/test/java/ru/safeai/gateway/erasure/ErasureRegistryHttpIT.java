@@ -116,6 +116,60 @@ class ErasureRegistryHttpIT extends AbstractPostgresIntegrationTest {
         }
     }
 
+    private ResultActions permissions(Actor actor, String authority, String query) throws Exception {
+        return mvc.perform(get("/api/admin/erasure/permissions")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + actor.token())
+                .param("authority", authority).param("query", query));
+    }
+
+    @Test
+    void directoryKeepsEmployeesLocalAndSeparatesAssignmentsFromActorRights() throws Exception {
+        UUID org = organization();
+        var admin = actor(org, "ADMIN");
+        var reviewer = actor(org, "ADMIN");
+        var user = actor(org, "USER");
+        var foreign = actor(organization(), "ADMIN");
+        var platform = actor(PLATFORM_ORGANIZATION_ID, "SUPER_ADMIN");
+        grant(reviewer, "REVIEW");
+        grant(reviewer, "LEGAL");
+        grant(foreign, "REVIEW");
+        permissions(user, "ALL", "").andExpect(status().isForbidden());
+        permissions(admin, "UNKNOWN", "").andExpect(status().isBadRequest());
+        permissions(admin, "ALL", foreign.principal().getId().toString())
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        permissions(admin, "REVIEW", "")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.scope").value("TENANT"))
+                .andExpect(jsonPath("$.reviewer").value(false)).andExpect(jsonPath("$.legal").value(false))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].employee").value("Test User " + reviewer.principal().getId()))
+                .andExpect(jsonPath("$.items[0].reviewers").value(1))
+                .andExpect(jsonPath("$.items[0].legal").value(1));
+        permissions(reviewer, "NONE", "")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reviewer").value(true))
+                .andExpect(jsonPath("$.legal").value(true)).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].unassigned").value(1));
+        permissions(platform, "ALL", reviewer.principal().getId().toString())
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        permissions(platform, "LEGAL", org.toString())
+                .andExpect(status().isOk()).andExpect(jsonPath("$.scope").value("PLATFORM"))
+                .andExpect(jsonPath("$.reviewer").value(false)).andExpect(jsonPath("$.legal").value(false))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].employee").hasJsonPath())
+                .andExpect(jsonPath("$.items[0].employee").value(nullValue()))
+                .andExpect(jsonPath("$.items[0].admins").value(2))
+                .andExpect(jsonPath("$.items[0].reviewers").value(1))
+                .andExpect(jsonPath("$.items[0].legal").value(1))
+                .andExpect(jsonPath("$.items[0].unassigned").value(1));
+
+        jdbcTemplate.update("""
+                UPDATE public.erasure_review_authorities_v105 SET enabled=false
+                WHERE user_id=? AND organization_id=? AND authority='REVIEW'
+                """, reviewer.principal().getId(), org);
+        permissions(reviewer, "REVIEW", "")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reviewer").value(false))
+                .andExpect(jsonPath("$.legal").value(true)).andExpect(jsonPath("$.items").isEmpty());
+    }
+
     @Test
     void everyEmptyFilterReturnsAnExplicitArrayAndUnauthorizedRequestsStayDenied() throws Exception {
         var platform = actor(PLATFORM_ORGANIZATION_ID, "SUPER_ADMIN");
@@ -224,5 +278,79 @@ class ErasureRegistryHttpIT extends AbstractPostgresIntegrationTest {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + platform.token()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.executionState").value("NOT_AVAILABLE"))
                 .andExpect(jsonPath("$.completionProven").value(false));
+    }
+
+    private UUID chatRetentionHold(Actor owner) {
+        var chat = UUID.randomUUID();
+        var hold = UUID.randomUUID();
+        var org = owner.principal().getOrganizationId();
+        insertChatSession(chat, owner.principal().getId(), org);
+        jdbcTemplate.update("""
+                INSERT INTO public.chat_retention_holds_v86(id,chat_id,organization_id,reason_code)
+                VALUES(?,?,?,'LEGAL_HOLD')
+                """, hold, chat, org);
+        return hold;
+    }
+
+    @Test
+    void restrictionsAreTenantBoundEvenIfClientRequestsPlatformScope() throws Exception {
+        var org = organization();
+        var user = actor(org, "USER");
+        var admin = actor(org, "ADMIN");
+        var platform = actor(PLATFORM_ORGANIZATION_ID, "SUPER_ADMIN");
+        var own = chatRetentionHold(user);
+        var foreign = chatRetentionHold(actor(organization(), "USER"));
+        String endpoint = "/api/admin/erasure/restrictions";
+        mvc.perform(get(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer " + user.token()))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.token())
+                        .param("scope", "PLATFORM").param("resource", "CHAT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scope").value("TENANT"))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].restrictionId").value(own.toString()))
+                .andExpect(jsonPath("$.items[0].resource").value("CHAT"))
+                .andExpect(jsonPath("$.items[0].kind").value("CHAT_HOLD"))
+                .andExpect(jsonPath("$.items[0].updatedAt").isString())
+                .andExpect(jsonPath("$.items[0].reasonCode").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.items[0].chatId").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.hasNext").value(false));
+        mvc.perform(get(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.token())
+                        .param("resource", "BASE"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isArray())
+                .andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer " + platform.token())
+                        .param("resource", "CHAT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scope").value("PLATFORM"))
+                .andExpect(jsonPath("$.items[*].restrictionId", containsInAnyOrder(own.toString(), foreign.toString())));
+    }
+
+    @Test
+    void receiptLookupCannotInferCompletionFromSubmittedRequest() throws Exception {
+        var org = organization();
+        var user = actor(org, "USER");
+        var admin = actor(org, "ADMIN");
+        var platform = actor(PLATFORM_ORGANIZATION_ID, "SUPER_ADMIN");
+        var submitted = create(user, true).toString();
+        String endpoint = "/api/admin/erasure/receipts";
+        mvc.perform(get(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer " + user.token()))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.token())
+                        .param("operationId", "not-a-uuid"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.token())
+                        .param("scope", "PLATFORM").param("operationId", submitted))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scope").value("TENANT"))
+                .andExpect(jsonPath("$.items").isArray())
+                .andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.hasNext").value(false));
+        mvc.perform(get(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer " + platform.token())
+                        .param("operationId", submitted))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scope").value("PLATFORM"))
+                .andExpect(jsonPath("$.items").isEmpty());
     }
 }

@@ -24,8 +24,9 @@ public class ErasureWorkspaceController {
     public ErasureWorkspaceReads.Page registry(@AuthenticationPrincipal SafeAiUserPrincipal actor,
             @RequestParam(name="state",defaultValue="ALL") String state,
             @RequestParam(name="query",defaultValue="") String query,
+            @RequestParam(name="resource",defaultValue="ALL") String resource,
             @RequestParam(name="page",defaultValue="0") int page) {
-        return reads.registry(actor, false, state, query, page);
+        return reads.registry(actor, false, state, query, page, resource);
     }
 
     @GetMapping("/api/admin/erasure/review-queue")
@@ -33,8 +34,9 @@ public class ErasureWorkspaceController {
     public ErasureWorkspaceReads.Page reviewQueue(@AuthenticationPrincipal SafeAiUserPrincipal actor,
             @RequestParam(name="state",defaultValue="ALL") String state,
             @RequestParam(name="query",defaultValue="") String query,
+            @RequestParam(name="resource",defaultValue="ALL") String resource,
             @RequestParam(name="page",defaultValue="0") int page) {
-        return reads.registry(actor, true, state, query, page);
+        return reads.registry(actor, true, state, query, page, resource);
     }
     @GetMapping("/api/admin/erasure/registry-summary")
     @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
@@ -54,6 +56,15 @@ public class ErasureWorkspaceController {
     public ErasureWorkspaceReads.HistoryPage history(@AuthenticationPrincipal SafeAiUserPrincipal actor,
             @RequestParam(name="query",defaultValue="") String query, @RequestParam(name="page",defaultValue="0") int page) {
         return reads.history(actor,query,page);
+    }
+
+    @GetMapping("/api/admin/erasure/receipts")
+    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
+    public ErasureWorkspaceReads.ReceiptPage receipts(@AuthenticationPrincipal SafeAiUserPrincipal actor,
+            @RequestParam(name="resource", defaultValue="ALL") String resource,
+            @RequestParam(name="operationId", defaultValue="") String operationId,
+            @RequestParam(name="page", defaultValue="0") int page) {
+        return reads.receipts(actor, resource, operationId, page);
     }
 
     @GetMapping("/api/admin/erasure/executions")

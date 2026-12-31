@@ -18,8 +18,9 @@ export type RegistryItem = { requestId: string; organization: string; requester:
     intakeState: string; reviewState: string | null; reviewVisible: boolean }
 export type RegistryPage = { items: RegistryItem[]; page: number; pageSize: number; hasNext: boolean }
 export async function loadRegistry(review: boolean, state: string, query: string, page: number,
-    signal?: AbortSignal): Promise<RegistryPage> {
+    signal?: AbortSignal, resource = 'ALL'): Promise<RegistryPage> {
     const params = new URLSearchParams({ state, query, page: String(page) })
+    if (resource !== 'ALL') params.set('resource', resource)
     const url = review ? '/api/admin/erasure/review-queue' : '/api/admin/erasure/registry'
     const d = expectRecord(await apiRequest(`${url}?${params}`, { method: 'GET', signal }), 'erasure.registry')
     if (!Array.isArray(d.items) || d.items.length > 25 || d.page !== page || d.pageSize !== 25 || typeof d.hasNext !== 'boolean' || (d.items.length === 0 && d.hasNext)) {

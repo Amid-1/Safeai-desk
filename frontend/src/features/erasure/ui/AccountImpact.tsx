@@ -1,4 +1,4 @@
-// SafeAI-Desk/frontend/src/features/erasure/ui/AccountImpact.tsx
+// frontend/src/features/erasure/ui/AccountImpact.tsx
 import AccountLifecycle from "./AccountLifecycle"
 import {useEffect, useState} from 'react'
 import {apiRequest} from '../../../shared/api/http'

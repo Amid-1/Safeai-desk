@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom'
 import { ErasureRequestsWorkspace } from './ErasureRequestsWorkspace'
 import * as api from '../api/erasureApi'
+import { ApiError } from '../../../shared/api/http'
 import { loadCapabilities } from '../api/workspaceApi'
 import { getArchivedChats } from '../../chat/api/chatApi'
 import type { ChatSliceResponse, Chat } from '../../chat/api/chatApi'
@@ -72,6 +73,80 @@ describe('R1a user interface', () => {
         expect(screen.queryByText(/Сейчас заявки можно подать/)).not.toBeInTheDocument()
     })
 
+    const draft: api.CaseView = {
+        requestId: user.organizationId, resourceId: user.id, resourceType: 'USER_ACCOUNT',
+        operation: 'DELETE_ACCOUNT', scope: 'PERSONAL_DATA_AND_ACCESS', version: 0,
+        createdAt: '2026-07-01T10:00:00Z', state: 'DRAFT', executionStarted: false, completionProven: false,
+    }
+    const preview: api.Preview = {
+        previewId: user.id, previewDigest: 'a'.repeat(64), expectedResourceVersion: 0,
+        expiresAt: new Date(Date.now() + 600_000).toISOString(), executionAvailable: false,
+    }
+
+    it.each(['paused', 'unconfirmed'])('blocks intake while %s but keeps withdrawal available', async mode => {
+        vi.mocked(api.loadMine).mockResolvedValue([draft])
+        if (mode === 'paused') {
+            vi.mocked(loadCapabilities).mockResolvedValue({platform: false, tenantRegistry: false,
+                personalRequests: false, reviewQueue: false, requestsEnabled: false, approvalsEnabled: false})
+        } else {
+            vi.mocked(loadCapabilities).mockRejectedValue(new Error('offline'))
+        }
+        render(<MemoryRouter><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
+        expect(screen.getByText('Проверить данные')).toBeDisabled()
+        await screen.findByText(mode === 'paused' ? /Подача новых заявок сейчас недоступна/ : /Обновите список/)
+        for (const name of ['Проверить данные', 'Подать заявку']) {
+            const button = screen.getByRole('button', {name})
+            expect(button).toBeDisabled()
+            fireEvent.click(button)
+        }
+        expect(api.previewCase).not.toHaveBeenCalled()
+        expect(api.submitDraft).not.toHaveBeenCalled()
+        expect(screen.getByText('Отозвать заявку')).toBeEnabled()
+    })
+
+    it('requires confirmed intake again after refreshing an existing preview', async () => {
+        vi.mocked(api.previewCase).mockResolvedValue(preview)
+        render(<MemoryRouter><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
+        await screen.findByText(/Сейчас заявки можно подать/)
+        fireEvent.click(screen.getByText('Проверить данные'))
+        expect(await screen.findByText('Создать черновик')).toBeEnabled()
+        expect(screen.getByText(/Черновик — это сохранённая заявка без отправки/)).toBeVisible()
+        vi.mocked(loadCapabilities).mockRejectedValueOnce(new Error('offline'))
+        fireEvent.click(screen.getByText('Обновить'))
+        await screen.findByText(/Обновите список/)
+        expect(screen.getByText('Создать черновик')).toBeDisabled()
+        fireEvent.click(screen.getByText('Обновить'))
+        await waitFor(() => expect(screen.getByText('Создать черновик')).toBeEnabled())
+        expect(api.createDraft).not.toHaveBeenCalled()
+    })
+
+    it.each(['invalid', '2020-01-01T00:00:00Z'])('supports a fresh check when expiry is %s', async expiresAt => {
+        vi.mocked(api.previewCase).mockResolvedValueOnce({...preview, expiresAt}).mockResolvedValueOnce(preview)
+        render(<MemoryRouter><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
+        await screen.findByText(/Сейчас заявки можно подать/)
+        fireEvent.click(screen.getByText('Проверить данные'))
+        expect(await screen.findByText(/Срок проверки истёк/)).toBeVisible()
+        expect(screen.queryByText('Создать черновик')).not.toBeInTheDocument()
+        fireEvent.click(screen.getByText('Проверить данные'))
+        expect(await screen.findByText('Создать черновик')).toBeEnabled()
+        expect(api.previewCase).toHaveBeenCalledTimes(2)
+        expect(api.createDraft).not.toHaveBeenCalled()
+    })
+
+    it('offers recheck after a stale version without exposing raw server text or creating a second draft', async () => {
+        vi.mocked(api.previewCase).mockResolvedValue(preview)
+        vi.mocked(api.createDraft).mockRejectedValueOnce(new ApiError('sensitive', {}, 409))
+        render(<MemoryRouter><ErasureRequestsWorkspace user={user}/></MemoryRouter>)
+        await screen.findByText(/Сейчас заявки можно подать/)
+        fireEvent.click(screen.getByText('Проверить данные'))
+        fireEvent.click(await screen.findByText('Создать черновик'))
+        expect(await screen.findByRole('alert')).toHaveTextContent(/Обновите историю заявок/)
+        expect(screen.getByText('Проверить данные')).toBeEnabled()
+        expect(screen.queryByText(/sensitive/)).not.toBeInTheDocument()
+        expect(api.createDraft).toHaveBeenCalledTimes(1)
+        expect(api.submitDraft).not.toHaveBeenCalled()
+    })
+
     it('does not offer tenant offboarding to ordinary users', async () => {
         render(<MemoryRouter><ErasureRequestsWorkspace user={user} /></MemoryRouter>)
         await screen.findByText('Заявок пока нет.')
@@ -110,6 +185,9 @@ describe('R1a user interface', () => {
         fireEvent.change(screen.getByLabelText('Что вы хотите удалить'),
             { target: { value: 'CHAT' } })
         expect(await screen.findByRole('option', { name: 'Рабочий чат' })).toBeInTheDocument()
+        expect(screen.getByText(/всей переписки в выбранном чате/)).toBeVisible()
+        fireEvent.click(screen.getByText('Кто рассматривает заявки?'))
+        expect(screen.getByText(/Нельзя согласовать собственную заявку/)).toBeVisible()
         expect(screen.queryByLabelText('UUID')).not.toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Проверить данные' })).toBeDisabled()
         fireEvent.change(screen.getByLabelText('Чат'),

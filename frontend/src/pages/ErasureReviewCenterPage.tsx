@@ -28,8 +28,8 @@ function SystemState({ cap }: { cap: Capabilities | null }) {
         <dl className="er2-system-grid">
             <div><dt>Приём обращений</dt><dd>{cap ? cap.requestsEnabled ? 'Включён' : 'Отключён' : 'Нет данных'}</dd></div>
             <div><dt>Рассмотрение заявок</dt><dd>{cap ? cap.approvalsEnabled ? 'Включено' : 'Отключено' : 'Нет данных'}</dd></div>
-            <div><dt>Подтверждение личности</dt><dd>Не подключено</dd></div>
-            <div><dt>Удаление по заявкам</dt><dd>Отключено</dd></div>
+
+            <div><dt>Автоматическое удаление по заявкам</dt><dd>Отключено</dd></div>
         </dl>
         <p className="er2-muted">Согласование заявки не запускает удаление данных.</p>
     </section>
@@ -93,6 +93,14 @@ export default function ErasureReviewCenterPage() {
                     <article>
                         <Link to={platform ? '/admin/erasure/registry' : '/admin/erasure/intake'}>Открыть реестр</Link>
                         <p>Проверьте статус регистрации и откройте карточку заявки.</p>
+                    </article>
+                    <article>
+                        <Link to="/admin/erasure/lifecycle">Проверить операции удаления</Link>
+                        <p>Выберите тип данных и посмотрите, какие операции завершены, приостановлены или требуют проверки.</p>
+                    </article>
+                    <article>
+                        <Link to="/admin/erasure/permissions">Проверить свои полномочия</Link>
+                        <p>{platform ? 'Сводка по организациям не даёт права принимать решения за их сотрудников.' : 'Узнайте, кто может рассматривать заявки и устанавливать юридические удержания.'}</p>
                     </article>
                     {cap.approvalsEnabled && cap.reviewQueue && (!workspace || workspace.capabilities?.reviewQueue) &&
                         <article>

@@ -1,6 +1,9 @@
 // frontend/src/shared/ui/DataManagementIcon.tsx
 // Decorative icons. Text labels supply accessible names.
 const paths = {
+    shield: 'M12 2 3 6v5c0 6 6 10 9 11 3-1 9-5 9-11V6zM8 12l3 3 5-6',
+    receipt: 'M5 2h10l4 4v16H5zM14 2v5h5M8 14l3 3 5-6',
+    trash: 'M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7m4-7v7',
     overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
     inbox: 'M4 4h16l2 10v6H2v-6zM2 14h6l2 3h4l2-3h6',
     review: 'M9 4H5v17h14V4h-4M9 2h6v5H9zM8 13l3 3 5-5',

@@ -36,6 +36,7 @@ class ErasureWorkspaceConsistencyIT extends AbstractPostgresIntegrationTest {
     @Autowired ErasureReviewService reviews;
     @Autowired ErasureWorkspaceReads workspace;
     @Autowired ErasureNotifications notifications;
+    @Autowired ErasureLifecycleSummary lifecycle;
 
     private SafeAiUserPrincipal actor(UUID org, String role) {
         UUID id = UUID.randomUUID();
@@ -82,6 +83,16 @@ class ErasureWorkspaceConsistencyIT extends AbstractPostgresIntegrationTest {
         reviews.hold(submitted, 0, "r23-hold-" + UUID.randomUUID(),
                 new ErasureReviewTypes.HoldBody("LEGAL_REQUEST"), legal);
 
+        var tenantRows = lifecycle.read(admin).items();
+        assertThat(tenantRows).hasSize(5);
+        assertThat(tenantRows.stream().filter(r -> "USER_ACCOUNT".equals(r.resourceType())).findFirst().orElseThrow().requests())
+                .isEqualTo(2L);
+        assertThat(lifecycle.read(platform).items().stream().mapToLong(ErasureLifecycleSummary.Resource::requests).sum())
+                .isEqualTo(2L);
+        assertThatThrownBy(() -> lifecycle.read(ordinary)).isInstanceOf(ForbiddenOperationException.class);
+        assertThat(workspace.registry(admin, false, "ALL", "", 0, "CHAT").items()).isEmpty();
+        assertThat(workspace.registry(legal, true, "HELD", "", 0, "USER_ACCOUNT").items())
+                .extracting(ErasureWorkspaceReads.Item::requestId).containsExactly(submitted);
         var all = workspace.registry(platform, false, "ALL", "", 0);
         var global = workspace.registrySummary(platform);
         assertThat(global.total()).isEqualTo(2);
